@@ -11,8 +11,12 @@ fn wood(m: u8) -> bool {
 }
 /// Graph-distance shells are separating cuts between the base and the crown.
 /// Break the most overloaded shell; a broad healthy base stays intact. Work is
-/// bounded by one damaged raster and runs only when wood is cut or a newly created/restored tree is activated.
-pub fn break_weak_wood(r: &mut Raster, root: [usize; 2]) -> Vec<(i32, i32)> {
+/// bounded by one damaged raster. Natural thin joints are only eligible after
+/// adjacent wood was actually removed, never just because a tree was spawned.
+pub fn break_weak_wood(r: &mut Raster, root: [usize; 2], damage: &[[u16; 2]]) -> Vec<(i32, i32)> {
+    if damage.is_empty() {
+        return Vec::new();
+    }
     if root[0] >= r.width || root[1] >= r.height {
         return Vec::new();
     }
@@ -56,12 +60,26 @@ pub fn break_weak_wood(r: &mut Raster, root: [usize; 2]) -> Vec<(i32, i32)> {
             }
         }
     }
+    let mut weakened = vec![false; shells.len()];
+    for &[x, y] in damage {
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let xx = x as i32 + dx;
+            let yy = y as i32 + dy;
+            if xx < 0 || yy < 0 || xx >= r.width as i32 || yy >= r.height as i32 {
+                continue;
+            }
+            let distance = distances[yy as usize * r.width + xx as usize];
+            if distance != usize::MAX {
+                weakened[distance] = true;
+            }
+        }
+    }
     let mut load = 0;
     let mut worst = None;
     let mut stress = 1.0f32;
     for (d, &width) in shells.iter().enumerate().rev() {
         load += width;
-        if width == 0 {
+        if width == 0 || !weakened[d] {
             continue;
         }
         // One-pixel ligaments are especially fragile; ordinary joints carry

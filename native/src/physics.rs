@@ -109,6 +109,8 @@ pub struct FluidSample {
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedProp {
+    #[serde(default)]
+    pub wood_damage: Vec<[u16; 2]>,
     #[serde(default = "enabled_by_default")]
     pub physics_enabled: bool,
     #[serde(default = "enabled_by_default")]
@@ -138,6 +140,7 @@ pub struct SavedProp {
     pub fracture_cooldown: f32,
 }
 pub struct Prop {
+    pub wood_damage: Vec<[u16; 2]>,
     pub physics_enabled: bool,
     pub destructible: bool,
     pub id: u32,
@@ -251,6 +254,7 @@ impl Physics {
             .map(|p| {
                 let b = &self.scene.bodies[p.handle];
                 SavedProp {
+                    wood_damage: p.wood_damage.clone(),
                     id: p.id,
                     physics_enabled: p.physics_enabled,
                     destructible: p.destructible,
@@ -293,6 +297,13 @@ impl Physics {
             "invalid body pose"
         );
         let mut raster = p.raster.map(|r| r.unpack()).transpose()?;
+        anyhow::ensure!(
+            p.wood_damage.len() <= 256
+                && p.wood_damage.iter().all(|xy| raster
+                    .as_ref()
+                    .is_some_and(|r| (xy[0] as usize) < r.width && (xy[1] as usize) < r.height)),
+            "invalid wood damage history"
+        );
         if let Some(r) = &mut raster
             && p.kind == BodyKind::Tree
         {
@@ -341,6 +352,7 @@ impl Physics {
         prop.passable = p.passable;
         prop.foreground = p.foreground;
         prop.root = p.root;
+        prop.wood_damage = p.wood_damage.clone();
         prop.construction = p.construction;
         prop.flex = p.flex;
         prop.foliage = p.foliage;
@@ -364,7 +376,12 @@ impl Physics {
         self.enable_skeleton(p.id, p.skeleton)?;
         self.configure_behavior(p.id, p.physics_enabled, p.destructible);
         self.next_id = self.next_id.max(p.id + 1);
-        if p.kind == BodyKind::Tree && p.fixed && p.passable && p.physics_enabled {
+        if p.kind == BodyKind::Tree
+            && p.fixed
+            && p.passable
+            && p.physics_enabled
+            && !p.wood_damage.is_empty()
+        {
             self.wood_support_checks.push_back(p.id);
         }
         Ok(())
@@ -374,7 +391,12 @@ impl Physics {
             self.release_drag();
         }
         if let Some(p) = self.props.iter_mut().find(|p| p.id == id) {
-            if physics_enabled && !p.physics_enabled && p.kind == BodyKind::Tree && p.passable {
+            if physics_enabled
+                && !p.physics_enabled
+                && p.kind == BodyKind::Tree
+                && p.passable
+                && !p.wood_damage.is_empty()
+            {
                 self.wood_support_checks.push_back(id);
             }
             p.physics_enabled = physics_enabled;
@@ -871,6 +893,7 @@ impl Physics {
         let angle = body.rotation().angle();
         let t = body.translation() * PX;
         let fixed = body.is_fixed();
+        let mut damage = p.wood_damage.clone();
         let mut removed = Vec::new();
         let half = Vector::new(raster.width as f32 * 0.5, raster.height as f32 * 0.5);
         let released_at = |x: i32, y: i32, color: u32| {
@@ -897,6 +920,13 @@ impl Physics {
                 continue;
             }
             raster.cells[i] = 0;
+            let scar = [x as u16, y as u16];
+            if !damage.contains(&scar) {
+                if damage.len() == 256 {
+                    damage.remove(0);
+                }
+                damage.push(scar);
+            }
             removed.push(released_at(
                 x,
                 y,
@@ -908,7 +938,7 @@ impl Physics {
             && p.physics_enabled
             && let Some(root) = p.root
         {
-            let broken = crate::support::break_weak_wood(&mut raster, root);
+            let broken = crate::support::break_weak_wood(&mut raster, root, &damage);
             for (x, y) in broken {
                 let color = raster
                     .colors
@@ -1025,6 +1055,7 @@ impl Physics {
                 child.foreground = p.foreground;
                 if is_keep {
                     child.id = id;
+                    child.wood_damage = damage.clone();
                     child.kind = if p.passable && root_label != i {
                         BodyKind::TerrainChunk
                     } else {
@@ -1341,7 +1372,6 @@ impl Physics {
             self.scene.colliders[c].set_sensor(true);
         }
         self.enable_skeleton(id, None).ok()?;
-        self.wood_support_checks.push_back(id);
         Some(id)
     }
     pub fn damage_wood(&mut self, id: u32, x: f32, y: f32, radius: f32) -> Vec<ReleasedPixel> {
@@ -1498,6 +1528,7 @@ impl Physics {
         let id = self.next_id;
         self.next_id += 1;
         self.props.push(Prop {
+            wood_damage: Vec::new(),
             physics_enabled: true,
             destructible: true,
             id,
@@ -1755,6 +1786,7 @@ impl Physics {
         let id = self.next_id;
         self.next_id += 1;
         self.props.push(Prop {
+            wood_damage: Vec::new(),
             physics_enabled: true,
             destructible: true,
             id,
@@ -1945,7 +1977,7 @@ impl Physics {
             tick,
             dt,
         } = step;
-        // Resolve at most one newly created/restored tree per step. Do not
+        // Recheck at most one restored damaged tree per step. Do not
         // change paused editor snapshots or allocate IDs while restoring them.
         if let Some(id) = self.wood_support_checks.pop_front()
             && let Some(p) = self

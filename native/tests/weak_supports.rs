@@ -157,6 +157,11 @@ fn a_restored_weak_tree_breaks_when_physics_runs_without_losing_released_pixels(
         r.cells[i] = 0;
     }
     let before = r.count();
+    let ox = r.origin[0];
+    let oy = r.origin[1];
+    original.props[0].wood_damage = (100..107)
+        .map(|x| [(x - ox) as u16, (100 - oy) as u16])
+        .collect();
     let mut p = Physics::new(20.0, 20.0);
     p.restore_prop(original.saved_props().remove(0)).unwrap();
     assert_eq!(
@@ -214,4 +219,129 @@ fn generated_trees_keep_their_natural_base_under_their_own_weight() {
             );
         }
     }
+}
+
+#[test]
+fn initial_scene_trees_are_supported_before_any_damage() {
+    use strata_native::simulation::{Input, Simulation};
+    let mut s = Simulation::new(137);
+    for cy in 7..12 {
+        for cx in 0..6 {
+            s.world
+                .chunks
+                .insert((cx, cy), s.world.terrain.generate(cx, cy));
+        }
+    }
+    s.weather.enabled = false;
+    s.free_camera = true;
+    for _ in 0..8 {
+        s.forest.populate(&s.world, &mut s.physics, s.camera);
+    }
+    assert!(!s.forest.roots.is_empty());
+    let ids: Vec<_> = s.forest.roots.iter().map(|r| r.id).collect();
+    let original: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            s.physics
+                .props
+                .iter()
+                .find(|p| p.id == *id)
+                .unwrap()
+                .raster
+                .as_ref()
+                .unwrap()
+                .cells
+                .iter()
+                .filter(|&&m| matches!(m, 8 | 15))
+                .count()
+        })
+        .collect();
+    for &id in &ids {
+        let p = s.physics.props.iter().find(|p| p.id == id).unwrap();
+        let r = p.raster.as_ref().unwrap();
+        let root = p.root.unwrap();
+        assert!(
+            s.physics.tree_supported(&s.world, id),
+            "initial tree has no support: id={id}, size={:?}, root={root:?}, cell={}, origin={:?}",
+            p.size,
+            r.cells[root[1] * r.width + root[0]],
+            r.origin
+        );
+    }
+    for _ in 0..180 {
+        s.step(&Input::default(), [350.0, 1000.0], 1.0 / 60.0);
+    }
+    for (i, &id) in ids.iter().enumerate() {
+        let p = s.physics.props.iter().find(|p| p.id == id).unwrap();
+        assert!(
+            s.physics.scene.bodies[p.handle].is_fixed(),
+            "initial tree fell without damage: id={id}"
+        );
+        let wood = p
+            .raster
+            .as_ref()
+            .unwrap()
+            .cells
+            .iter()
+            .filter(|&&m| matches!(m, 8 | 15))
+            .count();
+        assert_eq!(
+            wood, original[i],
+            "initial crown/branch detached without damage: id={id}"
+        );
+    }
+    // Reload must not turn a natural joint into a newly damaged one.
+    let mut restored = strata_native::save::Snapshot::capture(&s)
+        .unwrap()
+        .restore()
+        .unwrap();
+    restored.free_camera = true;
+    for _ in 0..60 {
+        restored.step(&Input::default(), [350.0, 1000.0], 1.0 / 60.0);
+    }
+    for (i, &id) in ids.iter().enumerate() {
+        let p = restored.physics.props.iter().find(|p| p.id == id).unwrap();
+        let wood = p
+            .raster
+            .as_ref()
+            .unwrap()
+            .cells
+            .iter()
+            .filter(|&&m| matches!(m, 8 | 15))
+            .count();
+        assert_eq!(wood, original[i], "healthy loaded crown detached: id={id}");
+    }
+    // A tiny hit at the crown must not break an unrelated natural joint below it.
+    let (index, _) = original
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, mass)| *mass)
+        .unwrap();
+    let id = ids[index];
+    let r = restored
+        .physics
+        .props
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap()
+        .raster
+        .as_ref()
+        .unwrap();
+    let pixel = r.cells.iter().position(|&m| matches!(m, 8 | 15)).unwrap();
+    let cut = ((pixel % r.width) as i32, (pixel / r.width) as i32);
+    let removed = restored.physics.cut_wood(id, &[cut]);
+    let p = restored.physics.props.iter().find(|p| p.id == id).unwrap();
+    let wood = p
+        .raster
+        .as_ref()
+        .unwrap()
+        .cells
+        .iter()
+        .filter(|&&m| matches!(m, 8 | 15))
+        .count();
+    assert!(
+        removed.len() < 8 && wood + 8 >= original[index],
+        "minor tip damage broke an unrelated healthy joint"
+    );
+    assert!(restored.physics.scene.bodies[p.handle].is_fixed());
 }
