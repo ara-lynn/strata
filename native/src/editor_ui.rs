@@ -24,13 +24,37 @@ impl Rect {
         p[0] >= self.x && p[1] >= self.y && p[0] < self.x + self.w && p[1] < self.y + self.h
     }
 }
+
+#[cfg(test)]
+#[test]
+fn file_buttons_appear_only_in_editor_mode() {
+    let sim = Simulation::new(137);
+    let mut editor = Editor::default();
+    let gameplay = Layout::new([1000, 800], 1.0, false);
+    let name = "Лесная долина";
+    let frame = build(&editor, &sim, &gameplay, [0.0, 0.0], name, "", None);
+    assert!(frame.texts.iter().any(|text| text.value.contains(name)));
+    assert!(
+        !frame
+            .hits
+            .iter()
+            .any(|hit| matches!(hit.action, Action::OpenFile | Action::Save | Action::SaveAs))
+    );
+
+    editor.enabled = true;
+    let editing = Layout::new([1000, 800], 1.0, true);
+    let frame = build(&editor, &sim, &editing, [0.0, 0.0], name, "", None);
+    assert!(frame.texts.iter().any(|text| text.value.contains(name)));
+    for action in [Action::OpenFile, Action::Save, Action::SaveAs] {
+        assert!(frame.hits.iter().any(|hit| hit.action == action));
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Toggle,
     Run,
     Save,
     SaveAs,
-    Load,
     OpenFile,
     Draft(DraftChoice),
     Undo,
@@ -147,6 +171,7 @@ struct Text {
     size: u8,
     value: String,
     color: u32,
+    max_width: Option<f32>,
 }
 pub struct Frame {
     quads: Vec<Quad>,
@@ -200,7 +225,12 @@ impl Frame {
             size,
             value: value.into(),
             color,
+            max_width: None,
         });
+    }
+    fn fitted_text(&mut self, r: Rect, size: u8, value: impl Into<String>, color: u32) {
+        self.text(r.x, r.y, size, value, color);
+        self.texts.last_mut().unwrap().max_width = Some(r.w);
     }
     fn button(
         &mut self,
@@ -290,7 +320,12 @@ impl Frame {
     }
 }
 
-pub(super) fn draft_prompt(layout: &Layout, mouse: [f32; 2], action: &MapAction) -> Frame {
+pub(super) fn draft_prompt(
+    layout: &Layout,
+    mouse: [f32; 2],
+    action: &MapAction,
+    editing: bool,
+) -> Frame {
     let mut f = Frame::new(layout.dpi);
     f.rect(Rect::new(0.0, 0.0, layout.width, layout.height), BG, 0.0);
     f.quads.last_mut().unwrap().color[3] = 0.72;
@@ -317,7 +352,16 @@ pub(super) fn draft_prompt(layout: &Layout, mouse: [f32; 2], action: &MapAction)
     for (x, w, label, choice) in [
         (22.0, 108.0, "Отмена", DraftChoice::Cancel),
         (178.0, 164.0, "Не сохранять", DraftChoice::Discard),
-        (352.0, 122.0, "Сохранить", DraftChoice::Save),
+        (
+            352.0,
+            122.0,
+            if editing {
+                "Сохранить"
+            } else {
+                "Сохранить как"
+            },
+            DraftChoice::Save,
+        ),
     ] {
         f.button(
             Rect::new(panel.x + x, panel.y + 100.0, w, 34.0),
@@ -351,6 +395,7 @@ pub fn build(
     sim: &Simulation,
     layout: &Layout,
     mouse: [f32; 2],
+    map_name: &str,
     status: &str,
     seed_input: Option<&str>,
 ) -> Frame {
@@ -454,12 +499,11 @@ pub fn build(
             PANEL,
             0.0,
         );
-        f.text(
-            layout.left + 16.0,
-            73.0,
+        f.fitted_text(
+            Rect::new(layout.left + 16.0, 73.0, layout.area.w - 158.0, 18.0),
             12,
-            "КАРТА   /   16 384 × 5 120",
-            MUTED,
+            format!("Карта  ·  {map_name}  /  16 384 × 5 120"),
+            TEXT,
         );
         f.text(
             w - layout.right - 146.0,
@@ -1011,10 +1055,16 @@ pub fn build(
             format!("Здоровье  {:.0}  ·  {}", sim.hp, sim.weapon.name()),
             MUTED,
         );
+        f.fitted_text(
+            Rect::new(w * 0.52, 21.0, w * 0.48 - 114.0, 20.0),
+            14,
+            format!("Мир  ·  {map_name}"),
+            TEXT,
+        );
     }
     f.button(
         Rect::new(
-            w - if editor.enabled { 450.0 } else { 337.0 },
+            w - if editor.enabled { 450.0 } else { 98.0 },
             14.0,
             80.0,
             32.0,
@@ -1041,23 +1091,6 @@ pub fn build(
                 mouse,
             );
         }
-    } else {
-        f.button(
-            Rect::new(w - 242.0, 14.0, 106.0, 32.0),
-            "Открыть",
-            Action::Load,
-            false,
-            true,
-            mouse,
-        );
-        f.button(
-            Rect::new(w - 126.0, 14.0, 108.0, 32.0),
-            "Сохранить",
-            Action::Save,
-            true,
-            true,
-            mouse,
-        );
     }
     f.rect(Rect::new(0.0, h - 28.0, w, 28.0), BG, 0.0);
     let p = layout.world(mouse, sim.camera);
@@ -1405,27 +1438,36 @@ impl UiRenderer {
         for text in frame.texts {
             let mut x = text.p[0] * frame.dpi;
             let y = text.p[1] * frame.dpi;
-            for ch in text.value.chars() {
-                if let Some(g) = self
-                    .glyphs
+            let glyphs = text.value.chars().filter_map(|ch| {
+                self.glyphs
                     .get(&(ch, text.size))
                     .or_else(|| self.glyphs.get(&('?', text.size)))
-                {
-                    if g.bounds[2] > 0.0 {
-                        frame.quads.push(Quad {
-                            rect: [
-                                (x + g.bounds[0]).round(),
-                                (y + g.bounds[1]).round(),
-                                g.bounds[2],
-                                g.bounds[3],
-                            ],
-                            color: rgb(text.color),
-                            uv: g.uv,
-                            options: [0.0, 1.0, 0.0, 0.0],
-                        });
-                    }
-                    x += g.advance;
+            });
+            let width = text.max_width.map_or(f32::INFINITY, |w| w * frame.dpi);
+            let ellipsis = self.glyphs.get(&('…', text.size)).filter(|glyph| {
+                glyph.advance <= width && glyphs.clone().map(|g| g.advance).sum::<f32>() > width
+            });
+            let text_width = width - ellipsis.map_or(0.0, |g| g.advance);
+            let mut used = 0.0;
+            let visible = glyphs.take_while(|glyph| {
+                used += glyph.advance;
+                used <= text_width
+            });
+            for g in visible.chain(ellipsis) {
+                if g.bounds[2] > 0.0 {
+                    frame.quads.push(Quad {
+                        rect: [
+                            (x + g.bounds[0]).round(),
+                            (y + g.bounds[1]).round(),
+                            g.bounds[2],
+                            g.bounds[3],
+                        ],
+                        color: rgb(text.color),
+                        uv: g.uv,
+                        options: [0.0, 1.0, 0.0, 0.0],
+                    });
                 }
+                x += g.advance;
             }
         }
         frame.quads.truncate(32768);

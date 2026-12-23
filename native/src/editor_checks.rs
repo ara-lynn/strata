@@ -58,10 +58,10 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
         );
         ensure!((l.scale * dpi).fract() == 0.0, "scene scale is fractional");
     }
-    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "", None);
+    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
     for dpi in [1.0, 2.0] {
         let layout = Layout::new([(1000.0 * dpi) as u32, (800.0 * dpi) as u32], dpi, true);
-        let toolbar = editor_ui::build(&editor, &sim, &layout, mouse, "", None);
+        let toolbar = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
         for action in [Action::OpenFile, Action::Save, Action::SaveAs] {
             let hit = toolbar.hits.iter().find(|h| h.action == action);
             ensure!(
@@ -105,7 +105,7 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
         "UI text is not antialiased at window resolution"
     );
     editor.choose_asset(Asset::Tree);
-    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "", None);
+    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
     gpu.ui.prepare(
         &gpu.queue,
         frame,
@@ -117,7 +117,7 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     let pixels = capture::read_frame(&mut gpu, &mut sim, aim)?;
     capture::write_ppm("/tmp/strata-editor-objects.ppm", 1600, 1000, &pixels)?;
     editor.tab = 2;
-    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "", None);
+    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
     for action in [
         Action::FogZone(true),
         Action::FogColor(0),
@@ -287,10 +287,10 @@ fn wait_for_storage(app: &mut App) -> Result<()> {
 }
 
 fn check_draft_storage(app: &mut App, dir: &Path) -> Result<()> {
-    app.save_path = dir.join("world.strata");
-    app.ui_action(Action::Load, None);
+    app.map_path = Some(dir.join("world.strata"));
+    app.request_map_action(MapAction::Load(app.save_destination()));
     ensure!(
-        app.map_request == Some(MapRequest::Confirm(MapAction::Load(app.save_path.clone()))),
+        app.map_request == Some(MapRequest::Confirm(MapAction::Load(app.save_destination()))),
         "load skipped the draft prompt"
     );
     app.editor_present();
@@ -317,7 +317,7 @@ fn check_draft_storage(app: &mut App, dir: &Path) -> Result<()> {
         "cancel replaced or marked the draft saved"
     );
 
-    app.ui_action(Action::Load, None);
+    app.request_map_action(MapAction::Load(app.save_destination()));
     app.ui_action(Action::Draft(DraftChoice::Discard), None);
     wait_for_storage(app)?;
     ensure!(
@@ -335,7 +335,7 @@ fn check_draft_storage(app: &mut App, dir: &Path) -> Result<()> {
     app.editor.begin(&mut app.sim, [370.0, 1100.0]);
     let blocker = dir.join("file-instead-of-directory");
     std::fs::write(&blocker, b"test")?;
-    app.save_path = blocker.join("world.strata");
+    app.map_path = Some(blocker.join("world.strata"));
     app.request_map_action(MapAction::Close);
     app.confirm_map_action(DraftChoice::Save);
     wait_for_storage(app)?;
@@ -346,7 +346,7 @@ fn check_draft_storage(app: &mut App, dir: &Path) -> Result<()> {
         "write error closed the app or cleared the draft"
     );
 
-    app.save_path = dir.join("world.strata");
+    app.map_path = Some(dir.join("world.strata"));
     app.request_map_action(MapAction::Close);
     app.confirm_map_action(DraftChoice::Save);
     ensure!(
@@ -358,7 +358,7 @@ fn check_draft_storage(app: &mut App, dir: &Path) -> Result<()> {
         app.map_request == Some(MapRequest::Exit) && !app.editor.has_unsaved_changes(),
         "successful retry did not close the saved draft"
     );
-    let restored = Snapshot::read(&app.save_path)?.restore()?;
+    let restored = Snapshot::read(&app.save_destination())?.restore()?;
     let (key, i) = strata_native::world::World::location(370, 1100);
     ensure!(
         restored.world.chunks[&key].water[i] == 1.0,
@@ -369,7 +369,7 @@ fn check_draft_storage(app: &mut App, dir: &Path) -> Result<()> {
     let mut fog = app.sim.map_metadata.fog.clone();
     fog.caves.color = [9, 8, 7];
     app.editor.set_fog(&mut app.sim, fog.clone());
-    app.request_map_action(MapAction::Load(app.save_path.clone()));
+    app.request_map_action(MapAction::Load(app.save_destination()));
     app.confirm_map_action(DraftChoice::Save);
     wait_for_storage(app)?;
     ensure!(
@@ -382,7 +382,7 @@ fn check_draft_storage(app: &mut App, dir: &Path) -> Result<()> {
 }
 
 fn check_file_selection(app: &mut App, dir: &Path, legacy_map: Option<&Path>) -> Result<()> {
-    let original = app.save_path.clone();
+    let original = app.save_destination();
     let original_bytes = std::fs::read(&original)?;
     let selected = dir.join("Копия карты.strata");
     let mut fog = app.sim.map_metadata.fog.clone();
@@ -390,12 +390,13 @@ fn check_file_selection(app: &mut App, dir: &Path, legacy_map: Option<&Path>) ->
     app.editor.set_fog(&mut app.sim, fog.clone());
     ensure!(app.start_save(selected.clone()), "Save As did not start");
     ensure!(
-        app.save_path == original,
+        app.map_path.as_ref() == Some(&original) && app.map_name() == "world",
         "Save As changed the path before writing"
     );
     wait_for_storage(app)?;
     ensure!(
-        app.save_path == selected
+        app.map_path.as_ref() == Some(&selected)
+            && app.map_name() == "Копия карты"
             && !app.editor.has_unsaved_changes()
             && std::fs::read(&original)? == original_bytes
             && Snapshot::read(&selected)?.restore()?.map_metadata.fog == fog,
@@ -409,7 +410,8 @@ fn check_file_selection(app: &mut App, dir: &Path, legacy_map: Option<&Path>) ->
     app.confirm_map_action(DraftChoice::Discard);
     wait_for_storage(app)?;
     ensure!(
-        app.save_path == selected
+        app.map_path.as_ref() == Some(&selected)
+            && app.map_name() == "Копия карты"
             && app.editor.has_unsaved_changes()
             && app.sim.map_metadata.fog == fog
             && app.status.contains("Ошибка загрузки"),
@@ -422,7 +424,8 @@ fn check_file_selection(app: &mut App, dir: &Path, legacy_map: Option<&Path>) ->
     app.confirm_map_action(DraftChoice::Save);
     wait_for_storage(app)?;
     ensure!(
-        app.save_path == target
+        app.map_path.as_deref() == Some(target)
+            && app.map_name() == target.file_stem().unwrap().to_string_lossy()
             && !app.editor.has_unsaved_changes()
             && app.sim.world.terrain.seed == expected.world.terrain.seed
             && app.sim.world.chunks.len() == expected.world.chunks.len()

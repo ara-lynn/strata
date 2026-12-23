@@ -94,7 +94,7 @@ struct App {
     modifiers: ModifiersState,
     storage: Storage,
     map_request: Option<MapRequest>,
-    save_path: std::path::PathBuf,
+    map_path: Option<std::path::PathBuf>,
     status: String,
     editor: strata_native::editor::Editor,
     ui_frame: Option<editor_ui::Frame>,
@@ -128,7 +128,7 @@ impl App {
             modifiers: ModifiersState::empty(),
             storage: Storage::Idle,
             map_request: None,
-            save_path: strata_native::save::default_path(),
+            map_path: None,
             status: String::new(),
             editor: Default::default(),
             ui_frame: None,
@@ -209,7 +209,7 @@ impl App {
         if self.report.elapsed() >= Duration::from_secs(1) {
             let fps = self.frames as f64 / self.report.elapsed().as_secs_f64();
             let cpu = self.cpu_ms / self.frames.max(1) as f64;
-            self.window.as_ref().unwrap().set_title(&format!("STRATA · {fps:.0} FPS · CPU {cpu:.2} ms · {} · HP {:.0} · {} чанков · {} · G поднять/опустить · Z/X оружие · Q динамит · E дверь · B дом · 6 светильник · Ctrl/Cmd+S сохранить · Ctrl/Cmd+O загрузить · {}",self.sim.weapon.name(),self.sim.hp,self.sim.world.chunks.len(),self.tool.label(),self.status));
+            self.window.as_ref().unwrap().set_title(&format!("STRATA · {} · {fps:.0} FPS · CPU {cpu:.2} ms · {} · HP {:.0} · {} чанков · {} · G поднять/опустить · Z/X оружие · Q динамит · E дверь · B дом · 6 светильник · Ctrl/Cmd+S сохранить · Ctrl/Cmd+O загрузить · {}",self.map_name(),self.sim.weapon.name(),self.sim.hp,self.sim.world.chunks.len(),self.tool.label(),self.status));
             self.report = Instant::now();
             self.frames = 0;
             self.cpu_ms = 0.0;
@@ -336,7 +336,7 @@ impl ApplicationHandler for App {
                         && (self.modifiers.control_key() || self.modifiers.super_key())
                     {
                         if key == KeyCode::KeyS {
-                            let action = if self.editor.enabled && self.modifiers.shift_key() {
+                            let action = if self.modifiers.shift_key() {
                                 editor_ui::Action::SaveAs
                             } else {
                                 editor_ui::Action::Save
@@ -345,12 +345,7 @@ impl ApplicationHandler for App {
                             return;
                         }
                         if key == KeyCode::KeyO {
-                            let action = if self.editor.enabled {
-                                editor_ui::Action::OpenFile
-                            } else {
-                                editor_ui::Action::Load
-                            };
-                            self.ui_action(action, None);
+                            self.ui_action(editor_ui::Action::OpenFile, None);
                             return;
                         }
                     }

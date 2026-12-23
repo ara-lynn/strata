@@ -1,6 +1,7 @@
 use crate::App;
 use anyhow::{Result, anyhow};
 use std::{
+    borrow::Cow,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
 };
@@ -51,6 +52,29 @@ fn worker_result<T>(rx: &Receiver<Result<T>>) -> Option<Result<T>> {
     }
 }
 
+fn suggested_save_name(path: &Path, editing: bool) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("world.strata");
+    if editing || !path.exists() {
+        return name.to_owned();
+    }
+
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("world");
+    let name = format!("{stem} — копия.strata");
+    if !path.with_file_name(&name).exists() {
+        return name;
+    }
+    (2..)
+        .map(|number| format!("{stem} — копия {number}.strata"))
+        .find(|name| !path.with_file_name(name).exists())
+        .unwrap()
+}
+
 impl App {
     pub(super) fn storage_blocks_input(&self) -> bool {
         self.map_request.is_some()
@@ -69,12 +93,26 @@ impl App {
     }
 
     fn open_path(&self) -> PathBuf {
+        let path = self.save_destination();
         let legacy = save::legacy_path();
-        if self.save_path == save::default_path() && !self.save_path.exists() && legacy.is_file() {
+        if path == save::default_path() && !path.exists() && legacy.is_file() {
             legacy
         } else {
-            self.save_path.clone()
+            path
         }
+    }
+
+    pub(super) fn save_destination(&self) -> PathBuf {
+        self.map_path.clone().unwrap_or_else(save::default_path)
+    }
+
+    pub(super) fn map_name(&self) -> Cow<'_, str> {
+        self.map_path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map_or(Cow::Borrowed("Новый мир"), |name| {
+                name.to_string_lossy()
+            })
     }
 
     fn file_dialog(&self, title: &str, path: &Path) -> rfd::FileDialog {
@@ -100,37 +138,30 @@ impl App {
         }
     }
 
-    pub(super) fn load_current_file(&mut self) {
-        self.request_map_action(MapAction::Load(self.open_path()));
-    }
-
-    pub(super) fn save_as(&mut self) {
+    pub(super) fn save_as(&mut self) -> bool {
         if !matches!(self.storage, Storage::Idle) {
             self.status = "Дождитесь окончания записи карты".into();
-            return;
+            return false;
         }
         self.finish_edit();
-        let name = self
-            .save_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("world.strata");
+        let destination = self.save_destination();
+        let name = suggested_save_name(&destination, self.editor.enabled);
         let Some(mut path) = self
-            .file_dialog("Сохранить как", &self.save_path)
+            .file_dialog("Сохранить как", &destination)
             .set_file_name(name)
             .set_can_create_directories(true)
             .save_file()
         else {
-            return;
+            return false;
         };
         if path.extension().is_none() {
             path.set_extension("strata");
             if !matches!(path.try_exists(), Ok(false)) {
                 self.status = "Для замены файла укажите полное имя с расширением .strata".into();
-                return;
+                return false;
             }
         }
-        self.start_save(path);
+        self.start_save(path)
     }
 
     pub(super) fn request_map_action(&mut self, action: MapAction) {
@@ -167,7 +198,12 @@ impl App {
                 if !self.editor.paused && !self.stop_test() {
                     return;
                 }
-                if self.start_save(self.save_path.clone()) {
+                let saving = if self.editor.enabled {
+                    self.start_save(self.save_destination())
+                } else {
+                    self.save_as()
+                };
+                if saving {
                     self.map_request = Some(MapRequest::AfterStorage(action));
                 }
             }
@@ -248,7 +284,7 @@ impl App {
                 if let Some(result) = worker_result(result) {
                     match result {
                         Ok(()) => {
-                            self.save_path.clone_from(path);
+                            self.map_path = Some(path.clone());
                             self.editor.mark_map_saved(*revision);
                             self.status = "Мир сохранён".into();
                             self.storage_completed();
@@ -261,7 +297,7 @@ impl App {
                 if let Some(result) = worker_result(result) {
                     match result {
                         Ok(sim) => {
-                            self.save_path.clone_from(path);
+                            self.map_path = Some(path.clone());
                             self.replace_map(sim);
                             self.status = "Мир загружен".into();
                             self.storage_completed();
@@ -311,6 +347,18 @@ impl App {
 mod tests {
     use super::*;
 
+    #[test]
+    fn game_save_suggests_an_unused_copy_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Долина.strata");
+        assert_eq!(suggested_save_name(&path, false), "Долина.strata");
+        std::fs::write(&path, []).unwrap();
+        assert_eq!(suggested_save_name(&path, true), "Долина.strata");
+        assert_eq!(suggested_save_name(&path, false), "Долина — копия.strata");
+        std::fs::write(dir.path().join("Долина — копия.strata"), []).unwrap();
+        assert_eq!(suggested_save_name(&path, false), "Долина — копия 2.strata");
+    }
+
     fn change_fog(app: &mut App, color: [u8; 3]) {
         let mut settings = app.sim.map_metadata.fog.clone();
         settings.caves.color = color;
@@ -320,10 +368,11 @@ mod tests {
     #[test]
     fn close_waits_for_an_in_flight_save() {
         let mut app = App::new();
+        assert_eq!(app.map_name(), "Новый мир");
         change_fog(&mut app, [1, 2, 3]);
         let (tx, result) = mpsc::channel();
         app.storage = Storage::Writing {
-            path: app.save_path.clone(),
+            path: app.save_destination(),
             revision: app.editor.map_revision(),
             result,
         };
@@ -345,7 +394,7 @@ mod tests {
         change_fog(&mut app, [1, 2, 3]);
         let (tx, result) = mpsc::channel();
         app.storage = Storage::Writing {
-            path: app.save_path.clone(),
+            path: app.save_destination(),
             revision: app.editor.map_revision(),
             result,
         };
@@ -364,7 +413,7 @@ mod tests {
         change_fog(&mut app, [1, 2, 3]);
         let (tx, result) = mpsc::channel();
         app.storage = Storage::Writing {
-            path: app.save_path.clone(),
+            path: app.save_destination(),
             revision: app.editor.map_revision(),
             result,
         };

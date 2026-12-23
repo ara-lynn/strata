@@ -115,11 +115,12 @@ impl App {
                 self.input = Default::default();
                 self.accumulator = 0.0;
             }
-            Action::Save => {
-                self.start_save(self.save_path.clone());
+            Action::Save if self.editor.enabled => {
+                self.start_save(self.save_destination());
             }
-            Action::SaveAs => self.save_as(),
-            Action::Load => self.load_current_file(),
+            Action::Save | Action::SaveAs => {
+                self.save_as();
+            }
             Action::OpenFile => self.open_file(),
             Action::Undo if self.editor.paused => {
                 self.editor.undo(&mut self.sim);
@@ -663,13 +664,17 @@ impl App {
     pub(super) fn editor_present(&mut self) {
         let layout = self.layout();
         let mouse = self.mouse_logical();
+        let map_name = self.map_name();
         let build_frame = || match &self.map_request {
-            Some(MapRequest::Confirm(action)) => editor_ui::draft_prompt(&layout, mouse, action),
+            Some(MapRequest::Confirm(action)) => {
+                editor_ui::draft_prompt(&layout, mouse, action, self.editor.enabled)
+            }
             _ => editor_ui::build(
                 &self.editor,
                 &self.sim,
                 &layout,
                 mouse,
+                &map_name,
                 &self.status,
                 self.seed_input.as_deref(),
             ),
