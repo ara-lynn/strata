@@ -29,7 +29,9 @@ pub enum Action {
     Toggle,
     Run,
     Save,
+    SaveAs,
     Load,
+    OpenFile,
     Draft(DraftChoice),
     Undo,
     Redo,
@@ -288,7 +290,7 @@ impl Frame {
     }
 }
 
-pub(super) fn draft_prompt(layout: &Layout, mouse: [f32; 2], action: MapAction) -> Frame {
+pub(super) fn draft_prompt(layout: &Layout, mouse: [f32; 2], action: &MapAction) -> Frame {
     let mut f = Frame::new(layout.dpi);
     f.rect(Rect::new(0.0, 0.0, layout.width, layout.height), BG, 0.0);
     f.quads.last_mut().unwrap().color[3] = 0.72;
@@ -308,7 +310,7 @@ pub(super) fn draft_prompt(layout: &Layout, mouse: [f32; 2], action: MapAction) 
         TEXT,
     );
     let question = match action {
-        MapAction::Load => "Сохранить текущую карту перед загрузкой?",
+        MapAction::Load(_) => "Сохранить текущую карту перед загрузкой?",
         MapAction::Close => "Сохранить текущую карту перед выходом?",
     };
     f.text(panel.x + 22.0, panel.y + 55.0, 14, question, MUTED);
@@ -1011,29 +1013,52 @@ pub fn build(
         );
     }
     f.button(
-        Rect::new(w - 337.0, 14.0, 85.0, 32.0),
+        Rect::new(
+            w - if editor.enabled { 450.0 } else { 337.0 },
+            14.0,
+            80.0,
+            32.0,
+        ),
         if sim.night { "Ночь" } else { "День" },
         Action::Day,
         false,
         true,
         mouse,
     );
-    f.button(
-        Rect::new(w - 242.0, 14.0, 106.0, 32.0),
-        "Открыть",
-        Action::Load,
-        false,
-        true,
-        mouse,
-    );
-    f.button(
-        Rect::new(w - 126.0, 14.0, 108.0, 32.0),
-        "Сохранить",
-        Action::Save,
-        true,
-        !editor.enabled || editor.paused && !editor.waiting,
-        mouse,
-    );
+    if editor.enabled {
+        let can_save = editor.paused && !editor.waiting;
+        for (x, width, label, action, enabled) in [
+            (362.0, 112.0, "Открыть файл", Action::OpenFile, true),
+            (242.0, 100.0, "Сохранить", Action::Save, can_save),
+            (134.0, 116.0, "Сохранить как", Action::SaveAs, can_save),
+        ] {
+            f.button(
+                Rect::new(w - x, 14.0, width, 32.0),
+                label,
+                action,
+                action == Action::Save,
+                enabled,
+                mouse,
+            );
+        }
+    } else {
+        f.button(
+            Rect::new(w - 242.0, 14.0, 106.0, 32.0),
+            "Открыть",
+            Action::Load,
+            false,
+            true,
+            mouse,
+        );
+        f.button(
+            Rect::new(w - 126.0, 14.0, 108.0, 32.0),
+            "Сохранить",
+            Action::Save,
+            true,
+            true,
+            mouse,
+        );
+    }
     f.rect(Rect::new(0.0, h - 28.0, w, 28.0), BG, 0.0);
     let p = layout.world(mouse, sim.camera);
     f.text(

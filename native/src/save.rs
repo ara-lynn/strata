@@ -380,18 +380,19 @@ impl Snapshot {
     pub fn write(&self, path: &Path) -> Result<()> {
         let data = serde_json::to_vec(self)?;
         ensure!(data.len() as u64 <= MAX_FILE, "save too large");
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension("tmp");
-        let mut f = std::fs::File::create(&temp)?;
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let mut f = tempfile::NamedTempFile::new_in(parent)?;
         f.write_all(MAGIC)?;
         f.write_all(&1u32.to_le_bytes())?;
         f.write_all(&(data.len() as u64).to_le_bytes())?;
         f.write_all(&checksum(&data).to_le_bytes())?;
         f.write_all(&data)?;
-        f.sync_all()?;
-        std::fs::rename(temp, path)?;
+        f.as_file().sync_all()?;
+        f.persist(path)?;
         Ok(())
     }
     pub fn read(path: &Path) -> Result<Self> {
@@ -423,5 +424,12 @@ fn checksum(bytes: &[u8]) -> u32 {
         .fold(2166136261, |h, b| (h ^ *b as u32).wrapping_mul(16777619))
 }
 pub fn default_path() -> PathBuf {
+    dirs::data_dir()
+        .map(|dir| dir.join("STRATA"))
+        .unwrap_or_else(|| PathBuf::from("saves"))
+        .join("world.strata")
+}
+
+pub fn legacy_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("saves/world.strata")
 }

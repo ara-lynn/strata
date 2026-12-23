@@ -1,6 +1,6 @@
 use crate::{
     App,
-    app_storage::{DraftChoice, MapAction, MapRequest},
+    app_storage::{DraftChoice, MapRequest},
     editor_ui::{self, Action, Layout},
 };
 use std::time::Instant;
@@ -96,6 +96,7 @@ impl App {
                     | Action::Undo
                     | Action::Redo
                     | Action::Save
+                    | Action::SaveAs
             )
         {
             self.status = "Остановите тест, чтобы редактировать карту".into();
@@ -115,9 +116,11 @@ impl App {
                 self.accumulator = 0.0;
             }
             Action::Save => {
-                self.start_save();
+                self.start_save(self.save_path.clone());
             }
-            Action::Load => self.request_map_action(MapAction::Load),
+            Action::SaveAs => self.save_as(),
+            Action::Load => self.load_current_file(),
+            Action::OpenFile => self.open_file(),
             Action::Undo if self.editor.paused => {
                 self.editor.undo(&mut self.sim);
                 self.sync_inspector();
@@ -660,7 +663,7 @@ impl App {
     pub(super) fn editor_present(&mut self) {
         let layout = self.layout();
         let mouse = self.mouse_logical();
-        let build_frame = || match self.map_request {
+        let build_frame = || match &self.map_request {
             Some(MapRequest::Confirm(action)) => editor_ui::draft_prompt(&layout, mouse, action),
             _ => editor_ui::build(
                 &self.editor,

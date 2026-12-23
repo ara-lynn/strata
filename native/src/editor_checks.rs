@@ -7,13 +7,16 @@ use crate::{
     renderer::Renderer,
 };
 use anyhow::{Result, ensure};
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use strata_native::{
     editor::{Asset, Editor, MapTool},
     save::Snapshot,
     simulation::Simulation,
 };
-pub fn run() -> Result<()> {
+pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     gpu.resize(1600, 1000);
     ensure!(gpu.ui.has_cyrillic(), "UI font lacks Cyrillic");
@@ -56,6 +59,19 @@ pub fn run() -> Result<()> {
         ensure!((l.scale * dpi).fract() == 0.0, "scene scale is fractional");
     }
     let frame = editor_ui::build(&editor, &sim, &layout, mouse, "", None);
+    for dpi in [1.0, 2.0] {
+        let layout = Layout::new([(1000.0 * dpi) as u32, (800.0 * dpi) as u32], dpi, true);
+        let toolbar = editor_ui::build(&editor, &sim, &layout, mouse, "", None);
+        for action in [Action::OpenFile, Action::Save, Action::SaveAs] {
+            let hit = toolbar.hits.iter().find(|h| h.action == action);
+            ensure!(
+                hit.is_some_and(|h| toolbar
+                    .hit([h.rect.x + h.rect.w * 0.5, h.rect.y + 16.0])
+                    .is_some_and(|h| h.action == action)),
+                "file command has no accessible hit target: {action:?}"
+            );
+        }
+    }
     ensure!(
         frame
             .hit([50.0, 280.0])
@@ -251,9 +267,11 @@ pub fn run() -> Result<()> {
         app.sim.world.chunks[&key].water[i] == 0.0,
         "undo left water on GPU"
     );
-    check_draft_protection(&mut app)?;
+    let dir = tempfile::tempdir()?;
+    check_draft_storage(&mut app, dir.path())?;
+    check_file_selection(&mut app, dir.path(), legacy_map)?;
     println!(
-        "GPU EDITOR PASS: native UI · DPI mapping · object preview · water undo · test restore · unsaved draft prompts · save failure and retry"
+        "GPU EDITOR PASS: native UI · DPI mapping · object preview · water undo · test restore · unsaved draft prompts · save failure and retry · selected file round trip"
     );
     Ok(())
 }
@@ -268,27 +286,11 @@ fn wait_for_storage(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-fn check_draft_protection(app: &mut App) -> Result<()> {
-    let unique = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)?
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "strata-editor-save-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir(&dir)?;
-    let result = check_draft_storage(app, &dir);
-    let cleanup = std::fs::remove_dir_all(dir);
-    result?;
-    cleanup?;
-    Ok(())
-}
-
-fn check_draft_storage(app: &mut App, dir: &std::path::Path) -> Result<()> {
+fn check_draft_storage(app: &mut App, dir: &Path) -> Result<()> {
     app.save_path = dir.join("world.strata");
     app.ui_action(Action::Load, None);
     ensure!(
-        app.map_request == Some(MapRequest::Confirm(MapAction::Load)),
+        app.map_request == Some(MapRequest::Confirm(MapAction::Load(app.save_path.clone()))),
         "load skipped the draft prompt"
     );
     app.editor_present();
@@ -367,7 +369,7 @@ fn check_draft_storage(app: &mut App, dir: &std::path::Path) -> Result<()> {
     let mut fog = app.sim.map_metadata.fog.clone();
     fog.caves.color = [9, 8, 7];
     app.editor.set_fog(&mut app.sim, fog.clone());
-    app.request_map_action(MapAction::Load);
+    app.request_map_action(MapAction::Load(app.save_path.clone()));
     app.confirm_map_action(DraftChoice::Save);
     wait_for_storage(app)?;
     ensure!(
@@ -376,5 +378,60 @@ fn check_draft_storage(app: &mut App, dir: &std::path::Path) -> Result<()> {
             && app.sim.map_metadata.fog == fog,
         "save and load did not restore the new draft"
     );
+    Ok(())
+}
+
+fn check_file_selection(app: &mut App, dir: &Path, legacy_map: Option<&Path>) -> Result<()> {
+    let original = app.save_path.clone();
+    let original_bytes = std::fs::read(&original)?;
+    let selected = dir.join("Копия карты.strata");
+    let mut fog = app.sim.map_metadata.fog.clone();
+    fog.caves.color = [31, 42, 53];
+    app.editor.set_fog(&mut app.sim, fog.clone());
+    ensure!(app.start_save(selected.clone()), "Save As did not start");
+    ensure!(
+        app.save_path == original,
+        "Save As changed the path before writing"
+    );
+    wait_for_storage(app)?;
+    ensure!(
+        app.save_path == selected
+            && !app.editor.has_unsaved_changes()
+            && std::fs::read(&original)? == original_bytes
+            && Snapshot::read(&selected)?.restore()?.map_metadata.fog == fog,
+        "Save As failed to save a separate copy or switch the active file"
+    );
+
+    fog.caves.color = [61, 72, 83];
+    app.editor.set_fog(&mut app.sim, fog.clone());
+    let missing = dir.join("missing.strata");
+    app.request_map_action(MapAction::Load(missing));
+    app.confirm_map_action(DraftChoice::Discard);
+    wait_for_storage(app)?;
+    ensure!(
+        app.save_path == selected
+            && app.editor.has_unsaved_changes()
+            && app.sim.map_metadata.fog == fog
+            && app.status.contains("Ошибка загрузки"),
+        "failed open replaced the active file or discarded the draft"
+    );
+
+    let target = legacy_map.unwrap_or(&original);
+    let expected = Snapshot::read(target)?.restore()?;
+    app.request_map_action(MapAction::Load(target.to_path_buf()));
+    app.confirm_map_action(DraftChoice::Save);
+    wait_for_storage(app)?;
+    ensure!(
+        app.save_path == target
+            && !app.editor.has_unsaved_changes()
+            && app.sim.world.terrain.seed == expected.world.terrain.seed
+            && app.sim.world.chunks.len() == expected.world.chunks.len()
+            && app.sim.map_metadata.fog == expected.map_metadata.fog
+            && Snapshot::read(&selected)?.restore()?.map_metadata.fog == fog,
+        "opening the selected map failed or saved the draft to the wrong file"
+    );
+    if let Some(path) = legacy_map {
+        println!("Legacy map opened: {}", path.display());
+    }
     Ok(())
 }

@@ -28,7 +28,7 @@ rustup toolchain install
 open native/target/STRATA.app
 ```
 
-Результат: `native/target/STRATA.app`, локальная ad-hoc подпись. Собирайте приложение на целевом Mac. Текущий путь сохранения вычисляется при компиляции из расположения исходников: [спецификация хранения](../../specs/code/world-and-storage.md).
+Скрипт создаёт `native/target/STRATA.app` с локальной ad-hoc подписью. Приложение хранит карту по умолчанию в пользовательской папке и использует её после перемещения `.app`. [Спецификация хранения](../../specs/code/world-and-storage.md).
 
 ## Проверки
 
@@ -47,6 +47,12 @@ open native/target/STRATA.app
 ./native/run.sh run --locked -- --fire-test
 ./native/run.sh run --locked -- --layer-test
 ./native/run.sh run --locked -- --far-test
+```
+
+Для проверки старой карты передайте её путь диагностике редактора.
+
+```sh
+./native/run.sh run --locked -- --editor-test "$PWD/native/saves/world.strata"
 ```
 
 Набор проверок выбирается по изменённой системе. Эти команды — инструкция, а не отчёт о выполненном прогоне.

@@ -1,11 +1,17 @@
 use crate::App;
 use anyhow::{Result, anyhow};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use strata_native::{save::Snapshot, simulation::Simulation};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, TryRecvError},
+};
+use strata_native::{
+    save::{self, Snapshot},
+    simulation::Simulation,
+};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum MapAction {
-    Load,
+    Load(PathBuf),
     Close,
 }
 
@@ -16,7 +22,7 @@ pub(super) enum DraftChoice {
     Cancel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum MapRequest {
     Confirm(MapAction),
     AfterStorage(MapAction),
@@ -25,12 +31,16 @@ pub(super) enum MapRequest {
 
 pub(super) enum Storage {
     Idle,
-    Checkpoint,
+    Checkpoint(PathBuf),
     Writing {
+        path: PathBuf,
         revision: u64,
         result: Receiver<Result<()>>,
     },
-    Loading(Receiver<Result<Simulation>>),
+    Loading {
+        path: PathBuf,
+        result: Receiver<Result<Simulation>>,
+    },
 }
 
 fn worker_result<T>(rx: &Receiver<Result<T>>) -> Option<Result<T>> {
@@ -44,7 +54,10 @@ fn worker_result<T>(rx: &Receiver<Result<T>>) -> Option<Result<T>> {
 impl App {
     pub(super) fn storage_blocks_input(&self) -> bool {
         self.map_request.is_some()
-            || matches!(self.storage, Storage::Checkpoint | Storage::Loading(_))
+            || matches!(
+                self.storage,
+                Storage::Checkpoint(_) | Storage::Loading { .. }
+            )
     }
 
     fn finish_edit(&mut self) {
@@ -55,11 +68,76 @@ impl App {
         self.pan = None;
     }
 
+    fn open_path(&self) -> PathBuf {
+        let legacy = save::legacy_path();
+        if self.save_path == save::default_path() && !self.save_path.exists() && legacy.is_file() {
+            legacy
+        } else {
+            self.save_path.clone()
+        }
+    }
+
+    fn file_dialog(&self, title: &str, path: &Path) -> rfd::FileDialog {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter("Карты STRATA", &["strata"]);
+        if let Some(window) = &self.window {
+            dialog = dialog.set_parent(window.as_ref());
+        }
+        if let Some(directory) = path.ancestors().skip(1).find(|parent| parent.is_dir()) {
+            dialog = dialog.set_directory(directory);
+        }
+        dialog
+    }
+
+    pub(super) fn open_file(&mut self) {
+        self.finish_edit();
+        if let Some(path) = self
+            .file_dialog("Открыть файл", &self.open_path())
+            .pick_file()
+        {
+            self.request_map_action(MapAction::Load(path));
+        }
+    }
+
+    pub(super) fn load_current_file(&mut self) {
+        self.request_map_action(MapAction::Load(self.open_path()));
+    }
+
+    pub(super) fn save_as(&mut self) {
+        if !matches!(self.storage, Storage::Idle) {
+            self.status = "Дождитесь окончания записи карты".into();
+            return;
+        }
+        self.finish_edit();
+        let name = self
+            .save_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("world.strata");
+        let Some(mut path) = self
+            .file_dialog("Сохранить как", &self.save_path)
+            .set_file_name(name)
+            .set_can_create_directories(true)
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("strata");
+            if !matches!(path.try_exists(), Ok(false)) {
+                self.status = "Для замены файла укажите полное имя с расширением .strata".into();
+                return;
+            }
+        }
+        self.start_save(path);
+    }
+
     pub(super) fn request_map_action(&mut self, action: MapAction) {
-        match self.map_request {
+        match &self.map_request {
             Some(MapRequest::Confirm(_) | MapRequest::Exit) => return,
             Some(MapRequest::AfterStorage(waiting))
-                if action != MapAction::Close || waiting == action =>
+                if action != MapAction::Close || *waiting == action =>
             {
                 return;
             }
@@ -76,10 +154,12 @@ impl App {
     }
 
     pub(super) fn confirm_map_action(&mut self, choice: DraftChoice) {
-        let Some(MapRequest::Confirm(action)) = self.map_request else {
+        let Some(MapRequest::Confirm(action)) = self
+            .map_request
+            .take_if(|request| matches!(request, MapRequest::Confirm(_)))
+        else {
             return;
         };
-        self.map_request = None;
         match choice {
             DraftChoice::Cancel => {}
             DraftChoice::Discard => self.run_map_action(action),
@@ -87,7 +167,7 @@ impl App {
                 if !self.editor.paused && !self.stop_test() {
                     return;
                 }
-                if self.start_save() {
+                if self.start_save(self.save_path.clone()) {
                     self.map_request = Some(MapRequest::AfterStorage(action));
                 }
             }
@@ -97,10 +177,12 @@ impl App {
     fn run_map_action(&mut self, action: MapAction) {
         match action {
             MapAction::Close => self.map_request = Some(MapRequest::Exit),
-            MapAction::Load => {
-                let path = self.save_path.clone();
+            MapAction::Load(path) => {
                 let (tx, rx) = mpsc::channel();
-                self.storage = Storage::Loading(rx);
+                self.storage = Storage::Loading {
+                    path: path.clone(),
+                    result: rx,
+                };
                 self.status = "Загрузка…".into();
                 std::thread::spawn(move || {
                     let _ = tx.send(Snapshot::read(&path).and_then(Snapshot::restore));
@@ -109,7 +191,7 @@ impl App {
         }
     }
 
-    pub(super) fn start_save(&mut self) -> bool {
+    pub(super) fn start_save(&mut self, path: PathBuf) -> bool {
         if !matches!(self.storage, Storage::Idle) || self.renderer.is_none() {
             return false;
         }
@@ -118,7 +200,7 @@ impl App {
         self.upload_water_edits();
         let r = self.renderer.as_mut().unwrap();
         r.water.begin_checkpoint(&r.device, &r.queue);
-        self.storage = Storage::Checkpoint;
+        self.storage = Storage::Checkpoint(path);
         self.status = "Сохранение…".into();
         true
     }
@@ -136,29 +218,37 @@ impl App {
     pub(super) fn poll_storage(&mut self) {
         match &self.storage {
             Storage::Idle => {}
-            Storage::Checkpoint => match self.capture_map() {
-                Ok(None) => {}
-                Ok(Some(snapshot)) => {
-                    self.editor.waiting = false;
-                    let path = self.save_path.clone();
-                    let (tx, result) = mpsc::channel();
-                    self.storage = Storage::Writing {
-                        revision: self.editor.map_revision(),
-                        result,
-                    };
-                    std::thread::spawn(move || {
-                        let _ = tx.send(snapshot.write(&path));
-                    });
+            Storage::Checkpoint(path) => {
+                let path = path.clone();
+                match self.capture_map() {
+                    Ok(None) => {}
+                    Ok(Some(snapshot)) => {
+                        self.editor.waiting = false;
+                        let (tx, result) = mpsc::channel();
+                        self.storage = Storage::Writing {
+                            path: path.clone(),
+                            revision: self.editor.map_revision(),
+                            result,
+                        };
+                        std::thread::spawn(move || {
+                            let _ = tx.send(snapshot.write(&path));
+                        });
+                    }
+                    Err(error) => {
+                        self.editor.waiting = false;
+                        self.map_failed("Ошибка сохранения", error);
+                    }
                 }
-                Err(error) => {
-                    self.editor.waiting = false;
-                    self.map_failed("Ошибка сохранения", error);
-                }
-            },
-            Storage::Writing { revision, result } => {
+            }
+            Storage::Writing {
+                path,
+                revision,
+                result,
+            } => {
                 if let Some(result) = worker_result(result) {
                     match result {
                         Ok(()) => {
+                            self.save_path.clone_from(path);
                             self.editor.mark_map_saved(*revision);
                             self.status = "Мир сохранён".into();
                             self.storage_completed();
@@ -167,10 +257,11 @@ impl App {
                     }
                 }
             }
-            Storage::Loading(rx) => {
-                if let Some(result) = worker_result(rx) {
+            Storage::Loading { path, result } => {
+                if let Some(result) = worker_result(result) {
                     match result {
                         Ok(sim) => {
+                            self.save_path.clone_from(path);
                             self.replace_map(sim);
                             self.status = "Мир загружен".into();
                             self.storage_completed();
@@ -232,6 +323,7 @@ mod tests {
         change_fog(&mut app, [1, 2, 3]);
         let (tx, result) = mpsc::channel();
         app.storage = Storage::Writing {
+            path: app.save_path.clone(),
             revision: app.editor.map_revision(),
             result,
         };
@@ -253,6 +345,7 @@ mod tests {
         change_fog(&mut app, [1, 2, 3]);
         let (tx, result) = mpsc::channel();
         app.storage = Storage::Writing {
+            path: app.save_path.clone(),
             revision: app.editor.map_revision(),
             result,
         };
@@ -271,6 +364,7 @@ mod tests {
         change_fog(&mut app, [1, 2, 3]);
         let (tx, result) = mpsc::channel();
         app.storage = Storage::Writing {
+            path: app.save_path.clone(),
             revision: app.editor.map_revision(),
             result,
         };

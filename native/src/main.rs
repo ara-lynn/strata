@@ -336,11 +336,21 @@ impl ApplicationHandler for App {
                         && (self.modifiers.control_key() || self.modifiers.super_key())
                     {
                         if key == KeyCode::KeyS {
-                            self.ui_action(editor_ui::Action::Save, None);
+                            let action = if self.editor.enabled && self.modifiers.shift_key() {
+                                editor_ui::Action::SaveAs
+                            } else {
+                                editor_ui::Action::Save
+                            };
+                            self.ui_action(action, None);
                             return;
                         }
                         if key == KeyCode::KeyO {
-                            self.request_map_action(MapAction::Load);
+                            let action = if self.editor.enabled {
+                                editor_ui::Action::OpenFile
+                            } else {
+                                editor_ui::Action::Load
+                            };
+                            self.ui_action(action, None);
                             return;
                         }
                     }
@@ -1134,8 +1144,10 @@ fn main() -> Result<()> {
     {
         return object_checks::run();
     }
-    if std::env::args().any(|a| a == "--editor-test") {
-        return editor_checks::run();
+    let mut args = std::env::args_os();
+    if args.any(|arg| arg == "--editor-test") {
+        let legacy = args.next();
+        return editor_checks::run(legacy.as_deref().map(std::path::Path::new));
     }
     if std::env::args().any(|a| a == "--rock-test") {
         return outcrop_checks::run();
