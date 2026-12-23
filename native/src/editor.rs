@@ -1,0 +1,886 @@
+//! Map editing transactions, independent of rendering and DPI.
+use crate::{
+    fracture::Raster,
+    outcrops::{RockForm, RockPlane, rock_raster},
+    physics::{BodyKind, PX, SavedProp},
+    simulation::Simulation,
+    vegetation::{Root, TreeShape, shrub_raster, spruce_raster, tree_raster_variant},
+    world::World,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MapTool {
+    Brush,
+    Erase,
+    Rectangle,
+    Select,
+    Place,
+}
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Asset {
+    Boulder,
+    Cliff,
+    Tree,
+    Spruce,
+    Shrub,
+    Crate,
+    Beam,
+    Lamp,
+}
+impl Asset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Boulder => "Валун",
+            Self::Cliff => "Скала",
+            Self::Tree => "Дерево",
+            Self::Spruce => "Ель",
+            Self::Shrub => "Кустарник",
+            Self::Crate => "Ящик",
+            Self::Beam => "Балка",
+            Self::Lamp => "Фонарь",
+        }
+    }
+    pub fn plant(self) -> bool {
+        matches!(self, Self::Tree | Self::Spruce | Self::Shrub)
+    }
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObjectSpec {
+    #[serde(default = "crate::physics::enabled_by_default")]
+    pub physics_enabled: bool,
+    #[serde(default = "crate::physics::enabled_by_default")]
+    pub destructible: bool,
+    pub asset: Asset,
+    pub width: u32,
+    pub height: u32,
+    pub seed: u32,
+    pub shape: u8,
+    pub bare: bool,
+    pub moss: bool,
+    pub plane: i8,
+}
+impl Default for ObjectSpec {
+    fn default() -> Self {
+        Self {
+            physics_enabled: true,
+            destructible: true,
+            asset: Asset::Boulder,
+            width: 72,
+            height: 52,
+            seed: 137,
+            shape: 0,
+            bare: false,
+            moss: true,
+            plane: 0,
+        }
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct MapMetadata {
+    #[serde(default)]
+    pub far_plan: crate::far_plan::FarPlan,
+    #[serde(default)]
+    pub fog: crate::fog::FogSettings,
+    pub objects: HashMap<u32, ObjectSpec>,
+}
+impl ObjectSpec {
+    pub fn width_range(&self) -> [f32; 2] {
+        match self.asset {
+            Asset::Lamp => [3.0, 3.0],
+            Asset::Crate => [8.0, 96.0],
+            Asset::Beam => [16.0, 192.0],
+            a if a.plant() => [16.0, 300.0],
+            _ => [16.0, 240.0],
+        }
+    }
+    pub fn height_range(&self) -> [f32; 2] {
+        match self.asset {
+            Asset::Lamp => [7.0, 7.0],
+            Asset::Crate => [8.0, 96.0],
+            Asset::Beam => [4.0, 32.0],
+            Asset::Shrub => [16.0, 120.0],
+            a if a.plant() => [40.0, 440.0],
+            _ => [12.0, 220.0],
+        }
+    }
+    pub fn raster(&self, base: [i32; 2]) -> Option<Raster> {
+        let mut r = match self.asset {
+            Asset::Boulder | Asset::Cliff => rock_raster(
+                base,
+                self.width as usize,
+                self.height as usize,
+                self.seed,
+                if self.asset == Asset::Cliff {
+                    RockForm::Cliff
+                } else {
+                    RockForm::Boulder
+                },
+            ),
+            Asset::Tree => tree_raster_variant(
+                base[0],
+                base[1],
+                self.height.clamp(40, 440) as i32,
+                self.seed,
+                match self.shape {
+                    1 => TreeShape::Bent,
+                    2 => TreeShape::Forked,
+                    3 => TreeShape::Giant,
+                    _ => TreeShape::Straight,
+                },
+                self.bare,
+            ),
+            Asset::Spruce => spruce_raster(
+                base[0],
+                base[1],
+                self.height.clamp(40, 440) as i32,
+                self.seed,
+            ),
+            Asset::Shrub => shrub_raster(
+                base[0],
+                base[1],
+                self.height.clamp(16, 120) as i32,
+                self.seed,
+            ),
+            _ => return None,
+        };
+        if self.asset.plant() {
+            if self.bare {
+                for i in 0..r.cells.len() {
+                    if r.cells[i] == 14 {
+                        r.cells[i] = 0;
+                    } else if r.cells[i] == 15 {
+                        r.cells[i] = 8;
+                        r.colors[i] = 0x74604a;
+                    }
+                }
+            }
+            let width = self.width.clamp(16, 320) as usize;
+            let root = (base[0] - r.origin[0]) as f32 / r.width as f32;
+            let mut resized = Raster {
+                width,
+                height: r.height,
+                origin: [base[0] - (root * width as f32).round() as i32, r.origin[1]],
+                cells: vec![0; width * r.height],
+                colors: vec![0; width * r.height],
+                trunk: if r.trunk.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![0; width * r.height]
+                },
+            };
+            for y in 0..r.height {
+                for x in 0..width {
+                    let at = y * width + x;
+                    let old = y * r.width + (x * r.width / width).min(r.width - 1);
+                    resized.cells[at] = r.cells[old];
+                    resized.colors[at] = r.colors.get(old).copied().unwrap_or(0);
+                    if !resized.trunk.is_empty() {
+                        resized.trunk[at] = r.trunk[old];
+                    }
+                }
+            }
+            r = resized;
+        } else if !self.moss {
+            let original = r.colors.clone();
+            let green = |c: u32| {
+                ((c >> 8) & 255) > ((c >> 16) & 255) * 11 / 10
+                    && ((c >> 8) & 255) > (c & 255) * 13 / 10
+            };
+            for y in 0..r.height {
+                for x in 0..r.width {
+                    let i = y * r.width + x;
+                    if green(original[i]) {
+                        r.colors[i] = (1..=12)
+                            .find_map(|d| {
+                                let yy = (y + d).min(r.height - 1);
+                                let c = original[yy * r.width + x];
+                                (c != 0 && !green(c)).then_some(c)
+                            })
+                            .unwrap_or(0x7d8985);
+                    }
+                }
+            }
+        }
+        Some(r)
+    }
+}
+pub fn normalized_preview(prop: &crate::physics::Prop) -> Option<Raster> {
+    let mut r = prop.raster.clone()?;
+    r.origin = prop
+        .root
+        .map_or([-(r.width as i32) / 2, -(r.height as i32)], |root| {
+            [-(root[0] as i32), -(root[1] as i32) - 1]
+        });
+    Some(r)
+}
+#[derive(Clone, PartialEq)]
+struct Cell {
+    mat: u8,
+    back: u8,
+    anchor: u8,
+    color: u32,
+    water: f32,
+}
+fn cell(s: &Simulation, x: i32, y: i32) -> Option<Cell> {
+    let (key, i) = World::location(x, y);
+    let c = s.world.chunks.get(&key)?;
+    Some(Cell {
+        mat: c.cells[i],
+        back: c.background[i],
+        anchor: c.anchors[i],
+        color: s.world.color(x, y),
+        water: c.water[i],
+    })
+}
+#[derive(Clone)]
+struct CellEdit {
+    x: i32,
+    y: i32,
+    before: Cell,
+    after: Cell,
+}
+#[derive(Clone)]
+struct ObjectState {
+    prop: SavedProp,
+    root: Option<Root>,
+    spec: Option<ObjectSpec>,
+}
+#[derive(Clone)]
+enum Edit {
+    Fog {
+        before: crate::fog::FogSettings,
+        after: crate::fog::FogSettings,
+    },
+    Cells(Vec<CellEdit>),
+    Object {
+        before: Option<Box<ObjectState>>,
+        after: Option<Box<ObjectState>>,
+    },
+}
+pub struct Editor {
+    pub enabled: bool,
+    pub paused: bool,
+    pub waiting: bool,
+    pub tool: MapTool,
+    pub material: u8,
+    pub radius: u32,
+    pub square: bool,
+    pub background: bool,
+    pub spec: ObjectSpec,
+    pub preview: Option<Raster>,
+    pub selected: Option<u32>,
+    pub tab: u8,
+    pub fog_caves: bool,
+    pub grid: bool,
+    pub work_light: bool,
+    pub snap: bool,
+    pub message: String,
+    pub water_edits: Vec<(i32, i32)>,
+    pub revision: u64,
+    pub object_dirty: bool,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    stroke: HashMap<(i32, i32), CellEdit>,
+    pub dragging: bool,
+    pub stroke_start: Option<[i32; 2]>,
+    last: Option<[i32; 2]>,
+    moving: Option<Box<ObjectState>>,
+}
+impl Default for Editor {
+    fn default() -> Self {
+        let spec = ObjectSpec::default();
+        Self {
+            enabled: false,
+            paused: true,
+            waiting: false,
+            tool: MapTool::Brush,
+            material: 2,
+            radius: 10,
+            square: false,
+            background: false,
+            preview: spec.raster([0, 0]),
+            spec,
+            selected: None,
+            tab: 0,
+            fog_caves: false,
+            grid: false,
+            work_light: true,
+            snap: false,
+            message: "Готово к редактированию".into(),
+            water_edits: Vec::new(),
+            revision: 1,
+            object_dirty: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stroke: HashMap::new(),
+            dragging: false,
+            stroke_start: None,
+            last: None,
+            moving: None,
+        }
+    }
+}
+impl Editor {
+    pub fn clear_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.stroke.clear();
+        self.selected = None;
+        self.dragging = false;
+        self.last = None;
+        self.stroke_start = None;
+        self.moving = None;
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub fn refresh(&mut self) {
+        self.preview = self.spec.raster([0, 0]);
+        self.object_dirty = true;
+        self.revision += 1;
+    }
+    pub fn choose_asset(&mut self, asset: Asset) {
+        self.spec.asset = asset;
+        self.spec.width = if asset.plant() {
+            140
+        } else if asset == Asset::Cliff {
+            150
+        } else {
+            72
+        };
+        self.spec.height = if asset == Asset::Shrub {
+            60
+        } else if asset.plant() {
+            230
+        } else if asset == Asset::Cliff {
+            115
+        } else {
+            52
+        };
+        if asset.plant() && self.spec.plane == 0 {
+            self.spec.plane = -1;
+        }
+        match asset {
+            Asset::Crate => {
+                self.spec.width = 16;
+                self.spec.height = 16;
+            }
+            Asset::Beam => {
+                self.spec.width = 64;
+                self.spec.height = 8;
+            }
+            Asset::Lamp => {
+                self.spec.width = 3;
+                self.spec.height = 7;
+            }
+            _ => {}
+        }
+        self.tool = MapTool::Place;
+        self.tab = 1;
+        self.refresh();
+    }
+    fn push(&mut self, edit: Edit) {
+        self.undo.push(edit);
+        while self.undo.len() > 64
+            || self.undo.len() > 1
+                && self
+                    .undo
+                    .iter()
+                    .map(|e| match e {
+                        Edit::Cells(c) => c.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+                    > 1_000_000
+        {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    fn write(&mut self, s: &mut Simulation, x: i32, y: i32, value: &Cell) {
+        let Some(old) = cell(s, x, y) else {
+            return;
+        };
+        s.world.set_colored(x, y, value.mat, value.color);
+        let (key, i) = World::location(x, y);
+        if let Some(c) = s.world.chunks.get_mut(&key) {
+            if old.back != value.back || old.anchor != value.anchor {
+                let tile = (y.rem_euclid(128) / 32 * 4 + x.rem_euclid(128) / 32) as usize;
+                c.collision_revision[tile] = c.collision_revision[tile].wrapping_add(1);
+            }
+            c.background[i] = value.back;
+            c.anchors[i] = value.anchor;
+            c.water[i] = value.water;
+            c.dirty = true;
+            c.modified = true;
+        }
+        if old.water != value.water {
+            self.water_edits.push((x, y));
+        }
+    }
+    fn paint_cell(&mut self, s: &mut Simulation, x: i32, y: i32, erase: bool) {
+        let Some(before) = cell(s, x, y) else {
+            return;
+        };
+        let mut after = before.clone();
+        if self.background {
+            after.back = if erase { 0 } else { self.material.min(15) };
+            after.anchor = if after.back == 0 { 0 } else { after.mat };
+        } else if self.material == 255 && !erase {
+            if before.mat == 0 {
+                after.water = 1.0;
+            }
+        } else {
+            after.mat = if erase { 0 } else { self.material };
+            after.color = 0;
+            after.anchor = if after.back != 0 { after.mat } else { 0 };
+            if erase {
+                after.water = 0.0;
+            }
+        }
+        if before == after {
+            return;
+        }
+        self.write(s, x, y, &after);
+        self.stroke
+            .entry((x, y))
+            .and_modify(|e| e.after = after.clone())
+            .or_insert(CellEdit {
+                x,
+                y,
+                before,
+                after,
+            });
+    }
+    fn dab(&mut self, s: &mut Simulation, point: [i32; 2]) {
+        let radius = self.radius as i32;
+        let erase = self.tool == MapTool::Erase;
+        for y in point[1] - radius..=point[1] + radius {
+            for x in point[0] - radius..=point[0] + radius {
+                if self.square || (x - point[0]).pow(2) + (y - point[1]).pow(2) <= radius * radius {
+                    self.paint_cell(s, x, y, erase);
+                }
+            }
+        }
+    }
+    fn state(s: &Simulation, id: u32) -> Option<ObjectState> {
+        Some(ObjectState {
+            prop: s.physics.saved_props().into_iter().find(|p| p.id == id)?,
+            root: s.forest.roots.iter().find(|r| r.id == id).cloned(),
+            spec: s.map_metadata.objects.get(&id).cloned(),
+        })
+    }
+    fn remove(s: &mut Simulation, id: u32) {
+        s.physics.delete_prop(id);
+        s.forest.roots.retain(|r| r.id != id);
+        s.map_metadata.objects.remove(&id);
+        s.scenery.lamps.retain(|x| *x != id);
+    }
+    fn restore(s: &mut Simulation, state: &ObjectState) -> bool {
+        if s.physics.restore_prop(state.prop.clone()).is_err() {
+            return false;
+        }
+        if let Some(root) = &state.root {
+            s.forest.roots.push(root.clone());
+        }
+        if let Some(spec) = &state.spec {
+            s.map_metadata.objects.insert(state.prop.id, spec.clone());
+            if spec.asset == Asset::Lamp {
+                s.scenery.lamps.push(state.prop.id);
+            }
+        }
+        true
+    }
+    pub fn select(&mut self, s: &Simulation, point: [f32; 2]) {
+        self.selected = s
+            .physics
+            .props
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                if p.raster.is_some() {
+                    s.physics.background_hit(p.id, point[0], point[1])
+                } else {
+                    let q = s.physics.scene.bodies[p.handle]
+                        .position()
+                        .inverse_transform_point(
+                            rapier2d::prelude::Vector::new(point[0], point[1]) / PX,
+                        )
+                        * PX;
+                    q.x.abs() < p.size[0] * 0.5 && q.y.abs() < p.size[1] * 0.5
+                }
+            })
+            .max_by_key(|(index, p)| {
+                (
+                    (if p.passable {
+                        if p.foreground { 1 } else { -1 }
+                    } else {
+                        0
+                    }),
+                    *index,
+                )
+            })
+            .map(|(_, p)| p.id);
+        if let Some(id) = self.selected {
+            if let Some(spec) = s.map_metadata.objects.get(&id) {
+                self.spec = spec.clone();
+            } else if let Some(p) = s.physics.props.iter().find(|p| p.id == id) {
+                let asset = match p.kind {
+                    BodyKind::Tree => {
+                        if p.raster.as_ref().is_some_and(|r| {
+                            r.colors.iter().any(|c| crate::conifer::NEEDLES.contains(c))
+                        }) {
+                            Asset::Spruce
+                        } else if p.size[1] < 115.0 {
+                            Asset::Shrub
+                        } else {
+                            Asset::Tree
+                        }
+                    }
+                    BodyKind::Outcrop | BodyKind::Rock | BodyKind::StoneFragment => Asset::Boulder,
+                    BodyKind::Crate => Asset::Crate,
+                    BodyKind::Beam => Asset::Beam,
+                    _ => Asset::Boulder,
+                };
+                self.spec = ObjectSpec {
+                    asset,
+                    physics_enabled: p.physics_enabled,
+                    destructible: p.destructible,
+                    width: p.size[0] as u32,
+                    height: p.size[1] as u32,
+                    seed: 137,
+                    plane: if p.passable {
+                        if p.foreground { 1 } else { -1 }
+                    } else {
+                        0
+                    },
+                    ..Default::default()
+                };
+            }
+            if !s.map_metadata.objects.contains_key(&id)
+                && self.spec.asset.plant()
+                && let Some(p) = s.physics.props.iter().find(|p| p.id == id)
+            {
+                let source = p
+                    .raster
+                    .as_ref()
+                    .map(|r| r.origin[0] + p.root.map_or(r.width / 2, |root| root[0]) as i32);
+                if let Some(site) = s
+                    .forest
+                    .sites
+                    .iter()
+                    .find(|site| source.is_some_and(|x| (x - site.x).abs() < 2))
+                {
+                    self.spec.seed = site.seed;
+                    self.spec.height = site.height as u32;
+                    self.spec.shape = match crate::vegetation::tree_shape(site.seed, site.height) {
+                        TreeShape::Bent => 1,
+                        TreeShape::Forked => 2,
+                        TreeShape::Giant => 3,
+                        _ => 0,
+                    };
+                }
+                self.spec.bare = p
+                    .raster
+                    .as_ref()
+                    .is_some_and(|r| !r.cells.iter().any(|m| matches!(*m, 14 | 15)));
+            }
+            self.preview = s
+                .physics
+                .props
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(normalized_preview);
+            self.object_dirty = false;
+            self.revision += 1;
+            self.tab = 1;
+            self.message = format!("Выбран объект #{id}");
+        }
+    }
+    pub fn begin(&mut self, s: &mut Simulation, point: [f32; 2]) {
+        if !self.paused || self.waiting {
+            return;
+        }
+        let p = point.map(|v| v.floor() as i32);
+        self.stroke_start = Some(p);
+        self.last = Some(p);
+        self.dragging = true;
+        match self.tool {
+            MapTool::Select => {
+                s.physics.wake_rocks(&mut s.world, point, 2.0, true);
+                self.select(s, point);
+                self.moving = self
+                    .selected
+                    .and_then(|id| Self::state(s, id))
+                    .map(Box::new);
+            }
+            MapTool::Place => {
+                self.place(s, p);
+                self.dragging = false;
+            }
+            MapTool::Rectangle => {}
+            _ => self.dab(s, p),
+        }
+    }
+    pub fn drag(&mut self, s: &mut Simulation, point: [f32; 2]) {
+        if !self.dragging {
+            return;
+        }
+        let p = point.map(|v| v.floor() as i32);
+        if self.tool == MapTool::Select {
+            if let (Some(before), Some(start)) = (&self.moving, self.stroke_start) {
+                let mut delta = [p[0] - start[0], p[1] - start[1]];
+                if self.snap {
+                    delta = delta.map(|v| v.div_euclid(8) * 8);
+                }
+                if let Some(prop) = s.physics.props.iter().find(|r| r.id == before.prop.id) {
+                    let b = &mut s.physics.scene.bodies[prop.handle];
+                    b.set_translation(
+                        rapier2d::prelude::Vector::new(
+                            (before.prop.position[0] + delta[0] as f32) / PX,
+                            (before.prop.position[1] + delta[1] as f32) / PX,
+                        ),
+                        true,
+                    );
+                }
+                if let Some(root) = s.forest.roots.iter_mut().find(|r| r.id == before.prop.id)
+                    && let Some(old) = &before.root
+                {
+                    root.x = old.x + delta[0] as f32;
+                    root.y = old.y + delta[1] as f32;
+                }
+            }
+        } else if matches!(self.tool, MapTool::Brush | MapTool::Erase) {
+            let from = self.last.unwrap_or(p);
+            let steps = (p[0] - from[0]).abs().max((p[1] - from[1]).abs()).max(1);
+            for i in 1..=steps {
+                self.dab(
+                    s,
+                    [
+                        from[0] + (p[0] - from[0]) * i / steps,
+                        from[1] + (p[1] - from[1]) * i / steps,
+                    ],
+                );
+            }
+        }
+        self.last = Some(p);
+    }
+    pub fn end(&mut self, s: &mut Simulation) {
+        if self.dragging
+            && self.tool == MapTool::Rectangle
+            && let (Some(a), Some(b)) = (self.stroke_start, self.last)
+        {
+            let min = [a[0].min(b[0]), a[1].min(b[1])];
+            let max = [
+                a[0].max(b[0]).min(min[0] + 511),
+                a[1].max(b[1]).min(min[1] + 511),
+            ];
+            for y in min[1]..=max[1] {
+                for x in min[0]..=max[0] {
+                    self.paint_cell(s, x, y, false);
+                }
+            }
+        }
+        if let Some(before) = self.moving.take() {
+            let after = Self::state(s, before.prop.id).map(Box::new);
+            if self.last != self.stroke_start {
+                self.push(Edit::Object {
+                    before: Some(before),
+                    after,
+                });
+            }
+        }
+        if !self.stroke.is_empty() {
+            let edits = self.stroke.drain().map(|(_, e)| e).collect::<Vec<_>>();
+            self.message = format!("Изменено {} клеток", edits.len());
+            self.push(Edit::Cells(edits));
+        }
+        self.dragging = false;
+        self.last = None;
+        self.stroke_start = None;
+    }
+    fn spawn(&mut self, s: &mut Simulation, base: [i32; 2]) -> Option<u32> {
+        let spec = &self.spec;
+        let id = if let Some(r) = spec.raster(base) {
+            if spec.asset.plant() {
+                let local = [
+                    (base[0] - r.origin[0]) as f32,
+                    (base[1] - r.origin[1]) as f32,
+                ];
+                let id = s
+                    .physics
+                    .make_tree(r, base.map(|v| v as f32), spec.plane > 0)?;
+                s.forest.planted.insert(base[0]);
+                s.forest.roots.push(Root {
+                    id,
+                    x: base[0] as f32,
+                    y: base[1] as f32,
+                    local,
+                    shake: 0.0,
+                    branch_angles: [0.0; 6],
+                    branch_velocity: [0.0; 6],
+                });
+                id
+            } else {
+                s.physics.make_outcrop(
+                    r,
+                    match spec.plane {
+                        -1 => RockPlane::Background,
+                        1 => RockPlane::Foreground,
+                        _ => RockPlane::Actor,
+                    },
+                    true,
+                )?
+            }
+        } else {
+            match spec.asset {
+                Asset::Lamp => s.scenery.add_lamp(&mut s.physics, base[0], base[1] - 4)?,
+                _ => s.physics.spawn_custom(
+                    if spec.asset == Asset::Beam {
+                        BodyKind::Beam
+                    } else {
+                        BodyKind::Crate
+                    },
+                    base[0] as f32,
+                    base[1] as f32 - spec.height as f32 * 0.5,
+                    [spec.width as f32, spec.height as f32],
+                )?,
+            }
+        };
+        s.physics
+            .configure_behavior(id, spec.physics_enabled, spec.destructible);
+        s.map_metadata.objects.insert(id, spec.clone());
+        Some(id)
+    }
+    pub fn place(&mut self, s: &mut Simulation, mut point: [i32; 2]) {
+        if self.snap {
+            point = point.map(|v| v.div_euclid(8) * 8);
+        }
+        s.physics.compact_rocks(&mut s.world, 8, true);
+        if let Some(id) = self.spawn(s, point) {
+            self.selected = Some(id);
+            let after = Self::state(s, id).map(Box::new);
+            self.push(Edit::Object {
+                before: None,
+                after,
+            });
+            self.message = format!("{} добавлен", self.spec.asset.label());
+        } else {
+            self.message = "Не удалось разместить объект".into();
+        }
+    }
+    pub fn apply_object(&mut self, s: &mut Simulation) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(before) = Self::state(s, id) else {
+            return;
+        };
+        let point = before.root.as_ref().map_or(
+            [
+                before.prop.position[0] as i32,
+                (before.prop.position[1] + before.prop.size[1] * 0.5) as i32,
+            ],
+            |r| [r.x as i32, r.y as i32],
+        );
+        Self::remove(s, id);
+        if let Some(next) = self.spawn(s, point) {
+            self.selected = Some(next);
+            let after = Self::state(s, next).map(Box::new);
+            self.push(Edit::Object {
+                before: Some(Box::new(before)),
+                after,
+            });
+            self.object_dirty = false;
+            self.message = "Свойства объекта применены".into();
+        } else {
+            Self::restore(s, &before);
+            self.selected = Some(id);
+        }
+    }
+    pub fn duplicate_selected(&mut self, s: &mut Simulation) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        let Some(mut copy) = Self::state(s, id) else {
+            return;
+        };
+        let next = s.physics.fresh_prop_id();
+        copy.prop.id = next;
+        copy.prop.position[0] += 16.0;
+        if let Some(root) = &mut copy.root {
+            root.id = next;
+            root.x += 16.0;
+        }
+        if Self::restore(s, &copy) {
+            self.selected = Some(next);
+            self.tool = MapTool::Select;
+            self.push(Edit::Object {
+                before: None,
+                after: Some(Box::new(copy)),
+            });
+            self.message = "Объект дублирован".into();
+        }
+    }
+    pub fn delete_selected(&mut self, s: &mut Simulation) {
+        if let Some(id) = self.selected.take()
+            && let Some(before) = Self::state(s, id)
+        {
+            Self::remove(s, id);
+            self.push(Edit::Object {
+                before: Some(Box::new(before)),
+                after: None,
+            });
+            self.message = "Объект удалён".into();
+        }
+    }
+    pub fn set_fog(&mut self, s: &mut Simulation, after: crate::fog::FogSettings) {
+        let before = s.map_metadata.fog.clone();
+        if before != after {
+            s.map_metadata.fog = after.clone();
+            self.push(Edit::Fog { before, after });
+        }
+    }
+    fn playback(&mut self, s: &mut Simulation, edit: &Edit, forward: bool) {
+        match edit {
+            Edit::Fog { before, after } => {
+                s.map_metadata.fog = if forward { after } else { before }.clone();
+            }
+            Edit::Cells(edits) => {
+                for e in edits {
+                    self.write(s, e.x, e.y, if forward { &e.after } else { &e.before });
+                }
+            }
+            Edit::Object { before, after } => {
+                if let Some(old) = if forward { before } else { after } {
+                    Self::remove(s, old.prop.id);
+                }
+                self.selected = None;
+                if let Some(next) = if forward { after } else { before }
+                    && Self::restore(s, next)
+                {
+                    self.selected = Some(next.prop.id);
+                }
+            }
+        }
+    }
+    pub fn undo(&mut self, s: &mut Simulation) {
+        self.end(s);
+        if let Some(edit) = self.undo.pop() {
+            self.playback(s, &edit, false);
+            self.redo.push(edit);
+            self.message = "Действие отменено".into();
+        }
+    }
+    pub fn redo(&mut self, s: &mut Simulation) {
+        if let Some(edit) = self.redo.pop() {
+            self.playback(s, &edit, true);
+            self.undo.push(edit);
+            self.message = "Действие возвращено".into();
+        }
+    }
+}

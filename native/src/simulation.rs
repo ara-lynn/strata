@@ -1,0 +1,1354 @@
+use crate::particle_contacts::SolidQuery;
+use crate::{
+    fire::FireSystem,
+    fracture::{self, Raster, Voxel},
+    noise::Noise,
+    physics::{BodyKind, Physics, PhysicsStep},
+    terrain::{HEIGHT, WIDTH},
+    vegetation::Forest,
+    weapons::{Charge, Shot, Spark, Weapon},
+    world::World,
+};
+pub const VIEW: [f32; 2] = [400.0, 300.0];
+#[derive(Default)]
+pub struct Input {
+    pub left: bool,
+    pub right: bool,
+    pub jump: bool,
+    pub up: bool,
+    pub down: bool,
+    pub fire: bool,
+    pub grab: bool,
+    pub brush: bool,
+    pub water: bool,
+    pub spawn: Option<BodyKind>,
+    pub flame: bool,
+    pub detonate: bool,
+    pub interact: bool,
+    pub lamp: bool,
+}
+pub struct Player {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub grounded: bool,
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Grain {
+    /// Remaining coal fuel after reignition; zero for ordinary grains/smoldering residue.
+    #[serde(default)]
+    pub ember: f32,
+    /// Leaf burn age, or normalized retained temperature for coal (material 17).
+    #[serde(default)]
+    pub burning: f32,
+    #[serde(default)]
+    pub color: u32,
+    #[serde(default)]
+    pub seed: u32,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub mat: u8,
+}
+pub struct Simulation {
+    particle_index: crate::particle_contacts::ParticleIndex,
+    pub world: World,
+    pub map_metadata: crate::editor::MapMetadata,
+    pub buildings: crate::buildings::Buildings,
+    pub scenery: crate::scenery::Scenery,
+    pub physics: Physics,
+    pub player: Player,
+    pub camera: [f32; 2],
+    pub grains: Vec<Grain>,
+    pub free_camera: bool,
+    pub night: bool,
+    pub tick: u64,
+    pub water_pours: Vec<[i32; 4]>,
+    pub fire: FireSystem,
+    pub forest: Forest,
+    pub vegetation: crate::flexible::Vegetation,
+    pub grass: crate::grass::Grass,
+    pub weather: crate::weather::Weather,
+    pub weapon: Weapon,
+    pub shots: Vec<Shot>,
+    pub charges: Vec<Charge>,
+    pub sparks: Vec<Spark>,
+    pub effects: crate::effects::Effects,
+    pub hp: f32,
+    pub breath: f32,
+    pub wind: f32,
+    pub tool_animation: f32,
+    cooldown: f32,
+    jump_was_down: bool,
+    interact_was_down: bool,
+    spawn_cooldown: f32,
+    foot_distance: f32,
+}
+impl Simulation {
+    fn use_weapon(&mut self, aim: [f32; 2], force_flame: bool) {
+        let weapon = if force_flame {
+            Weapon::Flamethrower
+        } else {
+            self.weapon
+        };
+        let source = [self.player.x, self.player.y + 8.0];
+        let dx = aim[0] - source[0];
+        let dy = aim[1] - source[1];
+        let length = dx.hypot(dy).max(0.001);
+        let dir = [dx / length, dy / length];
+        self.cooldown = weapon.cooldown();
+        self.tool_animation = 0.2;
+        match weapon {
+            Weapon::Flamethrower => {
+                self.fire.jet(
+                    source[0],
+                    source[1],
+                    dir[0],
+                    dir[1],
+                    self.buildings
+                        .target_at(aim[0], aim[1])
+                        .or_else(|| self.physics.background_target(aim[0], aim[1])),
+                );
+                for n in 0..2 {
+                    self.sparks.push(Spark {
+                        x: source[0] + dir[0] * 12.0,
+                        y: source[1] + dir[1] * 12.0,
+                        vx: dir[0] * (105.0 + n as f32 * 14.0),
+                        vy: dir[1] * 105.0 - 5.0,
+                        life: 0.35,
+                        kind: 49,
+                    });
+                }
+            }
+            Weapon::Shovel | Weapon::Pickaxe => {
+                self.tool_animation = 0.2;
+                self.dig(dir, weapon == Weapon::Pickaxe);
+            }
+            Weapon::Dynamite => {
+                if self.charges.len() < 12 {
+                    self.charges.push(Charge {
+                        x: source[0] + dir[0] * 13.0,
+                        y: source[1] + dir[1] * 13.0,
+                    });
+                }
+            }
+            _ => {
+                if self.shots.len() < 256 {
+                    let speed = if weapon == Weapon::MachineGun {
+                        460.0
+                    } else if weapon == Weapon::Grenade {
+                        125.0
+                    } else {
+                        210.0
+                    };
+                    self.effects
+                        .muzzle([source[0] + dir[0] * 13.0, source[1] + dir[1] * 13.0]);
+                    self.shots.push(Shot {
+                        x: source[0] + dir[0] * 10.0,
+                        y: source[1] + dir[1] * 10.0,
+                        vx: dir[0] * speed,
+                        vy: dir[1] * speed,
+                        life: if weapon == Weapon::Grenade { 2.0 } else { 4.0 },
+                        kind: weapon,
+                        target: self
+                            .buildings
+                            .target_at(aim[0], aim[1])
+                            .or_else(|| self.physics.background_target(aim[0], aim[1])),
+                    });
+                }
+            }
+        }
+    }
+    fn dig(&mut self, dir: [f32; 2], pick: bool) {
+        self.physics.compact_rocks(&mut self.world, 48, true);
+        if pick {
+            self.physics.wake_rocks(
+                &mut self.world,
+                [
+                    self.player.x + dir[0] * 22.0,
+                    self.player.y + 9.0 + dir[1] * 22.0,
+                ],
+                6.0,
+                true,
+            );
+        }
+        let origin = [self.player.x, self.player.y + 9.0];
+        self.buildings.damage(
+            &mut self.world,
+            &mut self.physics,
+            [origin[0] + dir[0] * 22.0, origin[1] + dir[1] * 22.0],
+            if pick { 4.0 } else { 2.5 },
+            pick,
+            !pick,
+        );
+        let mut hit = None;
+        for d in 5..=25 {
+            let x = origin[0] + dir[0] * d as f32;
+            let y = origin[1] + dir[1] * d as f32;
+            if pick
+                && let Some(id) = self
+                    .physics
+                    .props
+                    .iter()
+                    .find(|p| {
+                        matches!(p.kind, BodyKind::Outcrop | BodyKind::StoneFragment)
+                            && !p.passable
+                            && self.physics.background_hit(p.id, x, y)
+                    })
+                    .map(|p| p.id)
+            {
+                let chips = self.physics.damage_outcrop(id, x, y, 4.0);
+                self.physics.released_pixels.extend(chips);
+                return;
+            }
+            if self
+                .world
+                .get(x.floor() as i32, y.floor() as i32)
+                .is_some_and(|m| m != 0)
+            {
+                hit = Some([x, y]);
+                break;
+            }
+        }
+        if let Some(id) = self
+            .physics
+            .background_target(origin[0] + dir[0] * 22.0, origin[1] + dir[1] * 22.0)
+        {
+            let point = [origin[0] + dir[0] * 22.0, origin[1] + dir[1] * 22.0];
+            if pick
+                && self
+                    .physics
+                    .props
+                    .iter()
+                    .any(|p| p.id == id && p.kind == BodyKind::Stalactite)
+            {
+                self.physics.uproot(id);
+            }
+            let stone = self
+                .physics
+                .props
+                .iter()
+                .any(|p| p.id == id && p.kind == BodyKind::Outcrop);
+            let chips = if stone && !pick {
+                Vec::new()
+            } else {
+                self.physics
+                    .damage_wood(id, point[0], point[1], if pick { 4.0 } else { 2.5 })
+            };
+            self.physics.released_pixels.extend(chips);
+            self.physics.shed_leaves(id, point[0], point[1], 9.0);
+            self.forest.shake(id, 0.04);
+        }
+        let Some(hit) = hit else { return };
+        let radius = if pick { 4 } else { 5 };
+        let mut count = 0;
+        for y in hit[1] as i32 - radius..=hit[1] as i32 + radius {
+            for x in hit[0] as i32 - radius..=hit[0] as i32 + radius {
+                if count >= 40
+                    || self.grains.len() >= 24000
+                    || (x as f32 - hit[0]).hypot(y as f32 - hit[1]) > radius as f32
+                {
+                    continue;
+                }
+                let Some(mat) = self.world.get(x, y) else {
+                    continue;
+                };
+                if mat == 0 || (!pick && matches!(mat, 1 | 2 | 6 | 8 | 9)) {
+                    continue;
+                }
+                if self.world.set(x, y, 0) {
+                    count += 1;
+                    let mut launch = [x as f32 + 0.5, y as f32 + 0.5];
+                    let mut velocity = [-dir[0] * 55.0, -dir[1] * 25.0 - 40.0];
+                    if !pick {
+                        let facing = if dir[0].abs() > 0.15 {
+                            dir[0].signum()
+                        } else if self.player.vx.abs() > 3.0 {
+                            self.player.vx.signum()
+                        } else {
+                            1.0
+                        };
+                        // Trace the whole shoulder path so soil never teleports through a wall.
+                        for distance in 1..=14 {
+                            let q = [
+                                origin[0] - facing * distance as f32,
+                                origin[1] - 4.0 - distance as f32 * 0.1,
+                            ];
+                            if self.world.solid(q[0].floor() as i32, q[1].floor() as i32)
+                                || self.physics.point_solid(q[0], q[1])
+                            {
+                                break;
+                            }
+                            if distance >= 7 {
+                                launch = q;
+                            }
+                        }
+                        let seed = Noise(self.tick as u32).hash(x, y);
+                        let scatter = (seed & 255) as f32 / 255.0;
+                        let speed = match fracture::debris(mat) {
+                            3 => 1.15,
+                            4 => 0.8,
+                            7 => 0.85,
+                            11 => 0.65,
+                            _ => 1.0,
+                        };
+                        velocity = [
+                            -facing * (125.0 + scatter * 30.0) * speed,
+                            -(170.0 + (1.0 - scatter) * 35.0) * speed,
+                        ];
+                    }
+                    self.grains.push(Grain {
+                        ember: 0.0,
+                        burning: 0.0,
+                        color: 0,
+                        seed: 0,
+                        x: launch[0],
+                        y: launch[1],
+                        vx: velocity[0],
+                        vy: velocity[1],
+                        mat: fracture::debris(mat),
+                    });
+                }
+            }
+        }
+        self.release_detached();
+    }
+    fn step_shots(&mut self, dt: f32) {
+        if !self.shots.is_empty() {
+            self.physics.compact_rocks(&mut self.world, 48, true);
+        }
+        let mut explosions = Vec::new();
+        let shots = std::mem::take(&mut self.shots);
+        for mut shot in shots {
+            shot.life -= dt;
+            if shot.kind == Weapon::Grenade {
+                shot.vy += 250.0 * dt;
+            }
+            let steps = (shot.vx.hypot(shot.vy) * dt / 0.65).ceil().max(1.0) as usize;
+            let mut hit = false;
+            for _ in 0..steps {
+                let nx = shot.x + shot.vx * dt / steps as f32;
+                let ny = shot.y + shot.vy * dt / steps as f32;
+                if let Some(id) = shot.target
+                    && self.buildings.hit_target(id, nx, ny)
+                {
+                    shot.x = nx;
+                    shot.y = ny;
+                    hit = true;
+                    break;
+                }
+                if let Some(id) = shot.target
+                    && self.physics.background_hit(id, nx, ny)
+                {
+                    if self
+                        .physics
+                        .props
+                        .iter()
+                        .any(|p| p.id == id && p.kind == BodyKind::Stalactite)
+                    {
+                        self.physics.uproot(id);
+                    }
+                    self.forest.shake(id, 0.04);
+                    self.physics.shed_leaves(id, nx, ny, 8.0);
+                    let chips = self.physics.damage_wood(
+                        id,
+                        nx,
+                        ny,
+                        if shot.kind == Weapon::MachineGun {
+                            2.2
+                        } else {
+                            7.0
+                        },
+                    );
+                    self.physics.released_pixels.extend(chips);
+                    hit = true;
+                    break;
+                }
+                if self.world.solid(nx.floor() as i32, ny.floor() as i32)
+                    || self.physics.point_solid(nx, ny)
+                {
+                    if shot.kind == Weapon::Grenade {
+                        if self.world.solid(nx.floor() as i32, shot.y.floor() as i32)
+                            || self.physics.point_solid(nx, shot.y)
+                        {
+                            shot.vx *= -0.35;
+                        } else {
+                            shot.vy *= -0.3;
+                            shot.vx *= 0.75;
+                        }
+                        break;
+                    }
+                    hit = true;
+                    break;
+                }
+                shot.x = nx;
+                shot.y = ny;
+            }
+            if (hit || shot.life <= 0.0) && shot.kind != Weapon::Grenade {
+                if hit {
+                    explosions.push((
+                        shot.x,
+                        shot.y,
+                        if shot.kind == Weapon::MachineGun {
+                            2.6
+                        } else {
+                            20.0
+                        },
+                    ));
+                }
+            } else if shot.life <= 0.0 {
+                explosions.push((shot.x, shot.y, 22.0));
+            } else {
+                self.shots.push(shot);
+            }
+        }
+        for (x, y, radius) in explosions {
+            self.blast(x, y, radius);
+        }
+    }
+    pub fn new(seed: u32) -> Self {
+        let mut world = World::new(seed);
+        let y = (39..47).map(|x| world.terrain.surface(x)).min().unwrap() as f32 - 19.0;
+        world.bootstrap(43, y as i32);
+        let mut physics = Physics::new(43.0, y);
+        for (kind, x) in [
+            (BodyKind::Crate, 92),
+            (BodyKind::Rock, 145),
+            (BodyKind::Beam, 210),
+        ] {
+            let size = kind.size();
+            let floor = ((x - size[0] as i32 / 2)..=(x + size[0] as i32 / 2))
+                .map(|xx| world.terrain.surface(xx))
+                .min()
+                .unwrap() as f32;
+            physics.spawn(kind, x as f32, floor - size[1] * 0.5 - 1.0);
+        }
+        Self {
+            world,
+            map_metadata: Default::default(),
+            buildings: crate::buildings::Buildings::default(),
+            scenery: crate::scenery::Scenery::default(),
+            physics,
+            player: Player {
+                x: 43.0,
+                y,
+                vx: 0.0,
+                vy: 0.0,
+                grounded: false,
+            },
+            camera: [0.0, y - 165.0],
+            grains: Vec::new(),
+            particle_index: Default::default(),
+            free_camera: false,
+            night: false,
+            tick: 0,
+            water_pours: Vec::new(),
+            fire: FireSystem::default(),
+            forest: Forest::new(seed),
+            vegetation: crate::flexible::Vegetation::default(),
+            grass: crate::grass::Grass::default(),
+            weather: crate::weather::Weather::default(),
+            weapon: Weapon::Launcher,
+            shots: Vec::new(),
+            charges: Vec::new(),
+            sparks: Vec::new(),
+            effects: crate::effects::Effects::default(),
+            hp: 100.0,
+            breath: 10.0,
+            wind: 8.0,
+            tool_animation: 0.0,
+            cooldown: 0.0,
+            jump_was_down: false,
+            interact_was_down: false,
+            spawn_cooldown: 0.0,
+            foot_distance: 0.0,
+        }
+    }
+    pub fn teleport(&mut self, x: f32, y: f32) {
+        self.player.x = x;
+        self.player.y = y;
+        self.player.vx = 0.0;
+        self.player.vy = 0.0;
+        self.physics.teleport_player(x, y);
+    }
+    pub fn blast(&mut self, x: f32, y: f32, radius: f32) {
+        for _ in 0..6 {
+            if self.physics.compact_rocks(&mut self.world, 48, true) == 0 {
+                break;
+            }
+        }
+        self.physics
+            .wake_rocks(&mut self.world, [x, y], radius + 8.0, true);
+        self.effects.impact([x, y], radius);
+        self.vegetation.blast(x, y, radius);
+        self.grass.impulse(x, y, radius * 2.5, 1.0);
+        let trees: Vec<_> = self
+            .physics
+            .props
+            .iter()
+            .filter(|p| {
+                p.passable
+                    || p.kind == BodyKind::Outcrop
+                    || p.raster
+                        .as_ref()
+                        .is_some_and(|r| r.cells.iter().any(|m| matches!(m, 8 | 15)))
+            })
+            .filter_map(|p| {
+                let b = &self.physics.scene.bodies[p.handle];
+                let local = b
+                    .position()
+                    .inverse_transform_point(rapier2d::prelude::Vector::new(x / 16.0, y / 16.0))
+                    * 16.0;
+                let r = radius + 10.0;
+                if local.x.abs() < p.size[0] * 0.5 + r && local.y.abs() < p.size[1] * 0.5 + r {
+                    Some(p.id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in trees {
+            if self
+                .physics
+                .props
+                .iter()
+                .any(|p| p.id == id && p.kind == BodyKind::Stalactite)
+            {
+                self.physics.uproot(id);
+            }
+            self.forest.shake(id, 0.09);
+            self.physics.shed_leaves(id, x, y, radius);
+            let chips = self.physics.damage_wood(id, x, y, radius * 0.6);
+            self.physics.released_pixels.extend(chips);
+        }
+        for g in &mut self.grains {
+            let dx = g.x - x;
+            let dy = g.y - y;
+            let d = dx.hypot(dy).max(1.0);
+            if d < radius * 3.0 {
+                let mass = match g.mat {
+                    14 | 11 => 0.6,
+                    3 => 1.0,
+                    4 => 2.5,
+                    7 => 2.0,
+                    _ => 1.5,
+                };
+                let force = (1.0 - d / (radius * 3.0)) * 140.0 / mass;
+                g.vx += dx / d * force;
+                g.vy += dy / d * force;
+            }
+        }
+        for n in 0..24 {
+            let angle = n as f32 * std::f32::consts::TAU / 24.0;
+            self.sparks.push(Spark {
+                x,
+                y,
+                vx: angle.cos() * 85.0,
+                vy: angle.sin() * 85.0 - 20.0,
+                life: 0.4 + (n % 7) as f32 * 0.06,
+                kind: 49,
+            });
+        }
+        let distance = (self.player.x - x).hypot(self.player.y + 9.5 - y);
+        if distance < radius * 1.8 {
+            self.hp = (self.hp - (1.0 - distance / (radius * 1.8)) * 38.0).max(0.0);
+        }
+        self.physics.blast(x, y, radius);
+        let crushed =
+            self.physics
+                .crack_rocks(x, y, radius, 24000usize.saturating_sub(self.grains.len()));
+        self.grains.extend(crushed.into_iter().map(|p| Grain {
+            ember: 0.0,
+            burning: 0.0,
+            color: 0,
+            seed: 0,
+            x: p.x,
+            y: p.y,
+            vx: p.vx,
+            vy: p.vy,
+            mat: p.mat,
+        }));
+        let mut rock = Vec::new();
+        let noise = Noise(self.world.terrain.seed);
+        for yy in (y - radius).floor() as i32..=(y + radius).ceil() as i32 {
+            for xx in (x - radius).floor() as i32..=(x + radius).ceil() as i32 {
+                let dx = xx as f32 - x;
+                let dy = yy as f32 - y;
+                let d = (dx * dx + dy * dy).sqrt();
+                if self.buildings.contains(xx, yy)
+                    || d > radius
+                    || self.grains.len() + rock.len() >= 24000
+                {
+                    continue;
+                }
+                if let Some(mat) = self.world.get(xx, yy)
+                    && mat != 0
+                {
+                    let resistance = match mat {
+                        2 => 0.52,
+                        1 => 0.34,
+                        6 => 0.18,
+                        _ => 0.02,
+                    };
+                    if 1.0 - d / radius < resistance {
+                        continue;
+                    }
+                    // Every removed cell becomes debris; rock breaks into gravel.
+                    if self.world.set(xx, yy, 0) {
+                        let speed = 45.0 + (1.0 - d / radius) * 85.0;
+                        if mat == 2 {
+                            rock.push(Voxel { x: xx, y: yy, mat });
+                            continue;
+                        }
+                        self.grains.push(Grain {
+                            ember: 0.0,
+                            burning: 0.0,
+                            color: 0,
+                            seed: 0,
+                            x: xx as f32,
+                            y: yy as f32,
+                            vx: dx / d.max(1.0) * speed + (noise.hash(xx, yy) % 15) as f32 - 7.0,
+                            vy: dy / d.max(1.0) * speed - 65.0,
+                            mat: match mat {
+                                2 => 4,
+                                1 | 10 | 12 => 5,
+                                6 => 7,
+                                _ => mat,
+                            },
+                        });
+                    }
+                }
+            }
+        }
+        for r in fracture::impact_pieces(rock) {
+            if r.count() >= 20
+                && let Some(id) = self.physics.spawn_raster(r.clone())
+            {
+                self.physics.kick_fragment(id, [x, y]);
+                continue;
+            }
+            self.raster_debris(&r, [x, y]);
+        }
+        self.buildings.damage(
+            &mut self.world,
+            &mut self.physics,
+            [x, y],
+            radius,
+            true,
+            false,
+        );
+        self.release_detached();
+    }
+    fn raster_debris(&mut self, r: &Raster, source: [f32; 2]) {
+        for p in r.voxels() {
+            let dx = p.x as f32 - source[0];
+            let dy = p.y as f32 - source[1];
+            let d = dx.hypot(dy).max(1.0);
+            self.grains.push(Grain {
+                ember: 0.0,
+                burning: 0.0,
+                color: 0,
+                seed: 0,
+                x: p.x as f32 + 0.5,
+                y: p.y as f32 + 0.5,
+                vx: dx / d * 35.0 + (Noise(self.world.terrain.seed).hash(p.x, p.y) % 17) as f32
+                    - 8.0,
+                vy: dy / d * 35.0 - 25.0
+                    + (Noise(self.world.terrain.seed).hash(p.x, p.y + 17) % 19) as f32
+                    - 9.0,
+                mat: fracture::debris(p.mat),
+            });
+        }
+    }
+    pub fn release_detached(&mut self) {
+        self.world
+            .structural_changes
+            .retain(|&(x, y)| !self.buildings.contains(x, y));
+        if self.world.structural_changes.is_empty() {
+            return;
+        }
+        let changes = std::mem::take(&mut self.world.structural_changes);
+        for r in fracture::detached(&self.world, &changes) {
+            let capacity = 24000usize.saturating_sub(self.grains.len());
+            let slender =
+                r.width.min(r.height) < 3 && r.width.max(r.height) > r.width.min(r.height) * 4;
+            let soft = r.cells.iter().all(|m| matches!(*m, 0 | 1 | 6 | 10 | 12));
+            let body = r.count() >= 16
+                && !(slender && soft)
+                && self.physics.spawn_raster(r.clone()).is_some();
+            if !body && r.count() > capacity {
+                continue;
+            }
+            for v in r.voxels() {
+                self.world.set(v.x, v.y, 0);
+            }
+            if !body {
+                self.raster_debris(
+                    &r,
+                    [
+                        r.origin[0] as f32 + r.width as f32 * 0.5,
+                        r.origin[1] as f32 + r.height as f32,
+                    ],
+                );
+            }
+        }
+        // Extraction is one structural transaction, not a new explosion which
+        // recursively scans neighbouring platforms on the following frame.
+        self.world.structural_changes.clear();
+    }
+    pub fn disturb_ground(&mut self, dt: f32) {
+        if self.free_camera || !self.player.grounded || self.player.vx.abs() < 5.0 {
+            return;
+        }
+        self.foot_distance += self.player.vx.abs() * dt;
+        if self.foot_distance < 1.6 {
+            return;
+        }
+        self.foot_distance %= 1.6;
+        let direction = self.player.vx.signum();
+        let floor = (self.player.y + 19.0).floor() as i32;
+        let mut moved = 0;
+        for dx in [-3, 0, 3] {
+            for dy in -1..=3 {
+                let x = self.player.x.floor() as i32 + dx;
+                let y = floor + dy;
+                if self.buildings.contains(x, y)
+                    || self.world.get(x, y - 2) != Some(0)
+                    || self.grains.len() >= 24000
+                {
+                    continue;
+                }
+                let Some(mat) = self
+                    .world
+                    .get(x, y)
+                    .filter(|m| matches!(m, 3 | 4 | 5 | 6 | 7 | 11 | 17))
+                else {
+                    continue;
+                };
+                let cohesive = matches!(mat, 5..=7);
+                if cohesive && moved >= 1 {
+                    break;
+                }
+                let scatter = match mat {
+                    3 => 1.0,
+                    4 => 0.38,
+                    11 => 1.4,
+                    _ => 0.55,
+                };
+                self.world.set(x, y, 0);
+                let n = Noise(self.world.terrain.seed).hash(x, y ^ self.tick as i32);
+                self.grains.push(Grain {
+                    ember: 0.0,
+                    burning: 0.0,
+                    color: 0,
+                    seed: 0,
+                    x: x as f32 + 0.5,
+                    y: y as f32 - 0.2,
+                    vx: direction * (if moved % 2 == 0 { -42.0 } else { 28.0 }) * scatter
+                        + self.player.vx * 0.08,
+                    vy: -(26.0 + (n % 17) as f32) * scatter.sqrt(),
+                    mat: if mat == 6 { 7 } else { mat },
+                });
+                if mat == 11 {
+                    self.sparks.push(Spark {
+                        x: x as f32,
+                        y: y as f32 - 1.0,
+                        vx: -direction * 8.0,
+                        vy: -12.0,
+                        life: 0.65,
+                        kind: 11,
+                    });
+                }
+                moved += 1;
+                break;
+            }
+        }
+    }
+    pub fn step(&mut self, input: &Input, aim: [f32; 2], dt: f32) {
+        self.physics.stream_grains(&mut self.grains, self.camera);
+        if self.tick.is_multiple_of(15) {
+            self.physics
+                .compact_grains(&mut self.world, &mut self.grains);
+            self.physics.compact_rocks(&mut self.world, 0, false);
+            self.physics.wake_rocks(
+                &mut self.world,
+                [self.camera[0] + 200.0, self.camera[1] + 150.0],
+                230.0,
+                false,
+            );
+        }
+        if !self.free_camera && self.player.vx.abs() > 5.0 {
+            self.physics.wake_rocks(
+                &mut self.world,
+                [self.player.x, self.player.y + 19.0],
+                7.0,
+                true,
+            );
+        }
+        if self.tick.is_multiple_of(3) {
+            let contacts: Vec<_> = self
+                .physics
+                .props
+                .iter()
+                .filter_map(|p| {
+                    let b = &self.physics.scene.bodies[p.handle];
+                    if p.passable || b.linvel().length() * 16.0 < 16.0 {
+                        return None;
+                    }
+                    let t = b.translation() * 16.0;
+                    Some(([t.x, t.y], (p.size[0].max(p.size[1]) * 0.5 + 5.0).min(64.0)))
+                })
+                .take(4)
+                .collect();
+            for (point, radius) in contacts {
+                self.physics
+                    .wake_rocks(&mut self.world, point, radius, true);
+            }
+        }
+        if input.grab {
+            self.physics.wake_rocks(
+                &mut self.world,
+                [self.player.x, self.player.y + 9.0],
+                22.0,
+                true,
+            );
+        }
+        self.effects.step(dt);
+        self.release_detached();
+        self.physics.crumble_soft_slivers();
+        if input.interact && !self.interact_was_down {
+            self.buildings.interact(&mut self.world, &self.player);
+        }
+        self.interact_was_down = input.interact;
+        self.buildings.step(
+            &mut self.world,
+            &mut self.physics,
+            &self.player,
+            self.camera,
+            self.tick,
+        );
+        self.scenery
+            .step(&mut self.world, &mut self.physics, self.camera);
+        self.tick += 1;
+        self.vegetation
+            .step(&self.world, &self.player, self.camera, self.tick, self.wind);
+        self.forest.interact(
+            &mut self.physics,
+            if self.free_camera {
+                None
+            } else {
+                Some(&self.player)
+            },
+            self.camera,
+            self.tick,
+        );
+        self.forest.update(
+            &self.world,
+            &mut self.physics,
+            self.camera,
+            self.tick,
+            self.wind,
+            &mut self.sparks,
+        );
+        if self.free_camera {
+            self.camera[0] += ((input.right as i32 - input.left as i32) as f32) * 220.0 * dt;
+            self.camera[1] += ((input.down as i32 - input.up as i32) as f32) * 220.0 * dt;
+        }
+        self.disturb_ground(dt);
+        self.physics
+            .swim(self.fire.player_water, input.jump, input.down);
+        self.physics
+            .update_drag([self.player.x, self.player.y], input.grab, &self.world, dt);
+        let impact = self.player.vy;
+        self.physics.step(
+            &self.world,
+            &mut self.player,
+            PhysicsStep {
+                camera: self.camera,
+                direction: (input.right as i32 - input.left as i32) as f32,
+                jump: input.jump && !self.jump_was_down,
+                free_camera: self.free_camera,
+                tick: self.tick,
+                dt,
+            },
+        );
+        self.scenery.after_physics(&mut self.physics);
+        self.grass.step(
+            &self.world,
+            &self.physics,
+            if self.free_camera {
+                None
+            } else {
+                Some(&self.player)
+            },
+            self.camera,
+            self.wind,
+            self.tick,
+            dt,
+        );
+        if !self.free_camera
+            && self.player.grounded
+            && impact > 300.0
+            && self.fire.player_water < 0.3
+        {
+            self.hp = (self.hp - (impact - 300.0) * 0.03).max(0.0);
+        }
+        if !self.free_camera {
+            self.camera = [(self.player.x - 200.0).max(0.0), self.player.y - 165.0];
+        }
+        self.jump_was_down = input.jump;
+        self.camera[0] = self.camera[0].clamp(0.0, WIDTH as f32 - VIEW[0]);
+        self.camera[1] = self.camera[1].clamp(0.0, HEIGHT as f32 - VIEW[1]);
+        self.cooldown = (self.cooldown - dt).max(0.0);
+        if self.physics.grab_info().is_none()
+            && !input.grab
+            && (input.fire || input.flame)
+            && self.cooldown == 0.0
+        {
+            self.use_weapon(aim, input.flame);
+        }
+        if input.detonate && !self.charges.is_empty() {
+            let charges = std::mem::take(&mut self.charges);
+            for charge in charges {
+                self.blast(charge.x, charge.y, 28.0);
+            }
+        }
+        self.step_shots(dt);
+        self.tool_animation = if self.physics.grab_info().is_some() {
+            0.14
+        } else {
+            (self.tool_animation - dt).max(0.0)
+        };
+        self.fire.step_with_grass(
+            &mut self.world,
+            &mut self.physics,
+            &mut self.grains,
+            Some(&self.grass),
+            self.camera,
+            [self.player.x, self.player.y + 8.0],
+            dt,
+        );
+        let room = 256usize.saturating_sub(self.fire.sources.len());
+        self.fire
+            .sources
+            .extend(self.effects.smoke_sources().take(room));
+        for jet in self.fire.jets.clone() {
+            if let Some(id) = jet.target
+                && id & crate::buildings::TARGET != 0
+            {
+                let index = (id & !crate::buildings::TARGET) as usize;
+                if let Some(h) = self.buildings.houses.get_mut(index)
+                    && let Some(i) = h.index(jet.x, jet.y)
+                    && h.plan.structure[i] == 8
+                {
+                    let x = jet.x.floor() as i32;
+                    let y = jet.y.floor() as i32;
+                    h.ignite(&mut self.world, &mut self.physics);
+                    self.fire.ignite(crate::fire::Fuel::Terrain(x, y));
+                }
+            }
+        }
+        self.hp = (self.hp - (self.fire.player_heat - 0.25).max(0.0) * dt * 8.0).max(0.0);
+        if self.fire.head_water > 0.6 {
+            self.breath = (self.breath - dt).max(0.0);
+            if self.breath == 0.0 {
+                self.hp = (self.hp - dt * 10.0).max(0.0);
+            }
+        } else {
+            self.breath = (self.breath + dt * 3.0).min(10.0);
+        }
+        for spark in &mut self.sparks {
+            spark.life -= dt;
+            if spark.kind == 14 {
+                let curl = (spark.x * 0.09 + spark.y * 0.07 + self.tick as f32 * 0.05).sin();
+                spark.vx += (self.wind + curl * 14.0 - spark.vx) * dt * 2.0;
+                spark.vy += (10.0 + curl * 8.0 - spark.vy) * dt * 1.3;
+            } else {
+                spark.vx += self.wind * dt * 0.7;
+                spark.vy += 32.0 * dt;
+            }
+            let nx = spark.x + spark.vx * dt;
+            let ny = spark.y + spark.vy * dt;
+            if spark.kind == 49 && self.world.solid(nx.floor() as i32, ny.floor() as i32) {
+                if !self.world.solid(nx.floor() as i32, spark.y.floor() as i32) {
+                    spark.x = nx;
+                    spark.vy = -spark.vy.abs() * 0.22;
+                    spark.vx *= 0.65;
+                } else {
+                    spark.vx *= -0.25;
+                }
+                spark.life *= 0.8;
+            } else {
+                spark.x = nx;
+                spark.y = ny;
+            }
+        }
+        self.sparks.retain(|s| s.life > 0.0);
+        if self.sparks.len() > 2048 {
+            self.sparks.drain(..self.sparks.len() - 2048);
+        }
+        self.physics
+            .flush_debris(&mut self.grains, self.tick, self.world.terrain.seed);
+        self.spawn_cooldown = (self.spawn_cooldown - dt).max(0.0);
+        if input.lamp
+            && self.spawn_cooldown == 0.0
+            && !self.world.solid(aim[0] as i32, aim[1] as i32)
+        {
+            self.scenery
+                .add_lamp(&mut self.physics, aim[0] as i32, aim[1] as i32);
+            self.spawn_cooldown = 0.3;
+        }
+
+        if self.spawn_cooldown == 0.0
+            && let Some(kind) = input.spawn
+            && !self.world.solid(aim[0] as i32, aim[1] as i32)
+        {
+            self.physics.spawn(kind, aim[0], aim[1]);
+            self.spawn_cooldown = 0.3;
+        }
+        if input.brush {
+            for dx in -2..=2 {
+                if self.world.get(aim[0] as i32 + dx, aim[1] as i32) == Some(0)
+                    && self.grains.len() < 24000
+                {
+                    self.grains.push(Grain {
+                        ember: 0.0,
+                        burning: 0.0,
+                        color: 0,
+                        seed: 0,
+                        x: aim[0] + dx as f32,
+                        y: aim[1],
+                        vx: 0.0,
+                        vy: 15.0,
+                        mat: 3,
+                    });
+                }
+            }
+        }
+        if input.water && self.water_pours.len() < 64 {
+            self.water_pours
+                .push([aim[0].floor() as i32, aim[1].floor() as i32, 4, 1024]);
+        }
+        self.particle_index.rebuild(&self.physics);
+        let contacts = self.particle_index.contacts(&self.physics);
+        self.weather.step_with_objects(
+            &self.world,
+            |x, y| contacts.rain_solid(x, y),
+            self.camera,
+            self.tick,
+            self.wind,
+            &mut self.water_pours,
+        );
+        self.fire.rain(&self.weather.wet_cells);
+        // Only the viewport plus one chunk is active. Offscreen grains retain state.
+        let cam = self.camera;
+        let rates = crate::particle_rates::ParticleRates::new(dt);
+        let mut i = 0;
+        while i < self.grains.len() {
+            let g = &mut self.grains[i];
+            if g.x < cam[0] - 128.0
+                || g.x > cam[0] + 528.0
+                || g.y < cam[1] - 128.0
+                || g.y > cam[1] + 428.0
+            {
+                i += 1;
+                continue;
+            }
+            if g.seed == 0 {
+                g.seed = Noise(self.world.terrain.seed ^ self.tick as u32)
+                    .hash((g.x * 17.0) as i32 ^ i as i32, (g.y * 31.0) as i32)
+                    .max(1);
+            }
+            let random = |salt: i32| Noise(g.seed).hash(salt, 71) as f32 / u32::MAX as f32;
+            if g.mat == 14
+                && g.vx.abs() < 0.2
+                && g.vy.abs() < 0.2
+                && self.wind.abs() < 12.0
+                && (self
+                    .world
+                    .solid(g.x.floor() as i32, (g.y + 0.75).floor() as i32)
+                    || contacts.point_solid(g.x, g.y + 0.75))
+            {
+                g.vx = 0.0;
+                g.vy = 0.0;
+                i += 1;
+                continue;
+            }
+            if self
+                .world
+                .get(g.x.floor() as i32, g.y.floor() as i32)
+                .is_some_and(|m| m != 0)
+                || contacts.point_solid(g.x, g.y)
+            {
+                let mut clear = false;
+                for up in 1..=12 {
+                    let yy = g.y - up as f32 * 0.5;
+                    if self.world.get(g.x.floor() as i32, yy.floor() as i32) == Some(0)
+                        && !contacts.point_solid(g.x, yy)
+                    {
+                        g.y = yy;
+                        clear = true;
+                        break;
+                    }
+                }
+                if !clear {
+                    g.y -= 0.75;
+                    g.vy = 0.0;
+                    i += 1;
+                    continue;
+                }
+            }
+            let (acceleration, terminal) = match g.mat {
+                11 => (180.0, 90.0),
+                14 => (42.0 + random(3) * 42.0, 30.0 + random(5) * 36.0),
+                3 => (1000.0, 550.0),
+                4 => (1600.0, 650.0),
+                7 => (1250.0, 600.0),
+                _ => (1150.0, 600.0),
+            };
+            let leaf_drag = if g.mat == 14 {
+                1.3 + random(7) * 1.4
+            } else {
+                0.0
+            };
+            let mut air = self.wind;
+            if g.mat == 14 {
+                let phase = random(11) * std::f32::consts::TAU;
+                let time = self.tick as f32 / 60.0;
+                air += (time * (2.3 + random(13) * 3.0) + phase).sin() * (16.0 + random(17) * 24.0);
+                g.vy += (time * (3.1 + random(19) * 2.0) + phase).cos() * 24.0 * dt;
+            }
+            g.vx += (air - g.vx) * rates.air(g.mat, leaf_drag);
+            g.vy = (g.vy + acceleration * dt).min(terminal);
+            let steps = ((g.vx.abs().max(g.vy.abs()) * dt / 0.45).ceil() as i32).max(1);
+            let blocked = |x: f32, y: f32| {
+                self.world.solid(x.floor() as i32, y.floor() as i32) || contacts.point_solid(x, y)
+            };
+            let mut rest = false;
+            for _ in 0..steps {
+                let nx = (g.x + g.vx * dt / steps as f32).clamp(0.0, (WIDTH - 1) as f32);
+                let ny = (g.y + g.vy * dt / steps as f32).clamp(0.0, (HEIGHT - 1) as f32);
+                if !blocked(nx, ny) {
+                    g.x = nx;
+                    g.y = ny;
+                    continue;
+                }
+                // Resolve the normal only. Floor contact must retain tangential momentum.
+                let wall = blocked(nx, g.y);
+                let floor = blocked(g.x, ny);
+                if !wall {
+                    g.x = nx;
+                }
+                if !floor && wall {
+                    g.y = ny;
+                    g.vx = 0.0;
+                } else if g.vy >= 0.0 {
+                    g.vy = 0.0;
+                    rest = true;
+                } else {
+                    g.vy = 0.0;
+                }
+            }
+            let mut deposited = false;
+            if rest {
+                if let Some(v) = contacts.contact_velocity(g.x, g.y + 0.75) {
+                    g.vx += (v[0] - g.vx) * 0.5;
+                }
+                g.vx *= rates.floor(g.mat);
+                if g.mat == 14 {
+                    if self.wind.abs() < 12.0 && g.vx.abs() < 3.0 {
+                        g.vx = 0.0;
+                        g.vy = 0.0;
+                    }
+                } else {
+                    let x = g.x.floor() as i32;
+                    let y = g.y.floor() as i32;
+                    let parity = if g.vx.abs() > 1.0 {
+                        g.vx.signum() as i32
+                    } else if g.seed & 1 == 0 {
+                        1
+                    } else {
+                        -1
+                    };
+                    if let Some(side) = crate::granular::downhill(
+                        &self.world,
+                        &contacts,
+                        x,
+                        y,
+                        g.mat,
+                        false,
+                        parity,
+                    ) {
+                        g.vx += side as f32 * 100.0 * dt;
+                        g.vy = 8.0;
+                    } else if g.vx.abs() < 8.0 && !(g.mat == 17 && g.burning > 0.05) {
+                        deposited = crate::granular::deposit(
+                            &mut self.world,
+                            &contacts,
+                            [g.x, g.y],
+                            g.mat,
+                            self.tick,
+                        );
+                    }
+                }
+            }
+            if deposited {
+                self.grains.swap_remove(i);
+            } else {
+                i += 1
+            }
+        }
+        // Material-specific settling across chunk boundaries, restricted to camera.
+        if self.tick.is_multiple_of(2) {
+            let x0 = cam[0] as i32 - 8;
+            let y0 = cam[1] as i32 - 8;
+            let direction = if self.tick.is_multiple_of(4) { 1 } else { -1 };
+            let mut materials = [0; 416];
+            for y in (y0..y0 + 316).rev() {
+                self.world.material_row(x0, y, &mut materials, 0);
+                for k in 0..416 {
+                    let x = if direction == 1 { x0 + k } else { x0 + 415 - k };
+                    let mat = materials[(x - x0) as usize];
+                    let period = match mat {
+                        3 => 1,
+                        4 => 2,
+                        5 => 4,
+                        7 => 12,
+                        11 => 1,
+                        17 => 2,
+                        8 => 4,
+                        _ => continue,
+                    };
+                    if self.buildings.contains(x, y) {
+                        continue;
+                    }
+                    if self.world.get(x, y + 1) == Some(0)
+                        && !contacts.point_solid(x as f32 + 0.5, y as f32 + 1.5)
+                        && self.grains.len() < 24000
+                    {
+                        self.world.set(x, y, 0);
+                        self.grains.push(Grain {
+                            ember: 0.0,
+                            burning: 0.0,
+                            color: 0,
+                            seed: 0,
+                            x: x as f32 + 0.5,
+                            y: y as f32 + 0.5,
+                            vx: (Noise(self.world.terrain.seed).hash(x, y) % 11) as f32 - 5.0,
+                            vy: (Noise(self.world.terrain.seed).hash(x, y + 19) % 9) as f32,
+                            mat,
+                        });
+                        continue;
+                    }
+                    let exposed =
+                        self.world.get(x - 1, y) == Some(0) || self.world.get(x + 1, y) == Some(0);
+                    let touched = exposed
+                        && ((!self.free_camera
+                            && (x as f32 + 0.5 - self.player.x).abs() < 6.0
+                            && y as f32 + 0.5 > self.player.y - 1.5
+                            && (y as f32) < self.player.y + 21.0)
+                            || contacts.moving_contact(x as f32 + 0.5, y as f32 + 0.5));
+                    if self.grains.len() < 24000
+                        && let Some(side) = crate::granular::downhill(
+                            &self.world,
+                            &contacts,
+                            x,
+                            y,
+                            mat,
+                            touched,
+                            direction,
+                        )
+                    {
+                        self.world.set(x, y, 0);
+                        self.grains.push(Grain {
+                            ember: 0.0,
+                            burning: 0.0,
+                            color: 0,
+                            seed: 0,
+                            x: x as f32 + 0.5 + side as f32 * 0.65,
+                            y: y as f32 + 0.5,
+                            vx: side as f32 * if touched { 38.0 } else { 22.0 },
+                            vy: 12.0,
+                            mat,
+                        });
+                        continue;
+                    }
+                    if !(self.tick / 2).is_multiple_of(period) {
+                        continue;
+                    }
+                    for dx in [0, direction, -direction] {
+                        if mat == 7 && dx != 0 {
+                            continue;
+                        }
+                        if (dx == 0 || self.world.get(x + dx, y) == Some(0))
+                            && self.world.get(x + dx, y + 1) == Some(0)
+                            && !contacts.point_solid((x + dx) as f32 + 0.5, (y + 1) as f32 + 0.5)
+                        {
+                            self.world.set(x, y, 0);
+                            self.world.set(x + dx, y + 1, mat);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn mass(s: &Simulation) -> usize {
+        s.world
+            .chunks
+            .values()
+            .map(|c| c.cells.iter().filter(|&&m| m != 0).count())
+            .sum::<usize>()
+            + s.grains.len()
+            + s.physics
+                .props
+                .iter()
+                .filter(|p| p.kind == BodyKind::TerrainChunk)
+                .filter_map(|p| p.raster.as_ref())
+                .map(Raster::count)
+                .sum::<usize>()
+    }
+    #[test]
+    fn explosion_and_settling_preserve_material() {
+        let mut s = Simulation::new(137);
+        let y = s.world.terrain.surface(43);
+        let before = mass(&s);
+        s.blast(43.0, y as f32 + 4.0, 19.0);
+        assert!(!s.grains.is_empty());
+        assert_eq!(mass(&s), before);
+        for _ in 0..180 {
+            s.step(&Input::default(), [0.0, 0.0], 1.0 / 60.0);
+        }
+        assert_eq!(mass(&s), before);
+    }
+    #[test]
+    fn player_lands_and_jump_has_weight() {
+        let mut s = Simulation::new(137);
+        for _ in 0..120 {
+            s.step(&Input::default(), [0.0, 0.0], 1.0 / 60.0)
+        }
+        assert!(s.player.grounded);
+        let y = s.player.y;
+        s.step(
+            &Input {
+                jump: true,
+                ..Default::default()
+            },
+            [0.0, 0.0],
+            1.0 / 60.0,
+        );
+        assert!(s.player.y < y);
+        for _ in 0..120 {
+            s.step(&Input::default(), [0.0, 0.0], 1.0 / 60.0)
+        }
+        assert!(s.player.grounded);
+        assert!((s.player.y - y).abs() < 1.0);
+    }
+}

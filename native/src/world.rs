@@ -1,0 +1,217 @@
+use crate::terrain::{CHUNK, Chunk, HEIGHT, Terrain, WIDTH};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc,
+    thread,
+};
+pub type Key = (i32, i32);
+pub struct World {
+    pub terrain: Terrain,
+    pub chunks: HashMap<Key, Chunk>,
+    pub water_momentum: HashMap<Key, Vec<u32>>,
+    pub colors: HashMap<Key, Vec<u32>>,
+    pub structural_changes: Vec<(i32, i32)>,
+    pending: HashSet<Key>,
+    request: Option<mpsc::Sender<Key>>,
+    ready: mpsc::Receiver<(Key, Chunk)>,
+    worker: Option<thread::JoinHandle<()>>,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl World {
+    pub fn new(seed: u32) -> Self {
+        let terrain = Terrain::new(seed);
+        let (tx, rx) = mpsc::channel::<Key>();
+        let (result, ready) = mpsc::channel();
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled = stopped.clone();
+        let worker = thread::Builder::new()
+            .name("strata-terrain".into())
+            .spawn(move || {
+                while let Ok(key) = rx.recv() {
+                    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    if result.send((key, terrain.generate(key.0, key.1))).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("terrain worker");
+        Self {
+            terrain,
+            chunks: HashMap::new(),
+            water_momentum: HashMap::new(),
+            colors: HashMap::new(),
+            structural_changes: Vec::new(),
+            pending: HashSet::new(),
+            request: Some(tx),
+            ready,
+            worker: Some(worker),
+            stopped,
+        }
+    }
+    pub fn bootstrap(&mut self, x: i32, y: i32) {
+        for cy in (y - 24).div_euclid(CHUNK)..=(y + 24).div_euclid(CHUNK) {
+            for cx in (x - 24).div_euclid(CHUNK)..=(x + 24).div_euclid(CHUNK) {
+                let terrain = self.terrain;
+                self.chunks
+                    .entry((cx, cy))
+                    .or_insert_with(|| terrain.generate(cx, cy));
+            }
+        }
+    }
+    pub fn stream(&mut self, camera: [f32; 2]) {
+        // Only a bounded number of completed jobs are integrated per frame.
+        for _ in 0..4 {
+            match self.ready.try_recv() {
+                Ok((key, chunk)) => {
+                    self.pending.remove(&key);
+                    self.chunks.entry(key).or_insert(chunk);
+                }
+                Err(_) => break,
+            }
+        }
+        let centre = (
+            ((camera[0] + 200.0) as i32).div_euclid(CHUNK),
+            ((camera[1] + 150.0) as i32).div_euclid(CHUNK),
+        );
+        // Near cells before the prefetch ring. No generation on the render thread.
+        for radius in 0i32..=3 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs().max(dy.abs()) != radius {
+                        continue;
+                    }
+                    let key = (centre.0 + dx, centre.1 + dy);
+                    if key.0 < 0 || key.1 < 0 || key.0 >= WIDTH / CHUNK || key.1 >= HEIGHT / CHUNK {
+                        continue;
+                    }
+                    if self.pending.len() < 96
+                        && !self.chunks.contains_key(&key)
+                        && self.pending.insert(key)
+                    {
+                        let _ = self.request.as_ref().unwrap().send(key);
+                    }
+                }
+            }
+        }
+        // Untouched distant chunks are reproducible. Edited chunks stay in RAM in this milestone.
+        if self.chunks.len() > 160 {
+            self.chunks.retain(|&(x, y), c| {
+                c.modified
+                    || c.water_on_gpu
+                    || (x - centre.0).abs() <= 5 && (y - centre.1).abs() <= 5
+            });
+        }
+    }
+    pub fn location(x: i32, y: i32) -> (Key, usize) {
+        (
+            (x.div_euclid(CHUNK), y.div_euclid(CHUNK)),
+            (y.rem_euclid(CHUNK) * CHUNK + x.rem_euclid(CHUNK)) as usize,
+        )
+    }
+    pub fn get(&self, x: i32, y: i32) -> Option<u8> {
+        if !(0..WIDTH).contains(&x) || y >= HEIGHT {
+            return Some(2);
+        }
+        if y < 0 {
+            return Some(0);
+        }
+        let (key, i) = Self::location(x, y);
+        self.chunks.get(&key).map(|c| c.cells[i])
+    }
+    /// Read contiguous cells with one chunk lookup per span. `missing` lets
+    /// collision treat unloaded terrain as solid and settling ignore it.
+    pub fn material_row(&self, x: i32, y: i32, out: &mut [u8], missing: u8) {
+        let mut i = 0;
+        while i < out.len() {
+            let xx = x + i as i32;
+            let n = ((CHUNK - xx.rem_euclid(CHUNK)) as usize).min(out.len() - i);
+            let span = &mut out[i..i + n];
+            if !(0..WIDTH).contains(&xx) || y >= HEIGHT {
+                span.fill(2);
+            } else if y < 0 {
+                span.fill(0);
+            } else {
+                let (key, offset) = Self::location(xx, y);
+                if let Some(chunk) = self.chunks.get(&key) {
+                    span.copy_from_slice(&chunk.cells[offset..offset + n]);
+                } else {
+                    span.fill(missing);
+                }
+            }
+            i += n;
+        }
+    }
+    pub fn color(&self, x: i32, y: i32) -> u32 {
+        let (key, i) = Self::location(x, y);
+        self.colors.get(&key).map_or(0, |c| c[i])
+    }
+    pub fn set_colored(&mut self, x: i32, y: i32, mat: u8, color: u32) -> bool {
+        if !self.set(x, y, mat) {
+            return false;
+        }
+        let (key, i) = Self::location(x, y);
+        if color != 0 || self.colors.contains_key(&key) {
+            let colors = self
+                .colors
+                .entry(key)
+                .or_insert_with(|| vec![0; crate::terrain::AREA]);
+            if colors[i] != color {
+                colors[i] = color;
+                if let Some(c) = self.chunks.get_mut(&key) {
+                    c.dirty = true;
+                    c.modified = true;
+                }
+            }
+        }
+        true
+    }
+    pub fn solid(&self, x: i32, y: i32) -> bool {
+        self.get(x, y).is_none_or(|m| m != 0)
+    }
+    pub fn anchored(&self, x: i32, y: i32) -> bool {
+        let (k, i) = Self::location(x, y);
+        self.chunks
+            .get(&k)
+            .is_some_and(|c| c.anchors[i] != 0 && c.anchors[i] == c.cells[i])
+    }
+    pub fn set(&mut self, x: i32, y: i32, mat: u8) -> bool {
+        if !(0..WIDTH).contains(&x) || !(0..HEIGHT).contains(&y) {
+            return false;
+        }
+        let (key, i) = Self::location(x, y);
+        if let Some(c) = self.chunks.get_mut(&key) {
+            if c.cells[i] == mat {
+                return true;
+            }
+            if mat == 0
+                && crate::fracture::cohesive(c.cells[i])
+                && self.structural_changes.len() < 4096
+            {
+                self.structural_changes.push((x, y));
+            }
+            c.cells[i] = mat;
+            if let Some(colors) = self.colors.get_mut(&key) {
+                colors[i] = 0;
+            }
+            let tile = (y.rem_euclid(CHUNK) / 32 * 4 + x.rem_euclid(CHUNK) / 32) as usize;
+            c.collision_revision[tile] = c.collision_revision[tile].wrapping_add(1);
+            c.dirty = true;
+            c.modified = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+impl Drop for World {
+    fn drop(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.request.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}

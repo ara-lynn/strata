@@ -1,0 +1,235 @@
+//! Generator version 2: same seed, material IDs and 128×128 cells as chunk-terrain.js.
+use crate::noise::Noise;
+pub const CHUNK: i32 = 128;
+pub const AREA: usize = (CHUNK * CHUNK) as usize;
+pub const WIDTH: i32 = 16384;
+pub const HEIGHT: i32 = 5120;
+pub const SKY: i32 = 1024;
+pub const GENERATOR_VERSION: u32 = 2;
+
+pub struct Chunk {
+    pub cells: Vec<u8>,
+    pub background: Vec<u8>,
+    pub water: Vec<f32>,
+    pub anchors: Vec<u8>,
+    pub dirty: bool,
+    pub modified: bool,
+    /// CPU water is a checkpoint while this chunk is owned by the GPU.
+    pub water_on_gpu: bool,
+    pub collision_revision: [u64; 16],
+}
+struct Column {
+    s: i32,
+    beds: [f64; 3],
+    layers: Vec<(f64, f64)>,
+}
+#[derive(Clone, Copy)]
+pub struct Terrain {
+    pub seed: u32,
+    n: Noise,
+    d: Noise,
+}
+impl Terrain {
+    pub fn new(seed: u32) -> Self {
+        Self {
+            seed,
+            n: Noise(seed),
+            d: Noise(seed ^ 0x51f15e),
+        }
+    }
+    pub fn surface(self, x: i32) -> i32 {
+        let x = x as f64;
+        let y = if self.n.sample(x * 0.0009, 81.0) > -0.12 {
+            156.0
+                + SKY as f64
+                + self.n.fbm(x * 0.0018, 5.0, 2) * 15.0
+                + self.n.sample(x * 0.006, 19.0) * 3.0
+                + self.d.sample(x * 0.035, 13.0) * 0.65
+        } else {
+            156.0 + SKY as f64 + self.n.sample(x * 0.003, 8.0) * 3.0
+        };
+        y.floor() as i32
+    }
+    fn column(self, x: i32) -> Column {
+        let s = self.surface(x);
+        let x = x as f64;
+        let n = self.n;
+        let beds = [
+            s as f64 + 14.0 + n.sample(x * 0.004, 8.0) * 5.0,
+            s as f64 + 58.0 + n.sample(x * 0.0025, 21.0) * 13.0,
+            s as f64 + 86.0 + n.sample(x * 0.003, 35.0) * 8.0,
+        ];
+        let layers = (0..=((HEIGHT - s) as f64 / 192.0).ceil() as i32)
+            .map(|l| {
+                let l = l as f64;
+                (
+                    s as f64
+                        + 64.0
+                        + l * 192.0
+                        + n.sample(x * 0.0035, l * 17.0 + 4.0) * 36.0
+                        + n.sample(x * 0.012, l * 11.0 + 31.0) * 7.0,
+                    17.0 + n.sample(x * 0.017, l * 13.0 + 9.0) * 3.0
+                        + (n.sample(x * 0.006, l * 7.0 + 41.0) + 0.12)
+                            .max(0.0)
+                            .powi(2)
+                            * 65.0,
+                )
+            })
+            .collect();
+        Column { s, beds, layers }
+    }
+    fn material(self, x: i32, y: i32, c: &Column) -> u8 {
+        if y < c.s {
+            return 0;
+        }
+        let y = y as f64;
+        if y < c.beds[0] {
+            return 10;
+        }
+        if y < c.beds[1] {
+            return 1;
+        }
+        if y < c.beds[2] {
+            return 6;
+        }
+        let cycle = (y - c.s as f64 + self.n.sample(x as f64 * 0.002, 57.0) * 18.0) % 640.0;
+        if cycle > 380.0 && cycle < 430.0 {
+            1
+        } else if (430.0..457.0).contains(&cycle) {
+            6
+        } else {
+            2
+        }
+    }
+    fn cave(self, x: i32, y: i32, c: &Column) -> bool {
+        let depth = y - c.s;
+        if depth < 22 || y >= HEIGHT - 24 {
+            return false;
+        }
+        let l = ((depth as f64 - 64.0) / 192.0 + 0.5).floor().max(0.0) as usize;
+        let room = c.layers[l.min(c.layers.len() - 1)];
+        if (y as f64 - room.0).abs() < room.1 {
+            return true;
+        }
+        if depth >= 45 {
+            let band = ((depth as f64 - 64.0) / 192.0).floor().max(0.0) as i32;
+            let segment = x.div_euclid(512);
+            for k in segment - 1..=segment + 1 {
+                let sx = (k * 512 + 256) as f64 + (self.n.hash(k, band + 9) % 177) as f64 - 88.0
+                    + self.n.sample(y as f64 * 0.018, (k * 13 + band * 29) as f64) * 19.0;
+                if (x as f64 - sx).abs() < 13.0 + self.n.sample(y as f64 * 0.06, k as f64) * 2.0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    fn entrance(self, x: i32, y: i32, s: i32) -> bool {
+        for centre in [
+            560,
+            (WIDTH as f64 * 0.18).floor() as i32,
+            (WIDTH as f64 * 0.4).floor() as i32,
+            (WIDTH as f64 * 0.64).floor() as i32,
+            (WIDTH as f64 * 0.86).floor() as i32,
+        ] {
+            if (x - centre).abs() > 60 || y < s - 6 || y > s + 110 {
+                continue;
+            }
+            let t = ((y - s) as f64 / 80.0).clamp(0.0, 1.0);
+            let cx =
+                centre as f64 + t * 28.0 + self.n.sample(y as f64 * 0.035, centre as f64) * 5.0;
+            if (x as f64 - cx).abs() < 14.0 {
+                return true;
+            }
+        }
+        false
+    }
+    pub fn generate(self, cx: i32, cy: i32) -> Chunk {
+        let mut out = Chunk {
+            cells: vec![0; AREA],
+            background: vec![0; AREA],
+            water: vec![0.0; AREA],
+            anchors: vec![0; AREA],
+            dirty: true,
+            modified: false,
+            water_on_gpu: false,
+            collision_revision: [0; 16],
+        };
+        let ox = cx * CHUNK;
+        let oy = cy * CHUNK;
+        let columns: Vec<_> = (0..CHUNK).map(|x| self.column(ox + x)).collect();
+        if oy + CHUNK <= columns.iter().map(|c| c.s).min().unwrap() {
+            return out;
+        }
+        let mut caves = vec![false; (CHUNK * (CHUNK + 10)) as usize];
+        for y in 0..CHUNK + 10 {
+            for x in 0..CHUNK {
+                if ox + x >= WIDTH || oy + y >= HEIGHT {
+                    continue;
+                }
+                let c = &columns[x as usize];
+                caves[(y * CHUNK + x) as usize] =
+                    self.cave(ox + x, oy + y, c) || self.entrance(ox + x, oy + y, c.s);
+            }
+        }
+        for x in 0..CHUNK {
+            let gx = ox + x;
+            let c = &columns[x as usize];
+            let scree = (1.0
+                + ((self.n.sample(gx as f64 * 0.026 + 71.0, cy as f64 * 0.31) + 0.25) * 2.2)
+                    .floor())
+            .clamp(0.0, 3.0) as usize;
+            for y in 0..CHUNK {
+                let gy = oy + y;
+                let i = (y * CHUNK + x) as usize;
+                if gx >= WIDTH || gy >= HEIGHT {
+                    continue;
+                }
+                let mut mat = self.material(gx, gy, c);
+                out.background[i] = mat;
+                if mat != 0 && caves[i] {
+                    mat = 0;
+                    for d in 1..=scree {
+                        if !caves[i + d * CHUNK as usize] {
+                            mat = 4;
+                            break;
+                        }
+                    }
+                    if mat == 0 {
+                        let layer =
+                            (((gy - c.s - 64) as f64 / 192.0) + 0.5).floor().max(0.0) as i32;
+                        let waterline = 156 + SKY + 64 + layer * 192 + 14;
+                        if gy > waterline
+                            && self
+                                .n
+                                .sample(gx.div_euclid(512) as f64 * 0.71, (layer * 5 + 27) as f64)
+                                > 0.1
+                        {
+                            out.water[i] = 1.0
+                        }
+                    }
+                } else if mat != 0 && gy > c.s + 20 {
+                    for d in 1..=8 {
+                        if caves[i + d * CHUNK as usize] {
+                            mat = 2;
+                            out.background[i] = 2;
+                            break;
+                        }
+                    }
+                }
+                if gy == c.s
+                    && mat == 10
+                    && self.n.fbm(gx as f64 * 0.025, 7.0, 3) > -0.12
+                    && !self.n.hash(gx, gy).is_multiple_of(19)
+                {
+                    mat = 12
+                }
+                out.cells[i] = mat;
+                if mat != 0 && ![3, 4, 12].contains(&mat) && gx % 48 == 24 && gy % 48 == 24 {
+                    out.anchors[i] = mat
+                }
+            }
+        }
+        out
+    }
+}

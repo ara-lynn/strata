@@ -1,0 +1,59 @@
+struct Params {origins:vec4<i32>, time:vec4<f32>, wind:vec4<f32>};
+struct Source {position:vec4<f32>,flow:vec4<f32>};
+@group(0) @binding(0) var<storage,read> previous:array<vec4<f32>>;
+@group(0) @binding(1) var<storage,read_write> next:array<vec4<f32>>;
+@group(0) @binding(2) var materials:texture_2d<u32>;
+@group(0) @binding(3) var<storage,read> water:array<u32>;
+@group(0) @binding(4) var<storage,read> tags:array<vec4<i32>>;
+@group(0) @binding(5) var<storage,read> bodies:array<u32>;
+@group(0) @binding(6) var<storage,read> sources:array<Source>;
+@group(0) @binding(7) var<storage,read> probes:array<vec4<i32>>;
+@group(0) @binding(8) var<storage,read_write> feedback:array<vec4<f32>>;
+@group(0) @binding(9) var<uniform> p:Params;
+fn loaded(world:vec2<i32>)->bool {
+    if any(world<vec2<i32>(0))||world.x>=16384||world.y>=5120{return false;}
+    let c=world/128;let tag=tags[(c.y%8)*8+c.x%8];return tag.z==1&&all(tag.xy==c);
+}
+fn wi(world:vec2<i32>)->u32{let c=world/128;let a=world%128;return u32(((c.y%8)*8+c.x%8)*16384+a.y*128+a.x);}
+fn wet(world:vec2<i32>)->f32{if !loaded(world){return 0.0;}return f32(water[wi(world)])/4096.0;}
+fn blocked(world:vec2<i32>)->bool{if !loaded(world){return true;}return textureLoad(materials,world%1024,0).r!=0u||bodies[wi(world)]!=0u;}
+fn fetch(at:vec2<i32>)->vec4<f32>{if any(at<vec2<i32>(0))||any(at>=vec2<i32>(512)){return vec4<f32>(0);}return previous[u32(at.y*512+at.x)];}
+fn sample(at:vec2<f32>)->vec4<f32>{let a=vec2<i32>(floor(at));let f=fract(at);return mix(mix(fetch(a),fetch(a+vec2<i32>(1,0)),f.x),mix(fetch(a+vec2<i32>(0,1)),fetch(a+vec2<i32>(1,1)),f.x),f.y);}
+@compute @workgroup_size(8,8)
+fn advect(@builtin(global_invocation_id) id:vec3<u32>){
+    if any(id.xy>=vec2<u32>(512)){return;}
+    let local=vec2<i32>(id.xy);let world=local+p.origins.zw;let index=id.y*512u+id.x;let dt=p.time.x;
+    if blocked(world){next[index]=vec4<f32>(0);return;}
+    let old=vec2<f32>(world-p.origins.xy);let current=sample(old);
+    let t=p.time.y/60.0;let wx=f32(world.x);let wy=f32(world.y);
+    let curl=vec2<f32>(sin(wy*0.1+t*1.9)+sin(wx*0.053-wy*0.067+t),cos(wx*0.1-t*1.3));
+    var velocity=current.zw+vec2<f32>(p.wind.x,-12.0-max(0.0,current.y)*24.0)+curl*7.0;
+    velocity=clamp(velocity,vec2<f32>(-240),vec2<f32>(240));
+    var origin=old-velocity*dt;
+    for(var n=1;n<=4;n++){let point=vec2<i32>(vec2<f32>(world)-velocity*dt*f32(n)/4.0);if blocked(point){origin=old;break;}}
+    var gas=sample(origin);gas.x*=exp(-dt*0.85);if gas.y>0.0{gas.y=max(0.0,gas.y-dt*1.8);}else{gas.y=min(0.0,gas.y+dt*0.3);}
+    gas.z*=exp(-dt*2.8);gas.w*=exp(-dt*2.8);
+    let bin=sources[256u+(id.y/16u)*32u+id.x/16u].position.xy;
+    for(var n=0u;n<u32(bin.y);n++){
+        let ri=u32(bin.x)+n;let packed=sources[1280u+ri/8u];let component=ri%8u;var si=0u;
+        if component<4u{si=u32(packed.position[component]);}else{si=u32(packed.flow[component-4u]);}
+        let source=sources[si];let d=vec2<f32>(world)+vec2<f32>(0.5)-source.position.xy;
+        if dot(d,d)<source.position.z*source.position.z {
+            // Continuous lobes, contained inside the source radius (and its tile bins).
+            // The envelope feathers the contact patch instead of stamping a uniform core.
+            let lobes=sin(wx*0.77+wy*0.43+t*7.0)+0.5*sin(wy*1.13-wx*0.39-t*5.0);
+            let radius=source.position.z*(0.85+0.1*lobes);
+            let weight=1.0-smoothstep(0.0,radius,length(d));
+            gas.x=max(gas.x,weight*0.95);gas.y=max(gas.y,source.position.w*weight);gas=vec4<f32>(gas.xy,mix(gas.zw,source.flow.xy,weight*0.8));
+        }
+    }
+    if wet(world)>0.12 {if gas.y>0.0{if gas.y>0.05{gas.x=max(gas.x,0.3);}gas.y=-min(0.25,gas.y);}gas.z*=0.3;gas.w*=0.3;}
+    if gas.x<0.006{gas=vec4<f32>(0);}next[index]=gas;
+}
+@compute @workgroup_size(64)
+fn query(@builtin(global_invocation_id) id:vec3<u32>){
+    if id.x>=u32(p.time.w){return;}let world=probes[id.x].xy;let local=world-p.origins.zw;
+    var heat=0.0;var smoke=0.0;
+    for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){let v=fetch(local+vec2<i32>(x,y));heat=max(heat,v.y);smoke=max(smoke,v.x);}}
+    feedback[id.x]=vec4<f32>(heat,wet(world),smoke,0);
+}

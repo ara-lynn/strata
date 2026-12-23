@@ -1,0 +1,52 @@
+fn validate(source: String) {
+    let module = naga::front::wgsl::parse_str(&source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+}
+#[test]
+fn water_shader_is_valid() {
+    validate(format!(
+        "{}\n{}",
+        include_str!("../src/body-common.wgsl"),
+        include_str!("../src/water.wgsl")
+    ));
+}
+#[test]
+fn render_shader_is_valid() {
+    validate(format!(
+        "{}\n{}\n{}\n{}\n{}",
+        include_str!("../src/body-common.wgsl"),
+        include_str!("../src/rock.wgsl"),
+        include_str!("../src/cloud.wgsl"),
+        include_str!("../src/background.wgsl"),
+        include_str!("../src/render.wgsl")
+    ));
+}
+#[test]
+fn presentation_shader_is_valid() {
+    validate(include_str!("../src/present.wgsl").into());
+}
+#[test]
+fn gas_shader_is_valid() {
+    validate(include_str!("../src/gas.wgsl").into());
+}
+
+#[test]
+fn skylight_shader_is_valid() {
+    validate(include_str!("../src/skylight.wgsl").into());
+}
+
+#[test]
+fn platform_relief_compute_shader_is_valid() {
+    validate(include_str!("../src/surface.wgsl").into());
+}
+
+#[test]
+fn editor_ui_shader_is_valid() {
+    validate(include_str!("../src/editor_ui.wgsl").into());
+}

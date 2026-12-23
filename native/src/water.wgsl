@@ -1,0 +1,141 @@
+// Integer volume: exactly 4096 units per cell. Every exchange is a subtraction
+// from one cell and the identical addition to its partner. Disjoint pairs and
+// separate passes avoid atomics, races and the checkerboard update artefact.
+struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32> };
+@group(0) @binding(0) var<storage,read_write> water:array<u32>;
+@group(0) @binding(1) var materials:texture_2d<u32>;
+@group(0) @binding(2) var<uniform> p:Params;
+@group(0) @binding(3) var<storage,read> tags:array<vec4<i32>>;
+@group(0) @binding(4) var<storage,read> support:array<u32>;
+@group(0) @binding(5) var<storage,read> pours:array<vec4<i32>>;
+@group(0) @binding(6) var<storage,read_write> dynamic_mask:array<u32>;
+@group(0) @binding(7) var<storage,read> rigids:array<Rigid>;
+@group(0) @binding(8) var<storage,read_write> hydro:array<vec4<f32>>;
+const UNIT:u32=4096u;
+const MAX_PRESSURE:u32=UNIT*8u;
+fn slot(pos:vec2<i32>)->u32 {let c=(pos/128)%8;return u32(c.y*8+c.x);}
+fn index(pos:vec2<i32>)->u32 {let local=pos%128;return slot(pos)*16384u+u32(local.y*128+local.x);}
+fn valid(pos:vec2<i32>)->bool {
+    if any(pos<vec2<i32>(0))||pos.x>=16384||pos.y>=5120{return false;}
+    let tag=tags[slot(pos)];return tag.z==1&&all(tag.xy==pos/128);
+}
+fn solid(pos:vec2<i32>)->bool {return textureLoad(materials,pos%1024,0).r!=0u||dynamic_mask[index(pos)]!=0u;}
+fn liquid(pos:vec2<i32>)->f32 {if !valid(pos){return 0.0;}return min(1.0,f32(water[index(pos)])/f32(UNIT));}
+const FIELD:u32=1048576u;
+fn velocity(i:u32)->vec2<f32>{return vec2<f32>(bitcast<f32>(water[FIELD+i]),bitcast<f32>(water[FIELD*2u+i]));}
+fn old_velocity(pos:vec2<i32>)->vec2<f32>{if !valid(pos){return vec2<f32>(0);}let i=index(pos);return vec2<f32>(bitcast<f32>(support[FIELD+i]),bitcast<f32>(support[FIELD*2u+i]));}
+fn transport_momentum(ia:u32,ib:u32,va:u32,vb:u32,transfer:i32){
+ if transfer>0{let amount=f32(transfer);let v=(velocity(ib)*f32(vb)+velocity(ia)*amount)/max(1.0,f32(vb)+amount);water[FIELD+ib]=bitcast<u32>(v.x);water[FIELD*2u+ib]=bitcast<u32>(v.y);}
+ else if transfer<0{let amount=f32(-transfer);let v=(velocity(ia)*f32(va)+velocity(ib)*amount)/max(1.0,f32(va)+amount);water[FIELD+ia]=bitcast<u32>(v.x);water[FIELD*2u+ia]=bitcast<u32>(v.y);}
+}
+@compute @workgroup_size(8,8)
+fn stamp(@builtin(global_invocation_id) id:vec3<u32>) {
+    let pos=p.rect.xy+vec2<i32>(id.xy);if any(pos>=p.rect.zw)||!valid(pos){return;}
+    let ii=index(pos);var occupied=0u;var kick=vec2<f32>(0);
+    var v=old_velocity(pos)*0.68+(old_velocity(pos+vec2<i32>(1,0))+old_velocity(pos-vec2<i32>(1,0))+old_velocity(pos+vec2<i32>(0,1))+old_velocity(pos-vec2<i32>(0,1)))*0.065;
+
+    for(var n=0u;n<p.extra.x;n++){
+        let b=rigids[n];if rigid_inside(b,vec2<f32>(pos)+vec2<f32>(0.5)){occupied=1u;if dynamic_mask[ii]==0u&&water[ii]>0u&&b.motion.y>60.0&&max(liquid(vec2<i32>(b.pose.xy+vec2<f32>(-b.details.y-9.0,-b.details.z-2.0))),liquid(vec2<i32>(b.pose.xy+vec2<f32>(b.details.y+9.0,-b.details.z-2.0))))<0.1 {let side=select(-1.0,1.0,f32(pos.x)>b.pose.x);let size=min(1.4,sqrt(b.shape.x*b.shape.y)/20.0);let energy=clamp(b.motion.y*size,0.0,260.0);kick=vec2<f32>(side*energy*0.8+b.motion.x*0.3,-energy*1.1);}break;}
+    }dynamic_mask[ii]=occupied;
+    if p.extra.y>0u{v=(v+kick)*exp(-f32(p.extra.y)*0.025);if textureLoad(materials,pos%1024,0).r!=0u{v=vec2<f32>(0);}water[FIELD+ii]=bitcast<u32>(v.x);water[FIELD*2u+ii]=bitcast<u32>(v.y);}
+
+}
+fn hull_water(pos:vec2<i32>,side:i32)->f32 {
+    var wet=liquid(pos);if wet>0.9{return wet;}
+    // A displaced free surface can leave a short dry wake beside the hull.
+    // Sample the connected waterline, stopping at walls and other solid bodies.
+    for(var d=1;d<=16;d++) {let q=pos+vec2<i32>(d*side,0);if !valid(q)||solid(q){break;}
+        if d==8||d==16 {wet=max(wet,liquid(q)*0.8);}
+    }return wet;
+}
+@compute @workgroup_size(64)
+fn buoyancy(@builtin(global_invocation_id) id:vec3<u32>) {
+    let n=id.x;if n>=p.extra.x{return;}
+    let b=rigids[n];
+    // Fixed cliffs still displace water, but cannot receive buoyant forces.
+    if p.extra.z==0u&&(b.motion.w<=0.0||b.details.w>0.5){hydro[n]=vec4<f32>(0);return;}
+    var area=0.0;var moment=0.0;
+    let nx=u32(ceil(b.shape.x*0.5));let ny=u32(ceil(b.shape.y*0.5));
+    for(var yy=0u;yy<ny;yy++){for(var xx=0u;xx<nx;xx++){
+        let part=min(vec2<f32>(2),b.shape.xy-vec2<f32>(f32(xx*2u),f32(yy*2u)));
+        let local=-b.shape.xy*0.5+vec2<f32>(f32(xx*2u),f32(yy*2u))+part*0.5;
+        let world=b.pose.xy+vec2<f32>(local.x*b.pose.z-local.y*b.pose.w,local.x*b.pose.w+local.y*b.pose.z);
+        if !rigid_inside(b,world){continue;}
+        // Sample fluid outside the displaced silhouette. Reading the emptied
+        // interior would make Archimedes' force disappear as soon as a box floats.
+        let a=vec2<i32>(floor(vec2<f32>(b.pose.x-b.details.y-1.5,world.y)));
+        let c=vec2<i32>(floor(vec2<f32>(b.pose.x+b.details.y+1.5,world.y)));
+        let wet=max(hull_water(a,-1),hull_water(c,1));let volume=part.x*part.y*wet;
+        area+=volume;moment+=volume*(world.x-b.pose.x);
+    }}hydro[n]=vec4<f32>(area,moment,0,0);
+}
+fn supported(pos:vec2<i32>)->bool {
+    let below=pos+vec2<i32>(0,1);
+    if !valid(below){return true;}
+    return solid(below)||support[index(below)]>=UNIT/2u;
+}
+@compute @workgroup_size(8,8)
+fn pour(@builtin(global_invocation_id) id:vec3<u32>) {
+    let pos=p.rect.xy+vec2<i32>(id.xy);
+    if any(pos>=p.rect.zw)||!valid(pos)||solid(pos){return;}
+    let i=index(pos);var v=water[i];
+    for(var n=0u;n<p.mode.w;n++){
+        let source=pours[n];let d=pos-source.xy;
+        if dot(vec2<f32>(d),vec2<f32>(d))<=f32(source.z*source.z){v+=min(u32(source.w),UNIT-min(UNIT,v));}
+    }
+    water[i]=v;
+}
+@compute @workgroup_size(8,8)
+fn exchange(@builtin(global_invocation_id) id:vec3<u32>) {
+    let a=p.rect.xy+vec2<i32>(id.xy);
+    if any(a>=p.rect.zw)||!valid(a){return;}
+    let vertical=p.mode.x==0u;let stride=i32(p.mode.y);
+    let axis=select(a.x,a.y,vertical);
+    // Each invocation owns an exclusive pair, including for wide pressure exchange.
+    if ((axis+stride*i32(p.mode.z))%(stride*2))>=stride{return;}
+    let b=a+select(vec2<i32>(stride,0),vec2<i32>(0,stride),vertical);
+    if any(b>=p.rect.zw)||!valid(b){return;}
+    let ia=index(a);let ib=index(b);let va=water[ia];let vb=water[ib];
+    if va==0u&&vb==0u{return;}
+    let sa=solid(a);let sb=solid(b);
+    if sa&&sb {
+        // Expel liquid through the interior of a moving body, upwards to its
+        // boundary. Terrain walls remain impermeable, even when touching a body.
+        if vertical&&dynamic_mask[ia]!=0u&&dynamic_mask[ib]!=0u&&textureLoad(materials,a%1024,0).r==0u&&textureLoad(materials,b%1024,0).r==0u {
+            let up=min(vb,MAX_PRESSURE-va);transport_momentum(ia,ib,va,vb,-i32(up));water[ia]=va+up;water[ib]=vb-up;
+        }return;
+    }
+    if !vertical {
+        if stride>1&&(!supported(a)||!supported(b)){return;}
+        for(var d=1;d<stride;d++){
+            let q=a+vec2<i32>(d,0);if !valid(q)||solid(q)||!supported(q){return;}
+        }
+    }
+    var transfer=0i;
+    if sa {transfer=i32(min(va,MAX_PRESSURE-vb));}
+    else if sb {transfer=-i32(min(vb,MAX_PRESSURE-va));}
+    else if vertical {
+        let total=va+vb;
+        let desired=min(total,max(UNIT,total-min(total,MAX_PRESSURE)));
+        transfer=i32(desired)-i32(vb);
+    }
+    else {
+        // Wider exchanges level connected pools rapidly. Every intermediate cell
+        // must be loaded and open, so pressure never tunnels through a thin wall.
+        if va>vb&&supported(a){transfer=i32((va-vb)/2u);}
+        else if vb>va&&supported(b){transfer=-i32((vb-va)/2u);}
+    }
+    if !sa&&!sb {
+      let v=(velocity(ia)+velocity(ib))*0.5;
+      if vertical&&v.y< -3.0{transfer=-min(i32(vb),i32(min(f32(MAX_PRESSURE-va),-v.y*4096.0/240.0)));}
+      if !vertical{let wave=clamp(length(v)/4.0,0.0,1.0);transfer=i32(f32(transfer)*mix(1.0,0.005,wave));if stride==1{transfer+=i32(v.x*4096.0/240.0);}}
+      transfer=clamp(transfer,-i32(min(vb,MAX_PRESSURE-va)),i32(min(va,MAX_PRESSURE-vb)));
+    }
+    // CFL-limited falling flow leaves a continuous tail instead of emptying
+    // alternating rows completely on each disjoint-pair pass.
+    if vertical&&!sa&&!sb&&transfer>0&&vb<UNIT {
+        transfer=min(transfer,i32((va*4u+4u)/5u));
+    }
+    transport_momentum(ia,ib,va,vb,transfer);
+    water[ia]=u32(i32(va)-transfer);water[ib]=u32(i32(vb)+transfer);
+}

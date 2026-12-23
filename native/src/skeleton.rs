@@ -1,0 +1,552 @@
+//! Hierarchical tree bones, angular springs and a continuous skin displacement grid.
+use crate::{fracture::Raster, physics::PX};
+use rapier2d::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+const PITCH: f32 = 4.0;
+const NONE: usize = usize::MAX;
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Bone {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub parent: usize,
+    pub radius: f32,
+    #[serde(default)]
+    pub mass: f32,
+    pub angle: f32,
+    pub velocity: f32,
+}
+#[derive(Clone, Default)]
+struct Skin {
+    ids: [usize; 2],
+    weight: f32,
+}
+#[derive(Clone)]
+pub struct RestCollider {
+    pub handle: ColliderHandle,
+    pub centre: [f32; 2],
+    pub angle: f32,
+    pub bone: usize,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Skeleton {
+    pub bones: Vec<Bone>,
+    #[serde(skip)]
+    pub grid: Vec<[f32; 2]>,
+    #[serde(skip)]
+    skin: Vec<Skin>,
+    #[serde(skip)]
+    pub dims: [usize; 2],
+    #[serde(skip)]
+    size: [f32; 2],
+    #[serde(skip)]
+    pub colliders: Vec<RestCollider>,
+    #[serde(default)]
+    pub shed_cooldown: u16,
+    #[serde(default)]
+    load_filter: Vec<[f32; 2]>,
+    #[serde(skip)]
+    quiet_ticks: u16,
+    #[serde(skip)]
+    contact_signature: u64,
+    #[serde(skip)]
+    support_hold: u8,
+    #[serde(skip)]
+    extent: f32,
+}
+fn add(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] + b[0], a[1] + b[1]]
+}
+fn sub(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+fn rotate(p: [f32; 2], angle: f32) -> [f32; 2] {
+    let (s, c) = angle.sin_cos();
+    [p[0] * c - p[1] * s, p[0] * s + p[1] * c]
+}
+fn distance(q: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let d = sub(b, a);
+    let v = sub(q, a);
+    let t = ((v[0] * d[0] + v[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(0.001)).clamp(0.0, 1.0);
+    (v[0] - d[0] * t).hypot(v[1] - d[1] * t)
+}
+impl Skeleton {
+    pub fn from_raster(r: &Raster, root: Option<[usize; 2]>) -> Option<Self> {
+        let (w, h) = (r.width, r.height);
+        if w < 3 || h < 3 || r.count() < 16 {
+            return None;
+        }
+        let mut mask: Vec<u8> = r
+            .cells
+            .iter()
+            .map(|m| u8::from(matches!(m, 8 | 15)))
+            .collect();
+        if mask.iter().filter(|m| **m != 0).count() < 16 {
+            return None;
+        }
+        // Zhang–Suen thinning retains the actual branch network of old saved trees too.
+        for _ in 0..16 {
+            let mut changed = false;
+            for phase in 0..2 {
+                let mut clear = Vec::new();
+                for y in 1..h - 1 {
+                    for x in 1..w - 1 {
+                        let i = y * w + x;
+                        if mask[i] == 0 {
+                            continue;
+                        }
+                        let p = [
+                            mask[i - w],
+                            mask[i - w + 1],
+                            mask[i + 1],
+                            mask[i + w + 1],
+                            mask[i + w],
+                            mask[i + w - 1],
+                            mask[i - 1],
+                            mask[i - w - 1],
+                        ];
+                        let n = p.iter().sum::<u8>();
+                        let turns = (0..8).filter(|&j| p[j] == 0 && p[(j + 1) % 8] != 0).count();
+                        let safe = if phase == 0 {
+                            p[0] * p[2] * p[4] == 0 && p[2] * p[4] * p[6] == 0
+                        } else {
+                            p[0] * p[2] * p[6] == 0 && p[0] * p[4] * p[6] == 0
+                        };
+                        if (2..=6).contains(&n) && turns == 1 && safe {
+                            clear.push(i);
+                        }
+                    }
+                }
+                changed |= !clear.is_empty();
+                for i in clear {
+                    mask[i] = 0;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let root = root.unwrap_or([w / 2, h - 1]);
+        let start = (0..mask.len())
+            .filter(|&i| mask[i] != 0)
+            .min_by_key(|&i| (i % w).abs_diff(root[0]).pow(2) + (i / w).abs_diff(root[1]).pow(2))?;
+        let point = |i: usize| {
+            [
+                (i % w) as f32 + 0.5 - w as f32 * 0.5,
+                (i / w) as f32 + 0.5 - h as f32 * 0.5,
+            ]
+        };
+        let mut parent = vec![NONE; mask.len()];
+        let mut order = Vec::new();
+        let mut queue = VecDeque::from([start]);
+        parent[start] = start;
+        while let Some(i) = queue.pop_front() {
+            order.push(i);
+            for (dx, dy) in [
+                (0, -1),
+                (1, 0),
+                (0, 1),
+                (-1, 0),
+                (-1, -1),
+                (1, -1),
+                (-1, 1),
+                (1, 1),
+            ] {
+                let (x, y) = ((i % w) as i32 + dx, (i / w) as i32 + dy);
+                if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
+                    continue;
+                }
+                let j = y as usize * w + x as usize;
+                if mask[j] != 0 && parent[j] == NONE {
+                    parent[j] = i;
+                    queue.push_back(j);
+                }
+            }
+        }
+        let mut children = vec![0usize; mask.len()];
+        for &i in &order[1..] {
+            children[parent[i]] += 1;
+        }
+        let mut anchors = vec![start; mask.len()];
+        let mut owners = vec![0usize; mask.len()];
+        let a = point(start);
+        let mut bones = vec![Bone {
+            a,
+            b: [a[0], a[1] - 0.5],
+            parent: NONE,
+            radius: 4.0,
+            mass: 0.0,
+            angle: 0.0,
+            velocity: 0.0,
+        }];
+        for &i in &order[1..] {
+            let pa = parent[i];
+            let anchor = anchors[pa];
+            let a = point(anchor);
+            let b = point(i);
+            if bones.len() < 240 && ((a[0] - b[0]).hypot(a[1] - b[1]) >= 9.0 || children[i] != 1) {
+                let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+                let mut radius = 0.7_f32;
+                for d in 1..=5 {
+                    if [(d, 0), (-d, 0), (0, d), (0, -d)].iter().all(|&(dx, dy)| {
+                        matches!(r.at(mid[0] + dx as f32, mid[1] + dy as f32), 8 | 15)
+                    }) {
+                        radius = d as f32 + 0.5;
+                    } else {
+                        break;
+                    }
+                }
+                let id = bones.len();
+                bones.push(Bone {
+                    a,
+                    b,
+                    parent: owners[pa],
+                    radius,
+                    mass: 0.0,
+                    angle: 0.0,
+                    velocity: 0.0,
+                });
+                owners[i] = id;
+                anchors[i] = i;
+            } else {
+                owners[i] = owners[pa];
+                anchors[i] = anchor;
+            }
+        }
+        let mut s = Self {
+            bones,
+            ..Default::default()
+        };
+        s.bind(r);
+        Some(s)
+    }
+    pub fn nearest(&self, q: [f32; 2]) -> usize {
+        self.bones
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| distance(q, a.a, a.b).total_cmp(&distance(q, b.a, b.b)))
+            .map_or(0, |(i, _)| i)
+    }
+    pub fn bind(&mut self, r: &Raster) {
+        self.size = [r.width as f32, r.height as f32];
+        self.dims = [r.width.div_ceil(4) + 1, r.height.div_ceil(4) + 1];
+        self.skin.clear();
+        for y in 0..self.dims[1] {
+            for x in 0..self.dims[0] {
+                let q = [
+                    x as f32 * PITCH - self.size[0] * 0.5,
+                    y as f32 * PITCH - self.size[1] * 0.5,
+                ];
+                let mut best = [(f32::MAX, 0); 2];
+                for (i, b) in self
+                    .bones
+                    .iter()
+                    .enumerate()
+                    .skip(usize::from(self.bones.len() > 1))
+                {
+                    let d = distance(q, b.a, b.b).max(0.5);
+                    if d < best[0].0 {
+                        best[1] = best[0];
+                        best[0] = (d, i);
+                    } else if d < best[1].0 {
+                        best[1] = (d, i);
+                    }
+                }
+                let a = 1.0 / best[0].0.powi(3);
+                let b = 1.0 / best[1].0.powi(3);
+                self.skin.push(Skin {
+                    ids: [best[0].1, best[1].1],
+                    weight: a / (a + b),
+                });
+            }
+        }
+        for b in &mut self.bones {
+            b.mass = 0.0;
+        }
+        for (i, &mat) in r.cells.iter().enumerate() {
+            let mass = match mat {
+                8 | 15 => 18.0 / 256.0,
+                14 => 0.001,
+                _ => continue,
+            };
+            let skin = &self.skin[(i / r.width / 4) * self.dims[0] + (i % r.width / 4)];
+            self.bones[skin.ids[0]].mass += mass * skin.weight;
+            self.bones[skin.ids[1]].mass += mass * (1.0 - skin.weight);
+        }
+        self.pose();
+    }
+    fn transforms(&self, scale: f32) -> Vec<([f32; 2], f32)> {
+        let mut transforms: Vec<([f32; 2], f32)> = Vec::with_capacity(self.bones.len());
+        for b in &self.bones {
+            let (a, angle) = if b.parent == NONE {
+                (b.a, 0.0)
+            } else {
+                let p = &self.bones[b.parent];
+                let (pa, theta) = transforms[b.parent];
+                (add(pa, rotate(sub(b.a, p.a), theta)), theta)
+            };
+            transforms.push((a, angle + b.angle * scale));
+        }
+        transforms
+    }
+    pub fn pose(&mut self) {
+        let t = self.transforms(1.0);
+        self.grid.clear();
+        for (i, skin) in self.skin.iter().enumerate() {
+            let q = [
+                (i % self.dims[0]) as f32 * PITCH - self.size[0] * 0.5,
+                (i / self.dims[0]) as f32 * PITCH - self.size[1] * 0.5,
+            ];
+            let p = skin
+                .ids
+                .map(|id| sub(add(t[id].0, rotate(sub(q, self.bones[id].a), t[id].1)), q));
+            self.grid.push([
+                p[0][0] * skin.weight + p[1][0] * (1.0 - skin.weight),
+                p[0][1] * skin.weight + p[1][1] * (1.0 - skin.weight),
+            ]);
+        }
+        // Bound local strain for inverse rasterisation, without an absolute
+        // displacement limit. Distant descendants can follow a parent freely.
+        for _ in 0..3 {
+            for i in 0..self.grid.len() {
+                for j in [
+                    if i % self.dims[0] > 0 { i - 1 } else { i },
+                    if i >= self.dims[0] {
+                        i - self.dims[0]
+                    } else {
+                        i
+                    },
+                ] {
+                    for axis in 0..2 {
+                        self.grid[i][axis] = self.grid[i][axis]
+                            .clamp(self.grid[j][axis] - 1.15, self.grid[j][axis] + 1.15);
+                    }
+                }
+            }
+            for i in (0..self.grid.len()).rev() {
+                for j in [
+                    if (i + 1) % self.dims[0] != 0 && i + 1 < self.grid.len() {
+                        i + 1
+                    } else {
+                        i
+                    },
+                    if i + self.dims[0] < self.grid.len() {
+                        i + self.dims[0]
+                    } else {
+                        i
+                    },
+                ] {
+                    for axis in 0..2 {
+                        self.grid[i][axis] = self.grid[i][axis]
+                            .clamp(self.grid[j][axis] - 1.15, self.grid[j][axis] + 1.15);
+                    }
+                }
+            }
+        }
+        if let Some(root) = self.bones.first() {
+            let anchor = self.offset(root.a);
+            for p in &mut self.grid {
+                p[0] -= anchor[0];
+                p[1] -= anchor[1];
+            }
+        }
+        self.extent = self
+            .grid
+            .iter()
+            .map(|p| p[0].hypot(p[1]))
+            .fold(0.0, f32::max);
+    }
+    pub fn displacement_extent(&self) -> f32 {
+        self.extent
+    }
+    fn sample(&self, q: [f32; 2]) -> ([f32; 2], [f32; 2], [f32; 2]) {
+        if self.grid.is_empty() {
+            return ([0.0; 2], [0.0; 2], [0.0; 2]);
+        }
+        let raw = [
+            (q[0] + self.size[0] * 0.5) / PITCH,
+            (q[1] + self.size[1] * 0.5) / PITCH,
+        ];
+        let uv = [
+            raw[0].clamp(0.0, (self.dims[0] - 1) as f32),
+            raw[1].clamp(0.0, (self.dims[1] - 1) as f32),
+        ];
+        let ix = (uv[0].floor() as usize).min(self.dims[0] - 2);
+        let iy = (uv[1].floor() as usize).min(self.dims[1] - 2);
+        let (x, y) = (uv[0] - ix as f32, uv[1] - iy as f32);
+        let i = iy * self.dims[0] + ix;
+        let [a, b, c, d] = [
+            self.grid[i],
+            self.grid[i + 1],
+            self.grid[i + self.dims[0]],
+            self.grid[i + self.dims[0] + 1],
+        ];
+        let offset = std::array::from_fn(|k| {
+            (a[k] * (1.0 - x) + b[k] * x) * (1.0 - y) + (c[k] * (1.0 - x) + d[k] * x) * y
+        });
+        let dx = std::array::from_fn(|k| {
+            if raw[0] >= 0.0 && raw[0] <= (self.dims[0] - 1) as f32 {
+                ((b[k] - a[k]) * (1.0 - y) + (d[k] - c[k]) * y) / PITCH
+            } else {
+                0.0
+            }
+        });
+        let dy = std::array::from_fn(|k| {
+            if raw[1] >= 0.0 && raw[1] <= (self.dims[1] - 1) as f32 {
+                ((c[k] - a[k]) * (1.0 - x) + (d[k] - b[k]) * x) / PITCH
+            } else {
+                0.0
+            }
+        });
+        (offset, dx, dy)
+    }
+    pub fn offset(&self, q: [f32; 2]) -> [f32; 2] {
+        self.sample(q).0
+    }
+    pub fn bend(&self, q: [f32; 2]) -> [f32; 2] {
+        add(q, self.offset(q))
+    }
+    pub fn unbend(&self, q: [f32; 2]) -> [f32; 2] {
+        let mut rest = q;
+        for _ in 0..5 {
+            let (o, dx, dy) = self.sample(rest);
+            let e = sub(add(rest, o), q);
+            if e[0].abs().max(e[1].abs()) < 0.0001 {
+                break;
+            }
+            let (a, b, c, d) = (1.0 + dx[0], dy[0], dx[1], 1.0 + dy[1]);
+            let det = (a * d - b * c).max(0.05);
+            rest[0] -= (d * e[0] - b * e[1]) / det;
+            rest[1] -= (a * e[1] - c * e[0]) / det;
+        }
+        rest
+    }
+    /// A supported fallen log is a rigid body. Moving its internal colliders
+    /// under the ground would inject energy without an equal spring reaction.
+    /// Hold the current wood shape through short contact-solver gaps; the root
+    /// remains dynamic and can slide, rotate, fall or be pushed normally.
+    pub fn supported_shape(&mut self, touching: bool) -> bool {
+        self.support_hold = if touching {
+            12
+        } else {
+            self.support_hold.saturating_sub(1)
+        };
+        if self.support_hold > 0 {
+            for b in &mut self.bones {
+                b.velocity = 0.0;
+            }
+            true
+        } else {
+            false
+        }
+    }
+    /// Deforming colliders have no independent solver DOFs. Once their contact
+    /// island rests, hold its loaded shape so collider edits cannot re-energize it.
+    /// Any new contact, impact or wind immediately re-enables the springs.
+    pub fn rest_contacts(&mut self, quiet: bool, signature: u64) -> bool {
+        if !quiet || self.contact_signature != signature {
+            self.quiet_ticks = 0;
+        } else {
+            self.quiet_ticks = self.quiet_ticks.saturating_add(1);
+        }
+        self.contact_signature = signature;
+        if self.quiet_ticks >= 30 {
+            for b in &mut self.bones {
+                b.velocity = 0.0;
+            }
+            true
+        } else {
+            false
+        }
+    }
+    pub fn step(&mut self, wind: [f32; 2], gravity: [f32; 2], loads: &[[f32; 2]], shake: f32) {
+        let mut torque = vec![0.0; self.bones.len()];
+        self.load_filter.resize(self.bones.len(), [0.0; 2]);
+        // Contact impulses fluctuate as the solver switches individual wood pixels.
+        // Treat them as a sustained load, not a new kick every frame.
+        for (i, filtered) in self.load_filter.iter_mut().enumerate() {
+            for axis in 0..2 {
+                let goal = loads.get(i).map_or(0.0, |f| f[axis]);
+                filtered[axis] += (goal - filtered[axis]) * 0.16;
+                if goal == 0.0 && filtered[axis].abs() < 0.0001 {
+                    filtered[axis] = 0.0;
+                }
+            }
+        }
+        let mut touching = vec![false; self.bones.len()];
+        // Each external force propagates through all of its parent joints.
+        for (i, b) in self.bones.iter().enumerate().skip(1) {
+            let length = (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
+            let force = [
+                wind[0] * length * 0.00003
+                    + self.load_filter[i][0]
+                    + gravity[0] * b.mass * 0.001875,
+                wind[1] * length * 0.00003
+                    + self.load_filter[i][1]
+                    + gravity[1] * b.mass * 0.001875,
+            ];
+            let mut id = i;
+            while id != NONE && id != 0 {
+                let lever = sub(b.b, self.bones[id].a);
+                torque[id] += (lever[0] * force[1] - lever[1] * force[0]) * 0.016;
+                touching[id] |= self.load_filter[i][0].hypot(self.load_filter[i][1]) > 0.01;
+                id = self.bones[id].parent;
+            }
+        }
+        for (i, b) in self.bones.iter_mut().enumerate().skip(1) {
+            let stiffness = 65.0 + b.radius.powi(3) * 45.0;
+            let force = torque[i].clamp(-45.0, 45.0) + shake * ((i as f32 * 1.73).sin()) * 200.0;
+            let damping = 2.0 * stiffness.sqrt() * if touching[i] { 2.0 } else { 0.8 };
+            // Implicit damped spring: the previous explicit kick/pose feedback
+            // could add energy whenever two deforming collider sets touched.
+            let dt = 1.0 / 240.0;
+            for _ in 0..4 {
+                b.velocity = (b.velocity + dt * (force - stiffness * b.angle))
+                    / (1.0 + damping * dt + stiffness * dt * dt);
+                let angle = b.angle + b.velocity * dt;
+                b.angle = angle.clamp(-0.16, 0.16);
+                if angle != b.angle {
+                    b.velocity = 0.0;
+                }
+                if b.velocity.abs() < 0.00002 && (force - stiffness * b.angle).abs() < 0.002 {
+                    b.angle = (force / stiffness).clamp(-0.16, 0.16);
+                    b.velocity = 0.0;
+                }
+            }
+        }
+        self.shed_cooldown = self.shed_cooldown.saturating_sub(1);
+        self.pose();
+    }
+    pub fn update_colliders(&self, scene: &mut PhysicsWorld) {
+        for c in &self.colliders {
+            let posed = self.bend(c.centre);
+            let next = self.bend([c.centre[0] + 1.0, c.centre[1]]);
+            let rotation = (next[1] - posed[1]).atan2(next[0] - posed[0]);
+            let collider = &mut scene.colliders[c.handle];
+            let current = collider.position_wrt_parent().unwrap();
+            let target = Vector::from(posed) / PX;
+            // Avoid marking a resting collider as moved and waking its contacts.
+            if (current.translation - target).length() * PX > 0.01
+                || (current.rotation.angle() - c.angle - rotation).abs() > 0.0005
+            {
+                collider.set_position_wrt_parent(Pose::new(target, c.angle + rotation));
+            }
+        }
+    }
+    pub fn attach_colliders(&mut self, scene: &PhysicsWorld, body: RigidBodyHandle) {
+        self.colliders = scene.bodies[body]
+            .colliders()
+            .iter()
+            .map(|&handle| {
+                let p = scene.colliders[handle].position_wrt_parent().unwrap();
+                let centre = [p.translation.x * PX, p.translation.y * PX];
+                RestCollider {
+                    handle,
+                    centre,
+                    angle: p.rotation.angle(),
+                    bone: self.nearest(centre),
+                }
+            })
+            .collect();
+    }
+}
