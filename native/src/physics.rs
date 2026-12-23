@@ -209,6 +209,7 @@ pub struct Physics {
     pub released_pixels: Vec<ReleasedPixel>,
     pub debris_store: crate::debris_store::DebrisStore,
     leaf_event: u32,
+    wood_support_checks: std::collections::VecDeque<u32>,
     pub(crate) drag: crate::drag::DragState,
 }
 pub struct PhysicsStep {
@@ -240,6 +241,7 @@ impl Physics {
             self.release_drag();
         }
         let p = self.props.swap_remove(index);
+        self.wood_support_checks.retain(|&queued| queued != id);
         self.scene.remove_body(p.handle);
         true
     }
@@ -362,6 +364,9 @@ impl Physics {
         self.enable_skeleton(p.id, p.skeleton)?;
         self.configure_behavior(p.id, p.physics_enabled, p.destructible);
         self.next_id = self.next_id.max(p.id + 1);
+        if p.kind == BodyKind::Tree && p.fixed && p.passable && p.physics_enabled {
+            self.wood_support_checks.push_back(p.id);
+        }
         Ok(())
     }
     pub fn configure_behavior(&mut self, id: u32, physics_enabled: bool, destructible: bool) {
@@ -369,6 +374,9 @@ impl Physics {
             self.release_drag();
         }
         if let Some(p) = self.props.iter_mut().find(|p| p.id == id) {
+            if physics_enabled && !p.physics_enabled && p.kind == BodyKind::Tree && p.passable {
+                self.wood_support_checks.push_back(id);
+            }
             p.physics_enabled = physics_enabled;
             p.destructible = destructible;
             let b = &mut self.scene.bodies[p.handle];
@@ -864,6 +872,22 @@ impl Physics {
         let t = body.translation() * PX;
         let fixed = body.is_fixed();
         let mut removed = Vec::new();
+        let half = Vector::new(raster.width as f32 * 0.5, raster.height as f32 * 0.5);
+        let released_at = |x: i32, y: i32, color: u32| {
+            let local = (Vector::new(x as f32 + 0.5, y as f32 + 0.5) - half) / PX;
+            let local = Vector::from(p.bend([local.x * PX, local.y * PX])) / PX;
+            let world = pose.transform_point(local);
+            let d = world - old_com;
+            let v = (velocity + Vector::new(-d.y, d.x) * omega) * PX;
+            ReleasedPixel {
+                color,
+                x: world.x * PX,
+                y: world.y * PX,
+                vx: v.x,
+                vy: v.y,
+                mat: 8,
+            }
+        };
         for &(x, y) in cuts {
             if x < 0 || y < 0 || x as usize >= raster.width || y as usize >= raster.height {
                 continue;
@@ -873,22 +897,26 @@ impl Physics {
                 continue;
             }
             raster.cells[i] = 0;
-            let local = Vector::new(
-                x as f32 + 0.5 - raster.width as f32 * 0.5,
-                y as f32 + 0.5 - raster.height as f32 * 0.5,
-            ) / PX;
-            let local = Vector::from(p.bend([local.x * PX, local.y * PX])) / PX;
-            let world = pose.transform_point(local);
-            let d = world - old_com;
-            let v = (velocity + Vector::new(-d.y, d.x) * omega) * PX;
-            removed.push(ReleasedPixel {
-                color: 0,
-                x: world.x * PX,
-                y: world.y * PX,
-                vx: v.x,
-                vy: v.y,
-                mat: 8,
-            });
+            removed.push(released_at(
+                x,
+                y,
+                raster.colors.get(i).copied().unwrap_or(0),
+            ));
+        }
+        if fixed
+            && p.passable
+            && p.physics_enabled
+            && let Some(root) = p.root
+        {
+            let broken = crate::support::break_weak_wood(&mut raster, root);
+            for (x, y) in broken {
+                let color = raster
+                    .colors
+                    .get(y as usize * raster.width + x as usize)
+                    .copied()
+                    .unwrap_or(0);
+                removed.push(released_at(x, y, color));
+            }
         }
         if removed.is_empty() {
             return removed;
@@ -1313,6 +1341,7 @@ impl Physics {
             self.scene.colliders[c].set_sensor(true);
         }
         self.enable_skeleton(id, None).ok()?;
+        self.wood_support_checks.push_back(id);
         Some(id)
     }
     pub fn damage_wood(&mut self, id: u32, x: f32, y: f32, radius: f32) -> Vec<ReleasedPixel> {
@@ -1632,6 +1661,7 @@ impl Physics {
             released_pixels: Vec::new(),
             debris_store: Default::default(),
             leaf_event: 0,
+            wood_support_checks: Default::default(),
             drag: Default::default(),
         }
     }
@@ -1915,6 +1945,22 @@ impl Physics {
             tick,
             dt,
         } = step;
+        // Resolve at most one newly created/restored tree per step. Do not
+        // change paused editor snapshots or allocate IDs while restoring them.
+        if let Some(id) = self.wood_support_checks.pop_front()
+            && let Some(p) = self
+                .props
+                .iter()
+                .find(|p| p.id == id && p.passable && p.physics_enabled && p.kind == BodyKind::Tree)
+        {
+            let t = self.scene.bodies[p.handle].translation() * PX;
+            if (t.x - camera[0] - 200.0).abs() < 520.0 && (t.y - camera[1] - 150.0).abs() < 520.0 {
+                let released = self.cut_wood(id, &[]);
+                self.released_pixels.extend(released);
+            } else {
+                self.wood_support_checks.push_back(id);
+            }
+        }
         for p in &mut self.props {
             p.fracture_cooldown = (p.fracture_cooldown - dt).max(0.0);
         }

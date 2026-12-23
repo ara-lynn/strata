@@ -73,6 +73,20 @@ pub fn run() -> Result<()> {
     s.player.vy = 0.0;
     s.tool_animation = 0.0;
     s.weapon = Weapon::Launcher;
+    let passive = capture::read_frame(&mut gpu, &mut s, [50.0, 69.0])?;
+    for y in 0..28 {
+        for x in 0..20 {
+            if (12..=17).contains(&y) {
+                continue;
+            }
+            let i = ((60 - 5 + y) * 2 * 800 + (200 - 10 + x) * 2) * 3;
+            ensure!(
+                passive[i..i + 3] == idle[i..i + 3],
+                "passive cursor movement turned the sprite"
+            );
+        }
+    }
+    s.facing.update(1, true, -150.0);
     let left = capture::read_frame(&mut gpu, &mut s, [50.0, 69.0])?;
     ensure!(left != idle, "Guide did not turn towards the aim");
     for y in 0..28 {

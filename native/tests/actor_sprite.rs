@@ -64,3 +64,40 @@ fn animation_uses_distance_for_walk_jump_for_air_and_action_frames_for_tools() {
     p.vy = 0.0;
     assert_eq!(a.frame(&p, 0.0), 0);
 }
+
+#[test]
+fn movement_turns_the_actor_and_held_fire_overrides_movement_without_cursor_hover_turns() {
+    use strata_native::actor::Facing;
+    let mut f = Facing::default();
+    f.update(-1, false, 100.0);
+    assert!(!f.right);
+    f.update(0, false, 200.0);
+    assert!(!f.right, "hover turned idle actor");
+    f.update(1, false, -100.0);
+    assert!(f.right, "keyboard did not override passive cursor");
+    f.update(1, true, -100.0);
+    assert!(!f.right && f.aiming, "first shot did not face backwards");
+    f.update(1, true, 100.0);
+    assert!(f.right, "held shot did not track aim");
+    f.update(-1, false, 100.0);
+    assert!(
+        !f.right && !f.aiming,
+        "movement did not resume after releasing fire"
+    );
+    f.aim(100.0);
+    assert!(
+        f.right,
+        "press event must turn before the next simulation tick"
+    );
+    f.aim(0.0);
+    assert!(f.right, "vertical aim must keep the last side");
+}
+#[test]
+fn saved_facing_restores_direction_but_does_not_keep_a_pressed_mouse_button() {
+    use strata_native::{save::Snapshot, simulation::Simulation};
+    let mut s = Simulation::new(137);
+    s.facing.update(1, true, -10.0);
+    let restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+    assert!(!restored.facing.right);
+    assert!(!restored.facing.aiming);
+}

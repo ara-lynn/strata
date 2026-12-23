@@ -281,6 +281,10 @@ impl ApplicationHandler for App {
                 match button {
                     MouseButton::Left => {
                         self.input.fire = state == ElementState::Pressed;
+                        if self.input.fire && !self.sim.free_camera {
+                            let aim = self.aim();
+                            self.sim.facing.aim(aim[0] - self.sim.player.x);
+                        }
                     }
                     MouseButton::Right => {
                         self.right_down = state == ElementState::Pressed;

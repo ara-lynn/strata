@@ -60,6 +60,7 @@ pub struct Simulation {
     pub scenery: crate::scenery::Scenery,
     pub physics: Physics,
     pub player: Player,
+    pub facing: crate::actor::Facing,
     pub camera: [f32; 2],
     pub grains: Vec<Grain>,
     pub free_camera: bool,
@@ -438,6 +439,7 @@ impl Simulation {
                 vy: 0.0,
                 grounded: false,
             },
+            facing: Default::default(),
             camera: [0.0, y - 165.0],
             grains: Vec::new(),
             particle_index: Default::default(),
@@ -767,6 +769,13 @@ impl Simulation {
         }
     }
     pub fn step(&mut self, input: &Input, aim: [f32; 2], dt: f32) {
+        if !self.free_camera {
+            self.facing.update(
+                input.right as i32 - input.left as i32,
+                input.fire || input.flame,
+                aim[0] - self.player.x,
+            );
+        }
         self.physics.stream_grains(&mut self.grains, self.camera);
         if self.tick.is_multiple_of(15) {
             self.physics

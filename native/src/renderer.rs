@@ -861,7 +861,7 @@ impl Renderer {
                 } else {
                     20.0
                 },
-                28.0,
+                sim.facing.render_value(),
             ],
             player: [
                 sim.player.x,

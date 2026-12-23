@@ -40,3 +40,38 @@ impl Animation {
         }
     }
 }
+
+/// Presentation direction is input-driven, independent of passive cursor motion.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct Facing {
+    pub right: bool,
+    #[serde(skip)]
+    pub aiming: bool,
+}
+impl Default for Facing {
+    fn default() -> Self {
+        Self {
+            right: true,
+            aiming: false,
+        }
+    }
+}
+impl Facing {
+    pub fn aim(&mut self, dx: f32) {
+        if dx.abs() > 0.001 {
+            self.right = dx > 0.0;
+        }
+        self.aiming = true;
+    }
+    pub fn update(&mut self, direction: i32, firing: bool, dx: f32) {
+        self.aiming = firing;
+        if firing {
+            self.aim(dx);
+        } else if direction != 0 {
+            self.right = direction > 0;
+        }
+    }
+    pub fn render_value(self) -> f32 {
+        (if self.right { 1.0 } else { -1.0 }) * if self.aiming { 2.0 } else { 1.0 }
+    }
+}
