@@ -905,7 +905,13 @@ impl Simulation {
             self.hp = (self.hp - (impact - 300.0) * 0.03).max(0.0);
         }
         if !self.free_camera {
-            self.camera = [(self.player.x - 200.0).max(0.0), self.player.y - 165.0];
+            self.camera[0] = (self.player.x - 200.0).max(0.0);
+            let target_y = (self.player.y - 165.0).clamp(0.0, HEIGHT as f32 - VIEW[1]);
+            self.camera[1] = crate::camera::follow_y(self.camera[1], target_y, self.player.vy, dt);
+            // The quiet band must not clip the player at the world's edges.
+            let lower = (self.player.y + 20.0 - VIEW[1]).clamp(0.0, HEIGHT as f32 - VIEW[1]);
+            let upper = (self.player.y - 5.0).clamp(0.0, HEIGHT as f32 - VIEW[1]);
+            self.camera[1] = self.camera[1].clamp(lower, upper.max(lower));
         }
         self.jump_was_down = input.jump;
         self.camera[0] = self.camera[0].clamp(0.0, WIDTH as f32 - VIEW[0]);

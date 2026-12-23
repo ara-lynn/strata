@@ -52,3 +52,5 @@ pub mod fog;
 pub mod far_plan;
 
 mod support;
+
+pub mod camera;
