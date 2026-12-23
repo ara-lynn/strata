@@ -1,7 +1,7 @@
 // Integer volume: exactly 4096 units per cell. Every exchange is a subtraction
 // from one cell and the identical addition to its partner. Disjoint pairs and
 // separate passes avoid atomics, races and the checkerboard update artefact.
-struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32> };
+struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32>, actor:vec4<f32> };
 @group(0) @binding(0) var<storage,read_write> water:array<u32>;
 @group(0) @binding(1) var materials:texture_2d<u32>;
 @group(0) @binding(2) var<uniform> p:Params;
@@ -138,4 +138,98 @@ fn exchange(@builtin(global_invocation_id) id:vec3<u32>) {
     }
     transport_momentum(ia,ib,va,vb,transfer);
     water[ia]=u32(i32(va)-transfer);water[ib]=u32(i32(vb)+transfer);
+}
+
+// Extra fields are a transient free-surface displacement and its velocity.
+// Integer liquid volume remains solely in field 0 and is never created here.
+const IMPACT_BASE:u32=256u;
+fn old_liquid(pos:vec2<i32>)->f32 {
+    if !valid(pos){return 0.0;}
+    return min(1.0,f32(support[index(pos)])/4096.0);
+}
+@compute @workgroup_size(64)
+fn impact_sources(@builtin(global_invocation_id) id:vec3<u32>) {
+    let n=id.x;if n>p.extra.x{return;}
+    hydro[IMPACT_BASE+n]=vec4<f32>(0);
+    var centre=p.actor.xy;var half=vec2<f32>(4,9.5);var motion=p.actor.zw;var mass=70.0;
+    if n<p.extra.x {
+        let b=rigids[n];
+        if b.motion.w<=0.0||b.details.w>0.5{return;}
+        centre=b.pose.xy;half=b.details.yz;motion=b.motion.xy;mass=b.motion.w;
+    }else if (p.extra.w&1u)==0u{return;}
+    let rising=motion.y<0.0;
+    if (!rising&&motion.y<45.0)||(rising&&motion.y> -35.0){return;}
+    let bottom=centre.y+half.y;let top=centre.y-half.y;
+    let delta=motion.y*f32(p.extra.y)/60.0;
+    let previous=bottom-delta;let previous_top=top-delta;
+    let starting_jump=n==p.extra.x&&(p.extra.w&2u)!=0u;
+    var found=false;var surface_y=bottom;
+    // Read just outside the displaced hull, so an object's dry interior cannot
+    // hide the waterline. The actual dry-to-wet crossing emits one impulse.
+    for(var side=-1;side<=1;side++) {
+        let x=i32(floor(centre.x+f32(side)*(half.x+2.0)));
+        let low=i32(floor(select(previous,top,rising)))-1;
+        let high=i32(ceil(select(bottom,previous,rising)))+1;
+        for(var y=low;y<=high;y++) {
+            let q=vec2<i32>(x,y);
+            if !valid(q)||textureLoad(materials,q%1024,0).r!=0u{continue;}
+            let fill=old_liquid(q);
+            if fill<0.2||old_liquid(q-vec2<i32>(0,1))>0.2||old_liquid(q+vec2<i32>(0,2))<0.6{continue;}
+            let line=f32(y)+1.0-fill;
+            let enters=!rising&&previous<=line&&bottom>line;
+            let leaves=rising&&((top<=line&&previous_top>line)||(bottom<=line&&previous>line));
+            let pushes=starting_jump&&top<line&&bottom>line;
+            if enters||leaves||pushes {surface_y=line;found=true;break;}
+        }
+        if found{break;}
+    }
+    if found {
+        let energy=clamp(abs(motion.y)/100.0*clamp(sqrt(mass/70.0),0.45,2.0),0.3,4.0);
+        hydro[IMPACT_BASE+n]=vec4<f32>(centre.x,surface_y,energy,clamp(half.x+3.0,6.0,24.0)*select(1.0,-1.0,rising));
+    }
+}
+fn free_surface(pos:vec2<i32>)->bool {
+    if !valid(pos)||!valid(pos-vec2<i32>(0,1))||solid(pos)||solid(pos-vec2<i32>(0,1)){return false;}
+    return liquid(pos)>=0.2&&liquid(pos-vec2<i32>(0,1))<0.2&&liquid(pos+vec2<i32>(0,2))>0.6;
+}
+fn previous_wave(pos:vec2<i32>)->vec2<f32> {
+    for(var offset=0;offset<=12;offset++) {
+        let dy=select(-(offset+1)/2,offset/2,offset%2==0);
+        let q=pos+vec2<i32>(0,dy);
+        if !valid(q)||textureLoad(materials,q%1024,0).r!=0u{continue;}
+        let i=index(q);let wave=vec2<f32>(bitcast<f32>(support[FIELD*3u+i]),bitcast<f32>(support[FIELD*4u+i]));
+        if abs(wave.x)+abs(wave.y)>0.00001{return wave;}
+    }
+    return vec2<f32>(0);
+}
+fn neighbour_height(pos:vec2<i32>,fallback:f32)->f32 {
+    for(var offset=0;offset<=6;offset++) {
+        let dy=select(-(offset+1)/2,offset/2,offset%2==0);
+        let q=pos+vec2<i32>(0,dy);
+        if free_surface(q){return previous_wave(q).x;}
+    }
+    return fallback;
+}
+@compute @workgroup_size(8,8)
+fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
+    let pos=p.rect.xy+vec2<i32>(id.xy);if any(pos>=p.rect.zw)||!valid(pos){return;}
+    let i=index(pos);
+    if !free_surface(pos) {water[FIELD*3u+i]=0u;water[FIELD*4u+i]=0u;return;}
+    let old=previous_wave(pos);
+    let left=neighbour_height(pos-vec2<i32>(1,0),old.x);
+    let right=neighbour_height(pos+vec2<i32>(1,0),old.x);
+    var v=(old.y+(1764.0*(left-2.0*old.x+right)-old.x*3.0)/60.0)*0.988;
+    var h=old.x+v/60.0;
+    for(var n=0u;n<=p.extra.x;n++) {
+        let impact=hydro[IMPACT_BASE+n];
+        if impact.z<=0.0||abs(f32(pos.y)-impact.y)>6.0{continue;}
+        let d=(f32(pos.x)+0.5-impact.x)/abs(impact.w);
+        if abs(d)>6.0{continue;}
+        // Depression and raised shoulders have zero net area in the continuum.
+        let profile=exp(-d*d*0.5)-0.5*exp(-d*d*0.125);
+        h+=impact.z*profile*2.0*sign(impact.w)/f32(max(1u,p.extra.y));
+    }
+    h=clamp(h,-4.0,4.0);v=clamp(v,-100.0,100.0);
+    if abs(h)<0.0001&&abs(v)<0.0001 {h=0.0;v=0.0;}
+    water[FIELD*3u+i]=bitcast<u32>(h);water[FIELD*4u+i]=bitcast<u32>(v);
 }

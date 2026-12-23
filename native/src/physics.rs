@@ -12,12 +12,9 @@ pub fn enabled_by_default() -> bool {
 }
 pub const MAX_BODIES: usize = 256;
 pub const MAX_BODY_PIXELS: usize = 16_777_216;
-// Tree wood ignores other tree wood, but keeps ground/prop/player collisions.
+// Standing trees and attached branches are sensors. Fallen trunks collide normally.
 fn wood_groups(tree: bool, actor: bool) -> InteractionGroups {
     let mut filter = Group::ALL;
-    if tree {
-        filter &= !Group::GROUP_3;
-    }
     if !actor {
         filter &= !Group::GROUP_2;
     }
@@ -109,6 +106,8 @@ pub struct FluidSample {
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedProp {
+    #[serde(default)]
+    pub wood_damage: Vec<[u16; 2]>,
     #[serde(default = "enabled_by_default")]
     pub physics_enabled: bool,
     #[serde(default = "enabled_by_default")]
@@ -138,6 +137,7 @@ pub struct SavedProp {
     pub fracture_cooldown: f32,
 }
 pub struct Prop {
+    pub wood_damage: Vec<[u16; 2]>,
     pub physics_enabled: bool,
     pub destructible: bool,
     pub id: u32,
@@ -209,6 +209,7 @@ pub struct Physics {
     pub released_pixels: Vec<ReleasedPixel>,
     pub debris_store: crate::debris_store::DebrisStore,
     leaf_event: u32,
+    wood_support_checks: std::collections::VecDeque<u32>,
     pub(crate) drag: crate::drag::DragState,
 }
 pub struct PhysicsStep {
@@ -240,6 +241,7 @@ impl Physics {
             self.release_drag();
         }
         let p = self.props.swap_remove(index);
+        self.wood_support_checks.retain(|&queued| queued != id);
         self.scene.remove_body(p.handle);
         true
     }
@@ -249,6 +251,7 @@ impl Physics {
             .map(|p| {
                 let b = &self.scene.bodies[p.handle];
                 SavedProp {
+                    wood_damage: p.wood_damage.clone(),
                     id: p.id,
                     physics_enabled: p.physics_enabled,
                     destructible: p.destructible,
@@ -291,6 +294,13 @@ impl Physics {
             "invalid body pose"
         );
         let mut raster = p.raster.map(|r| r.unpack()).transpose()?;
+        anyhow::ensure!(
+            p.wood_damage.len() <= 256
+                && p.wood_damage.iter().all(|xy| raster
+                    .as_ref()
+                    .is_some_and(|r| (xy[0] as usize) < r.width && (xy[1] as usize) < r.height)),
+            "invalid wood damage history"
+        );
         if let Some(r) = &mut raster
             && p.kind == BodyKind::Tree
         {
@@ -339,6 +349,7 @@ impl Physics {
         prop.passable = p.passable;
         prop.foreground = p.foreground;
         prop.root = p.root;
+        prop.wood_damage = p.wood_damage.clone();
         prop.construction = p.construction;
         prop.flex = p.flex;
         prop.foliage = p.foliage;
@@ -362,6 +373,14 @@ impl Physics {
         self.enable_skeleton(p.id, p.skeleton)?;
         self.configure_behavior(p.id, p.physics_enabled, p.destructible);
         self.next_id = self.next_id.max(p.id + 1);
+        if p.kind == BodyKind::Tree
+            && p.fixed
+            && p.passable
+            && p.physics_enabled
+            && !p.wood_damage.is_empty()
+        {
+            self.wood_support_checks.push_back(p.id);
+        }
         Ok(())
     }
     pub fn configure_behavior(&mut self, id: u32, physics_enabled: bool, destructible: bool) {
@@ -369,6 +388,14 @@ impl Physics {
             self.release_drag();
         }
         if let Some(p) = self.props.iter_mut().find(|p| p.id == id) {
+            if physics_enabled
+                && !p.physics_enabled
+                && p.kind == BodyKind::Tree
+                && p.passable
+                && !p.wood_damage.is_empty()
+            {
+                self.wood_support_checks.push_back(id);
+            }
             p.physics_enabled = physics_enabled;
             p.destructible = destructible;
             let b = &mut self.scene.bodies[p.handle];
@@ -392,11 +419,15 @@ impl Physics {
         let b = &mut self.scene.bodies[p.handle];
         b.set_body_type(RigidBodyType::Dynamic, true);
         for &h in b.colliders() {
-            self.scene.colliders[h].set_sensor(false);
             let c = &mut self.scene.colliders[h];
+            c.set_sensor(c.user_data == 1);
             c.set_collision_groups(wood_groups(true, c.user_data != 1));
         }
         b.set_angvel(0.12, true);
+        if let Some(rig) = &mut p.skeleton {
+            rig.make_fallen();
+            rig.update_colliders(&mut self.scene);
+        }
     }
     pub fn configure_construction(&mut self, id: u32, data: [f32; 4]) {
         if data[0] <= 0.0 {
@@ -492,7 +523,10 @@ impl Physics {
         let touching = if let Some(r) = &p.raster {
             [(0.0, 0.0), (-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5)]
                 .iter()
-                .any(|&(dx, dy)| !matches!(r.at(q.x + dx, q.y + dy), 0 | 14))
+                .any(|&(dx, dy)| {
+                    let local = p.unbend([q.x + dx, q.y + dy]);
+                    r.actor_solid_at(local[0], local[1])
+                })
         } else if p.kind == BodyKind::Rock {
             (q.x / (p.size[0] * 0.5 + 1.5)).powi(2) + (q.y / (p.size[1] * 0.5 + 1.5)).powi(2) <= 1.0
         } else {
@@ -863,7 +897,24 @@ impl Physics {
         let angle = body.rotation().angle();
         let t = body.translation() * PX;
         let fixed = body.is_fixed();
+        let mut damage = p.wood_damage.clone();
         let mut removed = Vec::new();
+        let half = Vector::new(raster.width as f32 * 0.5, raster.height as f32 * 0.5);
+        let released_at = |x: i32, y: i32, color: u32| {
+            let local = (Vector::new(x as f32 + 0.5, y as f32 + 0.5) - half) / PX;
+            let local = Vector::from(p.bend([local.x * PX, local.y * PX])) / PX;
+            let world = pose.transform_point(local);
+            let d = world - old_com;
+            let v = (velocity + Vector::new(-d.y, d.x) * omega) * PX;
+            ReleasedPixel {
+                color,
+                x: world.x * PX,
+                y: world.y * PX,
+                vx: v.x,
+                vy: v.y,
+                mat: 8,
+            }
+        };
         for &(x, y) in cuts {
             if x < 0 || y < 0 || x as usize >= raster.width || y as usize >= raster.height {
                 continue;
@@ -873,22 +924,33 @@ impl Physics {
                 continue;
             }
             raster.cells[i] = 0;
-            let local = Vector::new(
-                x as f32 + 0.5 - raster.width as f32 * 0.5,
-                y as f32 + 0.5 - raster.height as f32 * 0.5,
-            ) / PX;
-            let local = Vector::from(p.bend([local.x * PX, local.y * PX])) / PX;
-            let world = pose.transform_point(local);
-            let d = world - old_com;
-            let v = (velocity + Vector::new(-d.y, d.x) * omega) * PX;
-            removed.push(ReleasedPixel {
-                color: 0,
-                x: world.x * PX,
-                y: world.y * PX,
-                vx: v.x,
-                vy: v.y,
-                mat: 8,
-            });
+            let scar = [x as u16, y as u16];
+            if !damage.contains(&scar) {
+                if damage.len() == 256 {
+                    damage.remove(0);
+                }
+                damage.push(scar);
+            }
+            removed.push(released_at(
+                x,
+                y,
+                raster.colors.get(i).copied().unwrap_or(0),
+            ));
+        }
+        if fixed
+            && p.passable
+            && p.physics_enabled
+            && let Some(root) = p.root
+        {
+            let broken = crate::support::break_weak_wood(&mut raster, root, &damage);
+            for (x, y) in broken {
+                let color = raster
+                    .colors
+                    .get(y as usize * raster.width + x as usize)
+                    .copied()
+                    .unwrap_or(0);
+                removed.push(released_at(x, y, color));
+            }
         }
         if removed.is_empty() {
             return removed;
@@ -997,6 +1059,7 @@ impl Physics {
                 child.foreground = p.foreground;
                 if is_keep {
                     child.id = id;
+                    child.wood_damage = damage.clone();
                     child.kind = if p.passable && root_label != i {
                         BodyKind::TerrainChunk
                     } else {
@@ -1175,9 +1238,12 @@ impl Physics {
         rig.attach_colliders(&self.scene, p.handle);
         for c in &rig.colliders {
             let collider = &mut self.scene.colliders[c.handle];
-            collider.set_sensor(p.passable);
+            collider.set_sensor(p.passable || collider.user_data == 1);
             let tree = p.kind == BodyKind::Tree || !r.trunk.is_empty();
             collider.set_collision_groups(wood_groups(tree, collider.user_data != 1));
+        }
+        if !p.passable {
+            rig.make_fallen();
         }
         rig.update_colliders(&mut self.scene);
         p.flex = [0.0; 8];
@@ -1209,6 +1275,12 @@ impl Physics {
                 continue;
             }
             let inv = body.rotation().inverse();
+            if !p.passable {
+                // Soft contacts modify only the skin. They never apply a support
+                // impulse to the log or move its rigid trunk colliders.
+                rig.fold_against(&self.scene, p.handle, self.player);
+                continue;
+            }
             let local_wind = inv
                 * Vector::new(
                     wind * (1.0 + (tick as f32 * 0.031 + p.id as f32).sin() * 0.45),
@@ -1217,7 +1289,6 @@ impl Physics {
             let gravity = inv * Vector::new(0.0, 1200.0);
             let mut loads = vec![[0.0; 2]; rig.bones.len()];
             let mut peers = std::collections::HashSet::new();
-            let mut touching = false;
             let mut quiet = body.linvel().length() * PX + body.angvel().abs() * radius < 2.0;
             for c in &rig.colliders {
                 for pair in self.scene.narrow_phase.contact_pairs_with(c.handle) {
@@ -1232,12 +1303,6 @@ impl Physics {
                     let Some(collider) = self.scene.colliders.get(other) else {
                         continue;
                     };
-                    if p.raster.as_ref().is_some_and(|r| !r.trunk.is_empty())
-                        && collider.collision_groups().memberships == Group::GROUP_3
-                    {
-                        continue;
-                    }
-                    touching |= pair.total_impulse_magnitude() > 0.0001;
                     if let Some(parent) = collider.parent() {
                         let Some(peer) = self.scene.bodies.get(parent) else {
                             continue;
@@ -1257,9 +1322,6 @@ impl Physics {
                     loads[c.bone][0] += force.x;
                     loads[c.bone][1] += force.y;
                 }
-            }
-            if !p.passable && rig.supported_shape(touching) {
-                continue;
             }
             let shake = shakes.get(&p.id).copied().unwrap_or(0.0);
             let signature = peers.iter().fold(0_u64, |hash, &id| {
@@ -1412,6 +1474,17 @@ impl Physics {
                 .angular_damping(0.5)
                 .ccd_enabled(true),
         );
+        if !raster.trunk.is_empty()
+            && !raster
+                .cells
+                .iter()
+                .enumerate()
+                .any(|(i, m)| matches!(m, 8 | 15) && raster.trunk[i] != 0)
+        {
+            for (i, m) in raster.cells.iter().enumerate() {
+                raster.trunk[i] = u8::from(matches!(m, 8 | 15));
+            }
+        }
         let mut rects: Vec<(usize, usize, usize, usize, u8, bool)> = Vec::new();
         let mut previous: HashMap<(usize, usize, u8, bool), usize> = HashMap::new();
         for y in 0..raster.height {
@@ -1451,6 +1524,7 @@ impl Physics {
                         (y as f32 + h as f32 * 0.5 - size[1] * 0.5) / PX,
                     ))
                     .user_data(u128::from(!actor))
+                    .sensor(!actor)
                     .collision_groups(wood_groups(!raster.trunk.is_empty(), actor))
                     .density(density(mat))
                     .friction(0.85)
@@ -1469,6 +1543,7 @@ impl Physics {
         let id = self.next_id;
         self.next_id += 1;
         self.props.push(Prop {
+            wood_damage: Vec::new(),
             physics_enabled: true,
             destructible: true,
             id,
@@ -1632,6 +1707,7 @@ impl Physics {
             released_pixels: Vec::new(),
             debris_store: Default::default(),
             leaf_event: 0,
+            wood_support_checks: Default::default(),
             drag: Default::default(),
         }
     }
@@ -1725,6 +1801,7 @@ impl Physics {
         let id = self.next_id;
         self.next_id += 1;
         self.props.push(Prop {
+            wood_damage: Vec::new(),
             physics_enabled: true,
             destructible: true,
             id,
@@ -1787,7 +1864,7 @@ impl Physics {
                 && local.y.abs() < prop.construction[1] * 0.5;
         }
         if let Some(r) = &prop.raster {
-            if actor {
+            if actor || !r.trunk.is_empty() {
                 let q = prop.unbend([local.x, local.y]);
                 r.actor_solid_at(q[0], q[1])
             } else {
@@ -1915,6 +1992,22 @@ impl Physics {
             tick,
             dt,
         } = step;
+        // Recheck at most one restored damaged tree per step. Do not
+        // change paused editor snapshots or allocate IDs while restoring them.
+        if let Some(id) = self.wood_support_checks.pop_front()
+            && let Some(p) = self
+                .props
+                .iter()
+                .find(|p| p.id == id && p.passable && p.physics_enabled && p.kind == BodyKind::Tree)
+        {
+            let t = self.scene.bodies[p.handle].translation() * PX;
+            if (t.x - camera[0] - 200.0).abs() < 520.0 && (t.y - camera[1] - 150.0).abs() < 520.0 {
+                let released = self.cut_wood(id, &[]);
+                self.released_pixels.extend(released);
+            } else {
+                self.wood_support_checks.push_back(id);
+            }
+        }
         for p in &mut self.props {
             p.fracture_cooldown = (p.fracture_cooldown - dt).max(0.0);
         }
@@ -2090,13 +2183,7 @@ impl Physics {
                         c.raster(p.id, r)
                     } else {
                         let offset = pixels.len();
-                        pixels.extend(r.cells.iter().enumerate().map(|(i, &m)| {
-                            if m == 0 {
-                                0
-                            } else {
-                                m as u32 | (r.colors.get(i).copied().unwrap_or(0) << 8)
-                            }
-                        }));
+                        pixels.extend((0..r.cells.len()).map(|i| r.packed_pixel(i)));
                         offset
                     };
                     [offset as f32, r.width as f32, r.height as f32, 1.0]
@@ -2158,7 +2245,14 @@ impl Physics {
                     flex_left: p.flex[..4].try_into().unwrap(),
                     flex_right: p.skeleton.as_ref().map_or_else(
                         || p.flex[4..].try_into().unwrap(),
-                        |r| [r.displacement_extent(), 0.0, 0.0, 0.0],
+                        |r| {
+                            [
+                                r.displacement_extent(),
+                                f32::from(u8::from(r.fallen)),
+                                0.0,
+                                0.0,
+                            ]
+                        },
                     ),
                     foliage_area: p.foliage[..4].try_into().unwrap(),
                     foliage_motion: p.foliage[4..].try_into().unwrap(),

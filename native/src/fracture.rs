@@ -53,6 +53,15 @@ pub fn density(mat: u8) -> f32 {
     }
 }
 impl Raster {
+    /// Bit 7 belongs to the GPU collision mask; colour and material stay intact.
+    pub fn packed_pixel(&self, i: usize) -> u32 {
+        let mat = self.cells[i];
+        if mat == 0 {
+            return 0;
+        }
+        let soft = !self.trunk.is_empty() && self.trunk[i] == 0;
+        mat as u32 | (u32::from(soft) << 7) | (self.colors.get(i).copied().unwrap_or(0) << 8)
+    }
     pub fn from_voxels(voxels: &[Voxel]) -> Option<Self> {
         Self::from_voxels_limit(voxels, MAX_SIDE)
     }

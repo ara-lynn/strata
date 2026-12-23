@@ -126,6 +126,8 @@ pub struct Snapshot {
     seed: u32,
     tick: u64,
     player: [f32; 4],
+    #[serde(default)]
+    facing: crate::actor::Facing,
     camera: [f32; 2],
     hp: f32,
     breath: f32,
@@ -173,6 +175,7 @@ impl Snapshot {
             seed: s.world.terrain.seed,
             tick: s.tick,
             player: [s.player.x, s.player.y, s.player.vx, s.player.vy],
+            facing: s.facing,
             camera: s.camera,
             hp: s.hp,
             breath: s.breath,
@@ -322,6 +325,8 @@ impl Snapshot {
                 .push(grain);
         }
         s.teleport(self.player[0], self.player[1]);
+        s.facing = self.facing;
+        s.facing.aiming = false;
         s.player.vx = self.player[2];
         s.player.vy = self.player[3];
         s.physics

@@ -861,7 +861,7 @@ impl Renderer {
                 } else {
                     20.0
                 },
-                28.0,
+                sim.facing.render_value(),
             ],
             player: [
                 sim.player.x,
@@ -950,6 +950,12 @@ impl Renderer {
             sim.tick,
             &mut sim.water_pours,
             &bodies,
+            (!sim.free_camera).then_some([
+                sim.player.x,
+                sim.player.y + 9.5,
+                sim.player.vx,
+                sim.player.vy,
+            ]),
         );
         self.gas.prepare(
             &self.queue,

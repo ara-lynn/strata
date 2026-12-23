@@ -56,7 +56,7 @@ fn liquid(pos:vec2<i32>)->f32 {
     let tag=water_tags[slot];if tag.z!=1||any(tag.xy!=chunk){return 0.0;}
     let local=pos%128;return f32(water[u32(slot*16384+local.y*128+local.x)])/4096.0;
 }
-fn water_density(pos:vec2<i32>)->f32 {
+fn water_density_base(pos:vec2<i32>)->f32 {
     if cell(pos).r!=0u{return 0.0;}
     var density=0.0;
     // Compact binomial reconstruction removes the pair solver's Nyquist mode.
@@ -67,6 +67,32 @@ fn water_density(pos:vec2<i32>)->f32 {
         let weight=select(1.0,2.0,x==0)*select(1.0,2.0,y==0)/16.0;
         density+=min(1.0,liquid(q))*weight;
     }}return density;
+}
+// Wave displacement belongs to the free surface, not to a screen-space ring.
+fn surface_wave_height(pos:vec2<i32>)->f32 {
+    // Most fragments are dry air, deep liquid or solid: avoid searching there.
+    if cell(pos).r!=0u{return 0.0;}
+    let wet=liquid(pos);
+    if wet<0.01&&liquid(pos+vec2<i32>(0,6))<0.01{return 0.0;}
+    if wet>0.99&&liquid(pos-vec2<i32>(0,6))>0.99{return 0.0;}
+    for(var offset=0;offset<=12;offset++) {
+        let dy=select(-(offset+1)/2,offset/2,offset%2==0);
+        let q=pos+vec2<i32>(0,dy);
+        if any(q<vec2<i32>(0))||q.x>=16384||q.y>=5120{continue;}
+        let c=q/128;let slot=(c.y%8)*8+c.x%8;
+        let tag=water_tags[slot];if tag.z!=1||any(tag.xy!=c){continue;}
+        let local=q%128;let i=u32(slot*16384+local.y*128+local.x);
+        let h=bitcast<f32>(water[3145728u+i]);
+        if abs(h)>0.00001{return h;}
+    }
+    return 0.0;
+}
+fn water_density(pos:vec2<i32>)->f32 {
+    if cell(pos).r!=0u{return 0.0;}
+    let h=surface_wave_height(pos);
+    if abs(h)<0.001{return water_density_base(pos);}
+    let y=f32(pos.y)-h;let q=vec2<i32>(pos.x,i32(floor(y)));
+    return mix(water_density_base(q),water_density_base(q+vec2<i32>(0,1)),fract(y));
 }
 struct VertexOut { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> };
 @vertex fn vertex(@builtin(vertex_index) i:u32)->VertexOut {
@@ -377,7 +403,7 @@ fn far_objects(screen:vec2<f32>,color:vec3<f32>,depth:f32)->vec3<f32>{
         color=mix(color,vec3<f32>(0.12,0.42,0.57)*illumination,smoothstep(0.025,0.75,amount)*0.72);
         if water_density(ip-vec2<i32>(0,1))<0.08&&amount>0.16 {
             color+=vec3<f32>(0.1,0.25,0.3)*illumination;
-            let ripple=sin(world.x*0.17+p.player.w*2.3)*1.5+sin(world.x*0.41-p.player.w*1.8)*0.65;
+            let ripple=sin(world.x*0.17+p.player.w*2.3)*1.5+sin(world.x*0.41-p.player.w*1.8)*0.65+surface_wave_height(ip)*5.0;
             var reflection=vec3<f32>(0);
             for(var n=0u;n<u32(lighting.info.x);n++){
                 let l=lighting.sources[n];let delta=world-l.position.xy;
@@ -392,11 +418,11 @@ fn far_objects(screen:vec2<f32>,color:vec3<f32>,depth:f32)->vec3<f32>{
     }
     let actor_pixel=vec2<i32>(world-floor(p.player.xy)+vec2<f32>(10,5));
     if all(actor_pixel>=vec2<i32>(0))&&all(actor_pixel<vec2<i32>(20,28)){
-      let frame=u32(p.actor.x);let row=select(0u,1u,p.aim.x<p.player.x);
+      let frame=u32(p.actor.x);let row=select(0u,1u,p.actor.w<0.0);
       let rgba=actor_atlas[(u32(actor_pixel.y)+row*28u)*u32(p.actor.y)+frame*20u+u32(actor_pixel.x)];
       if rgba!=0u{let body=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;color=body*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15));}
     }
-    let hand=p.player.xy+vec2<f32>(0,9);let direction=normalize(p.aim.xy-hand+vec2<f32>(0.001));let swing=select(0.0,sin(p.hud.z/0.2*3.14159)*1.2,p.hud.y==4.0||p.hud.y==5.0);let axis=vec2<f32>(direction.x*cos(swing)-direction.y*sin(swing),direction.x*sin(swing)+direction.y*cos(swing));let weapon_delta=world-hand;let along=dot(weapon_delta,axis);let across=dot(weapon_delta,vec2<f32>(-axis.y,axis.x));
+    let hand=p.player.xy+vec2<f32>(0,9);let direction=select(vec2<f32>(sign(p.actor.w),0),normalize(p.aim.xy-hand+vec2<f32>(0.001)),abs(p.actor.w)>1.5);let swing=select(0.0,sin(p.hud.z/0.2*3.14159)*1.2,p.hud.y==4.0||p.hud.y==5.0);let axis=vec2<f32>(direction.x*cos(swing)-direction.y*sin(swing),direction.x*sin(swing)+direction.y*cos(swing));let weapon_delta=world-hand;let along=dot(weapon_delta,axis);let across=dot(weapon_delta,vec2<f32>(-axis.y,axis.x));
     if p.grab.z<0.5&&along>2.0&&along<13.0&&abs(across)<1.1{color=select(vec3<f32>(0.42,0.46,0.47),vec3<f32>(0.5,0.32,0.14),p.hud.y==4.0||p.hud.y==5.0)*max(vec3<f32>(0.5),lamp(world,false));}
     if p.grab.z<0.5&&(p.hud.y==4.0||p.hud.y==5.0)&&along>11.0&&along<15.0&&abs(across)<select(3.0,5.0,p.hud.y==5.0){color=vec3<f32>(0.62,0.67,0.69)*max(vec3<f32>(0.5),lamp(world,false));}
     // Opaque texels: the final matching object is the only visible contributor.

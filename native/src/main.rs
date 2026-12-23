@@ -6,6 +6,7 @@ mod capture;
 mod cloud_checks;
 mod editor_checks;
 mod editor_ui;
+mod fallen_checks;
 mod far_checks;
 mod far_layer;
 mod flora_checks;
@@ -22,6 +23,7 @@ mod surface;
 mod surface_checks;
 mod water;
 mod water_checks;
+mod wave_checks;
 use anyhow::Result;
 use app_storage::{MapAction, MapRequest, Storage};
 use renderer::Renderer;
@@ -281,6 +283,10 @@ impl ApplicationHandler for App {
                 match button {
                     MouseButton::Left => {
                         self.input.fire = state == ElementState::Pressed;
+                        if self.input.fire && !self.sim.free_camera {
+                            let aim = self.aim();
+                            self.sim.facing.aim(aim[0] - self.sim.player.x);
+                        }
                     }
                     MouseButton::Right => {
                         self.right_down = state == ElementState::Pressed;
@@ -554,6 +560,7 @@ fn grass_test() -> Result<()> {
 }
 
 fn branch_test() -> Result<()> {
+    fallen_checks::run()?;
     use strata_native::{
         physics::Physics,
         vegetation::{Forest, Root, tree_raster},
@@ -1188,6 +1195,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--physics-test") {
         return body_checks::run();
+    }
+    if std::env::args().any(|a| a == "--wave-test") {
+        return wave_checks::run();
     }
     if std::env::args().any(|a| a == "--water-test") {
         return water_checks::run();

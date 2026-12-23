@@ -331,9 +331,13 @@ pub fn release_unsupported(world: &crate::world::World, physics: &mut Physics, c
             continue;
         }
         let r = p.raster.as_ref().unwrap();
+        let required = (((r.width * r.height) as f32).sqrt() * 0.12)
+            .ceil()
+            .max(2.0) as usize;
+        let mut contacts = std::collections::HashSet::new();
         let mut supported = false;
         let mut unloaded = false;
-        'footprint: for x in (0..r.width).step_by(3) {
+        'footprint: for x in 0..r.width {
             let Some(y) = (0..r.height).rev().find(|y| r.cells[y * r.width + x] != 0) else {
                 continue;
             };
@@ -346,8 +350,12 @@ pub fn release_unsupported(world: &crate::world::World, physics: &mut Physics, c
             for dy in 0..=5 {
                 match world.get(q.x.floor() as i32, q.y.floor() as i32 + dy) {
                     Some(m) if m != 0 => {
-                        supported = true;
-                        break 'footprint;
+                        contacts.insert((q.x.floor() as i32, q.y.floor() as i32 + dy));
+                        if contacts.len() >= required {
+                            supported = true;
+                            break 'footprint;
+                        }
+                        break;
                     }
                     None => {
                         unloaded = true;
@@ -365,6 +373,10 @@ pub fn release_unsupported(world: &crate::world::World, physics: &mut Physics, c
         p.kind = BodyKind::StoneFragment;
         p.fracture_cooldown = 0.12;
         b.set_body_type(RigidBodyType::Dynamic, true);
+        if !contacts.is_empty() {
+            let centre = contacts.iter().map(|p| p.0 as f32).sum::<f32>() / contacts.len() as f32;
+            b.set_angvel(if centre < t.x { 0.12 } else { -0.12 }, true);
+        }
         for &c in b.colliders() {
             physics.scene.colliders[c].set_sensor(false);
         }

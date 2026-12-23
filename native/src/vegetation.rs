@@ -170,9 +170,7 @@ impl Forest {
             }
             // An uprooted tree must not retain its last hit as a permanent force.
             root.shake *= 0.92;
-            if (-2..=2)
-                .all(|dx| world.get(root.x.floor() as i32 + dx, root.y.floor() as i32) == Some(0))
-            {
+            if !physics.tree_supported(world, root.id) {
                 physics.uproot(root.id);
                 continue;
             }

@@ -60,6 +60,7 @@ pub struct Simulation {
     pub scenery: crate::scenery::Scenery,
     pub physics: Physics,
     pub player: Player,
+    pub facing: crate::actor::Facing,
     pub camera: [f32; 2],
     pub grains: Vec<Grain>,
     pub free_camera: bool,
@@ -438,6 +439,7 @@ impl Simulation {
                 vy: 0.0,
                 grounded: false,
             },
+            facing: Default::default(),
             camera: [0.0, y - 165.0],
             grains: Vec::new(),
             particle_index: Default::default(),
@@ -767,6 +769,13 @@ impl Simulation {
         }
     }
     pub fn step(&mut self, input: &Input, aim: [f32; 2], dt: f32) {
+        if !self.free_camera {
+            self.facing.update(
+                input.right as i32 - input.left as i32,
+                input.fire || input.flame,
+                aim[0] - self.player.x,
+            );
+        }
         self.physics.stream_grains(&mut self.grains, self.camera);
         if self.tick.is_multiple_of(15) {
             self.physics
@@ -896,7 +905,13 @@ impl Simulation {
             self.hp = (self.hp - (impact - 300.0) * 0.03).max(0.0);
         }
         if !self.free_camera {
-            self.camera = [(self.player.x - 200.0).max(0.0), self.player.y - 165.0];
+            self.camera[0] = (self.player.x - 200.0).max(0.0);
+            let target_y = (self.player.y - 165.0).clamp(0.0, HEIGHT as f32 - VIEW[1]);
+            self.camera[1] = crate::camera::follow_y(self.camera[1], target_y, self.player.vy, dt);
+            // The quiet band must not clip the player at the world's edges.
+            let lower = (self.player.y + 20.0 - VIEW[1]).clamp(0.0, HEIGHT as f32 - VIEW[1]);
+            let upper = (self.player.y - 5.0).clamp(0.0, HEIGHT as f32 - VIEW[1]);
+            self.camera[1] = self.camera[1].clamp(lower, upper.max(lower));
         }
         self.jump_was_down = input.jump;
         self.camera[0] = self.camera[0].clamp(0.0, WIDTH as f32 - VIEW[0]);
