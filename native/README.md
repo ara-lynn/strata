@@ -1,19 +1,25 @@
 # STRATA Native — Rust + wgpu
 
 Самостоятельное приложение Rust + winit + wgpu 31 + Rapier2D. На macOS работает через Metal.
-Веб-версия остаётся доступной в корне проекта; перенос ещё продолжается.
+Эта копия проекта содержит нативную версию и готовые эталонные данные Rust-тестов.
 
 ## Запуск
 
+Установите инструменты разработчика Apple и [Rustup](https://rust-lang.org/tools/install/)
+по [инструкции для macOS](../TRANSFER_README.md#сборка-и-запуск-на-другом-mac).
+Команды выполняются из корня проекта.
+
 ```sh
-./native/run.sh run --release
+rustup toolchain install
+./native/run.sh run --release --locked
 ```
 
-Скрипт использует системный Cargo или локальный toolchain `.native-tools/`.
-Версии зависимостей зафиксированы в `Cargo.lock`. Для запуска двойным нажатием:
+[`rust-toolchain.toml`](../rust-toolchain.toml) задаёт версию Rust, а `Cargo.lock`
+фиксирует версии зависимостей. При наличии локального Rustup в `.native-tools/`
+скрипт `run.sh` использует его. Собранное приложение можно запустить двойным нажатием.
 
 ```sh
-./native/package-macos.sh --locked --offline
+./native/package-macos.sh --locked
 open native/target/STRATA.app
 ```
 
@@ -208,21 +214,26 @@ GPU очищаются от предыдущего мира. Промежуто�
 ## Проверки
 
 ```sh
-node native/tools/generate-fixtures.mjs --check
-./native/run.sh test --locked --offline
+./native/run.sh test --locked
 ./native/run.sh fmt -- --check
-./native/run.sh clippy --locked --offline --all-targets -- -D warnings
-./native/run.sh run --release --offline -- --smoke-test /tmp/strata-native.ppm
-./native/run.sh run --release --offline -- --water-test
-./native/run.sh run --release --offline -- --physics-test
-./native/run.sh run --release --offline -- --fracture-test
-./native/run.sh run --release --offline -- --fire-test
-./native/run.sh run --release --offline -- --save-test
-./native/run.sh run --release --offline -- --house-test
-./native/run.sh run --release --offline -- --light-test
-./native/run.sh run --offline -- --surface-test
-./native/run.sh run --offline -- --actor-test
-node native/tools/stone-fixtures.mjs --check
+./native/run.sh clippy --locked --all-targets -- -D warnings
+./native/run.sh run --release --locked -- --smoke-test /tmp/strata-native.ppm
+./native/run.sh run --release --locked -- --water-test
+./native/run.sh run --release --locked -- --physics-test
+./native/run.sh run --release --locked -- --fracture-test
+./native/run.sh run --release --locked -- --fire-test
+./native/run.sh run --release --locked -- --save-test
+./native/run.sh run --release --locked -- --house-test
+./native/run.sh run --release --locked -- --light-test
+./native/run.sh run --locked -- --surface-test
+./native/run.sh run --locked -- --actor-test
+```
+
+После загрузки зависимостей Cargo можно запускать с `--offline`. Тесты
+совместимости читают эталонные данные из `native/tests/`. Для отдельной
+проверки импорта спрайта потребуется Node.js.
+
+```sh
 node native/tools/import-guide.mjs --check
 ```
 
