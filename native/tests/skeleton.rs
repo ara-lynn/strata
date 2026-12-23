@@ -87,7 +87,10 @@ fn crates_and_rocks_pass_standing_trees_but_collide_with_fallen_wood() {
                     p.scene.step();
                     let prop = p.props.iter().find(|p| p.id == tree).unwrap();
                     for &c in p.scene.bodies[prop.handle].colliders() {
-                        assert_eq!(p.scene.colliders[c].is_sensor(), !fallen);
+                        assert_eq!(
+                            p.scene.colliders[c].is_sensor(),
+                            !fallen || p.scene.colliders[c].user_data == 1
+                        );
                         collided |= p
                             .scene
                             .narrow_phase
@@ -120,7 +123,10 @@ fn crates_and_rocks_pass_standing_trees_but_collide_with_fallen_wood() {
                 let prop = &restored.props[0];
                 assert_eq!(grid, prop.skeleton.as_ref().unwrap().grid);
                 for &c in restored.scene.bodies[prop.handle].colliders() {
-                    assert_eq!(restored.scene.colliders[c].is_sensor(), !fallen);
+                    assert_eq!(
+                        restored.scene.colliders[c].is_sensor(),
+                        !fallen || restored.scene.colliders[c].user_data == 1
+                    );
                 }
             }
         }
@@ -367,7 +373,7 @@ fn fallen_branches_pass_the_player_but_trunks_block_in_both_orientations_and_aft
         let solid = pose.transform_point(Vector::from(trunk) / PX) * PX;
         let through = pose.transform_point(Vector::from(branch) / PX) * PX;
         assert!(p.point_actor_solid(solid.x, solid.y));
-        assert!(p.point_solid(through.x, through.y));
+        assert!(!p.point_solid(through.x, through.y));
         assert!(!p.point_actor_solid(through.x, through.y));
         let player_group =
             InteractionGroups::new(Group::GROUP_2, Group::ALL, InteractionTestMode::And);
@@ -540,44 +546,46 @@ fn bending_a_parent_carries_every_upper_node_without_a_fixed_pixel_limit() {
 }
 
 #[test]
-fn overlapping_trees_do_not_collide_or_load_each_others_springs_even_after_fracture_and_save() {
+fn standing_trees_remain_passable_but_fallen_trunks_can_stack_after_save() {
     use rapier2d::prelude::*;
     let mut p = Physics::new(0.0, 0.0);
-    p.scene.gravity = Vector::ZERO;
-    p.scene.bodies[p.player].set_enabled(false);
     let a = p.make_tree(branch_fixture(), [100.0, 270.0], true).unwrap();
-    p.uproot(a);
     let mut r = branch_fixture();
-    r.origin[0] += 2;
-    let b = p.make_tree(r, [102.0, 270.0], false).unwrap();
-    p.uproot(b);
-    for prop in &p.props {
-        p.scene.bodies[prop.handle].set_angvel(0.0, true);
+    r.origin[0] += 50;
+    let b = p.make_tree(r, [150.0, 270.0], false).unwrap();
+    for id in [a, b] {
+        p.uproot(id);
     }
-    for tick in 0..180 {
-        p.step_skeletons([0.0, 0.0], tick, 25.0, &[]);
-        p.scene.step();
-        assert!(
-            p.scene
-                .narrow_phase
-                .contact_pairs()
-                .all(|c| c.total_impulse_magnitude() < 0.0001)
-        );
-    }
-    let target = p.wood_position(a, 3, 50).unwrap();
-    p.damage_wood(a, target[0], target[1], 3.0);
-    let saved = p.saved_props();
     let mut restored = Physics::new(0.0, 0.0);
-    for prop in saved {
+    for prop in p.saved_props() {
         restored.restore_prop(prop).unwrap();
     }
-    let groups = restored
+    let groups: Vec<_> = restored
         .props
         .iter()
-        .flat_map(|p| restored.scene.bodies[p.handle].colliders())
-        .map(|&c| restored.scene.colliders[c].collision_groups())
-        .collect::<Vec<_>>();
-    assert!(groups.iter().all(|a| groups.iter().all(|&b| !a.test(b))));
+        .map(|p| {
+            let cols = restored.scene.bodies[p.handle].colliders();
+            let trunk = cols
+                .iter()
+                .map(|h| &restored.scene.colliders[*h])
+                .find(|c| c.user_data == 0)
+                .unwrap();
+            assert!(!trunk.is_sensor());
+            for c in cols
+                .iter()
+                .map(|h| &restored.scene.colliders[*h])
+                .filter(|c| c.user_data == 1)
+            {
+                assert!(c.is_sensor());
+            }
+            trunk.collision_groups()
+        })
+        .collect();
+    assert!(
+        groups[0].test(groups[1]),
+        "fallen trunks must collide with one another"
+    );
+    assert_eq!(groups[0].memberships, Group::GROUP_3);
 }
 #[test]
 fn strong_wind_keeps_large_tree_bend_moderate_and_impacts_still_move_branches() {
@@ -617,4 +625,107 @@ fn strong_wind_keeps_large_tree_bend_moderate_and_impacts_still_move_branches() 
             .zip(before)
             .any(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) > 0.001)
     );
+}
+
+#[test]
+fn horizontal_log_reaches_ground_while_lower_canopy_folds_without_supporting_it() {
+    use rapier2d::prelude::*;
+    let mut p = Physics::new(0.0, 0.0);
+    p.scene.bodies[p.player].set_enabled(false);
+    let mut raster = branch_fixture();
+    raster.infer_trunk();
+    let trunk_x = 100.5 - raster.origin[0] as f32 - raster.width as f32 * 0.5;
+    let tip = [
+        170.0 - raster.origin[0] as f32 - raster.width as f32 * 0.5,
+        181.5 - raster.origin[1] as f32 - raster.height as f32 * 0.5,
+    ];
+    let id = p.make_tree(raster, [100.0, 270.0], true).unwrap();
+    p.uproot(id);
+    let h = p.props[0].handle;
+    p.scene.bodies[h].set_rotation(Rotation::new(std::f32::consts::FRAC_PI_2), true);
+    p.scene.bodies[h].set_translation(Vector::new(170.0, 230.0 - trunk_x) / PX, true);
+    p.scene.bodies[h].set_angvel(0.0, true);
+    p.scene.insert_collider(
+        ColliderBuilder::cuboid(300.0 / PX, 12.0 / PX)
+            .translation(Vector::new(180.0 / PX, 282.0 / PX))
+            .friction(0.85)
+            .restitution(0.0),
+        None,
+    );
+    let original = p.scene.bodies[h]
+        .position()
+        .transform_point(Vector::from(tip) / PX)
+        * PX;
+    assert!(original.y > 280.0, "fixture needs a downward branch");
+    for tick in 0..360 {
+        p.step_skeletons([0.0; 2], tick, 18.0, &[]);
+        p.scene.step();
+    }
+    let prop = &p.props[0];
+    let body = &p.scene.bodies[h];
+    let trunk_y = body
+        .position()
+        .transform_point(Vector::new(trunk_x, 0.0) / PX)
+        .y
+        * PX;
+    assert!(
+        trunk_y > 262.0 && trunk_y < 271.0,
+        "trunk suspended at {trunk_y}"
+    );
+    let rig = prop.skeleton.as_ref().unwrap();
+    let rest = body.position().transform_point(Vector::from(tip) / PX) * PX;
+    let folded = body
+        .position()
+        .transform_point(Vector::from(rig.bend(tip)) / PX)
+        * PX;
+    eprintln!("lower branch: rest {rest:?}, folded {folded:?}; trunk {trunk_y}");
+    assert!(
+        rest.y - folded.y > 40.0,
+        "branch did not fold: {rest:?} -> {folded:?}"
+    );
+    assert!(
+        folded.y < 272.0,
+        "lower canopy was not compressed near the ground"
+    );
+    assert!(body.linvel().length() * PX + body.angvel().abs() * 100.0 < 0.5);
+    for y in (0..prop.raster.as_ref().unwrap().height).step_by(3) {
+        for x in (0..prop.raster.as_ref().unwrap().width).step_by(3) {
+            let q = [x as f32 - prop.size[0] * 0.5, y as f32 - prop.size[1] * 0.5];
+            let back = rig.unbend(rig.bend(q));
+            assert!(
+                (back[0] - q[0]).hypot(back[1] - q[1]) < 0.04,
+                "folded texels at {q:?}: {back:?}"
+            );
+        }
+    }
+    let grid = rig.grid.clone();
+    let state = p.saved_props().into_iter().find(|q| q.id == id).unwrap();
+    let mut restored = Physics::new(0.0, 0.0);
+    restored.restore_prop(state).unwrap();
+    assert_eq!(restored.props[0].skeleton.as_ref().unwrap().grid, grid);
+}
+
+#[test]
+fn crates_and_stones_pass_attached_branches_without_moving_the_log() {
+    use rapier2d::prelude::*;
+    for kind in [BodyKind::Crate, BodyKind::Rock] {
+        let mut p = Physics::new(0.0, 0.0);
+        p.scene.gravity = Vector::ZERO;
+        p.scene.bodies[p.player].set_enabled(false);
+        let id = p.make_tree(branch_fixture(), [100.0, 270.0], true).unwrap();
+        p.uproot(id);
+        let tree = p.props[0].handle;
+        p.scene.bodies[tree].set_angvel(0.0, true);
+        let start = *p.scene.bodies[tree].position();
+        let object = p.spawn(kind, 145.0, 145.0).unwrap();
+        let h = p.props.iter().find(|p| p.id == object).unwrap().handle;
+        p.scene.bodies[h].set_linvel(Vector::new(0.0, 90.0 / PX), true);
+        for tick in 0..90 {
+            p.step_skeletons([0.0; 2], tick, 0.0, &[]);
+            p.scene.step();
+        }
+        assert!(p.scene.bodies[h].translation().y * PX > 245.0);
+        assert!((p.scene.bodies[tree].translation() - start.translation).length() * PX < 0.01);
+        assert!(p.scene.bodies[tree].linvel().length() < 0.001);
+    }
 }

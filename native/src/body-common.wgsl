@@ -28,11 +28,11 @@ fn rigid_local(b:Rigid,world:vec2<f32>)->vec2<f32>{
         // flex_right.x stores the actual skeletal excursion, without an 18px cap.
         if any(abs(q)>b.shape.xy*0.5+b.flex_right.x+2.0){return q;}
         var rest=q;
-        for(var n=0;n<5;n++){
+        for(var n=0;n<select(5,24,b.flex_right.y>0.5);n++){
             let s=skin_sample(b,rest);let error=rest+s[0]-q;
             if max(abs(error.x),abs(error.y))<0.0001{break;}
             let a=1.0+s[1].x;let c=s[1].y;let d=1.0+s[2].y;let e=s[2].x;
-            let determinant=max(0.05,a*d-e*c);
+            let determinant=max(select(0.05,0.01,b.flex_right.y>0.5),a*d-e*c);
             rest-=vec2<f32>(d*error.x-e*error.y,a*error.y-c*error.x)/determinant;
         }
         return rest;
@@ -47,7 +47,7 @@ fn rigid_inside(b:Rigid,world:vec2<f32>)->bool {
     if any(abs(world-b.pose.xy)>b.details.yz+vec2<f32>(margin)){return false;}
     let local=rigid_local(b,world);
     if b.construction.x>0.0{return all(abs(local)<b.construction.xy*0.5);}
-    if b.art.w>0.5{let mat=rigid_material(b,local+b.shape.xy*0.5);return mat!=0u&&mat!=14u;}
+    if b.art.w>0.5{let pixel=rigid_raw_pixel(b,local+b.shape.xy*0.5);let mat=pixel&31u;return mat!=0u&&mat!=14u&&(pixel&128u)==0u;}
     if b.shape.z>0.5{return dot(local,local)<b.shape.x*b.shape.x*0.25;}
     return all(abs(local)<b.shape.xy*0.5);
 }
@@ -64,16 +64,16 @@ fn foliage_offset(b:Rigid,q:vec2<f32>)->vec2<f32> {
     return b.foliage_motion.xy*w*w;
 }
 fn rigid_pixel(b:Rigid,q:vec2<f32>)->u32 {
-    let base=rigid_raw_pixel(b,q);let mat=base&255u;
+    let base=rigid_raw_pixel(b,q);let mat=base&31u;
     if b.foliage_area.z<=0.0||(mat!=0u&&mat!=14u){return base;}
     let centre=q-b.shape.xy*0.5;
     if distance(centre,b.foliage_area.xy)>b.foliage_area.z+10.0{return base;}
     var rest=centre;
     for(var n=0;n<8;n++){rest=centre-foliage_offset(b,rest);}
     let leaf=rigid_raw_pixel(b,rest+b.shape.xy*0.5);
-    return select(0u,leaf,(leaf&255u)==14u);
+    return select(0u,leaf,(leaf&31u)==14u);
 }
-fn rigid_material(b:Rigid,q:vec2<f32>)->u32 {return rigid_pixel(b,q)&255u;}
+fn rigid_material(b:Rigid,q:vec2<f32>)->u32 {return rigid_pixel(b,q)&31u;}
 fn rigid_albedo(b:Rigid,q:vec2<f32>)->vec4<f32> {
     let value=rigid_pixel(b,q)>>8u;
     return vec4<f32>(vec3<f32>(f32(value>>16u),f32((value>>8u)&255u),f32(value&255u))/255.0,select(0.0,1.0,value!=0u));

@@ -150,3 +150,21 @@ fn screen_bins_cover_bounds_keep_order_and_reduce_candidates() {
     assert_eq!(tiles.words.len(), COLS * ROWS * 2);
     assert!(tiles.words.as_chunks::<2>().0.iter().all(|h| h[1] == 0));
 }
+
+#[test]
+fn changing_only_trunk_mask_updates_gpu_collisions_without_recoloring_art() {
+    let mut r =
+        Raster::from_full_voxels(&[strata_native::fracture::Voxel { x: 0, y: 0, mat: 8 }]).unwrap();
+    r.colors = vec![0x805533];
+    r.trunk = vec![1];
+    let mut cache = BodyPixelCache::default();
+    cache.raster(1, &r);
+    cache.begin_frame(0);
+    r.trunk[0] = 0;
+    cache.raster(1, &r);
+    assert_eq!(cache.uploads.len(), 1);
+    let pixel = cache.uploads[0].1[0];
+    assert_eq!(pixel & 31, 8);
+    assert_eq!(pixel & 128, 128);
+    assert_eq!(pixel >> 8, 0x805533);
+}

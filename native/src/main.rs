@@ -6,6 +6,7 @@ mod capture;
 mod cloud_checks;
 mod editor_checks;
 mod editor_ui;
+mod fallen_checks;
 mod far_checks;
 mod far_layer;
 mod flora_checks;
@@ -554,6 +555,7 @@ fn grass_test() -> Result<()> {
 }
 
 fn branch_test() -> Result<()> {
+    fallen_checks::run()?;
     use strata_native::{
         physics::Physics,
         vegetation::{Forest, Root, tree_raster},

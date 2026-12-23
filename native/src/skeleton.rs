@@ -50,9 +50,18 @@ pub struct Skeleton {
     #[serde(skip)]
     contact_signature: u64,
     #[serde(skip)]
-    support_hold: u8,
-    #[serde(skip)]
     extent: f32,
+    /// Contact compression is saved separately from the angular rest pose.
+    #[serde(default)]
+    pub fallen: bool,
+    #[serde(default)]
+    folds: Vec<f32>,
+    #[serde(default)]
+    fold_axis: [f32; 2],
+    #[serde(skip)]
+    base_grid: Vec<[f32; 2]>,
+    #[serde(skip)]
+    rigid_nodes: Vec<bool>,
 }
 fn add(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
     [a[0] + b[0], a[1] + b[1]]
@@ -231,12 +240,19 @@ impl Skeleton {
         self.size = [r.width as f32, r.height as f32];
         self.dims = [r.width.div_ceil(4) + 1, r.height.div_ceil(4) + 1];
         self.skin.clear();
+        self.rigid_nodes.clear();
         for y in 0..self.dims[1] {
             for x in 0..self.dims[0] {
                 let q = [
                     x as f32 * PITCH - self.size[0] * 0.5,
                     y as f32 * PITCH - self.size[1] * 0.5,
                 ];
+                self.rigid_nodes
+                    .push([-0.5, 0.0, 0.5].into_iter().any(|dx| {
+                        [-0.5, 0.0, 0.5]
+                            .into_iter()
+                            .any(|dy| r.actor_solid_at(q[0] + dx, q[1] + dy))
+                    }));
                 let mut best = [(f32::MAX, 0); 2];
                 for (i, b) in self
                     .bones
@@ -272,6 +288,17 @@ impl Skeleton {
             let skin = &self.skin[(i / r.width / 4) * self.dims[0] + (i % r.width / 4)];
             self.bones[skin.ids[0]].mass += mass * skin.weight;
             self.bones[skin.ids[1]].mass += mass * (1.0 - skin.weight);
+        }
+        if self.folds.len() != self.skin.len()
+            || !self.fold_axis.iter().all(|v| v.is_finite())
+            || self.fold_axis[0].hypot(self.fold_axis[1]) > 1.01
+            || self
+                .folds
+                .iter()
+                .any(|v| !v.is_finite() || *v < 0.0 || *v > self.size[0].hypot(self.size[1]) * 2.0)
+        {
+            self.folds = vec![0.0; self.skin.len()];
+            self.fold_axis = [0.0; 2];
         }
         self.pose();
     }
@@ -350,6 +377,13 @@ impl Skeleton {
                 p[1] -= anchor[1];
             }
         }
+        self.base_grid.clone_from(&self.grid);
+        if self.fallen {
+            for (i, p) in self.grid.iter_mut().enumerate() {
+                p[0] -= self.fold_axis[0] * self.folds.get(i).copied().unwrap_or(0.0);
+                p[1] -= self.fold_axis[1] * self.folds.get(i).copied().unwrap_or(0.0);
+            }
+        }
         self.extent = self
             .grid
             .iter()
@@ -359,8 +393,8 @@ impl Skeleton {
     pub fn displacement_extent(&self) -> f32 {
         self.extent
     }
-    fn sample(&self, q: [f32; 2]) -> ([f32; 2], [f32; 2], [f32; 2]) {
-        if self.grid.is_empty() {
+    fn sample_grid(&self, grid: &[[f32; 2]], q: [f32; 2]) -> ([f32; 2], [f32; 2], [f32; 2]) {
+        if grid.is_empty() {
             return ([0.0; 2], [0.0; 2], [0.0; 2]);
         }
         let raw = [
@@ -376,10 +410,10 @@ impl Skeleton {
         let (x, y) = (uv[0] - ix as f32, uv[1] - iy as f32);
         let i = iy * self.dims[0] + ix;
         let [a, b, c, d] = [
-            self.grid[i],
-            self.grid[i + 1],
-            self.grid[i + self.dims[0]],
-            self.grid[i + self.dims[0] + 1],
+            grid[i],
+            grid[i + 1],
+            grid[i + self.dims[0]],
+            grid[i + self.dims[0] + 1],
         ];
         let offset = std::array::from_fn(|k| {
             (a[k] * (1.0 - x) + b[k] * x) * (1.0 - y) + (c[k] * (1.0 - x) + d[k] * x) * y
@@ -400,6 +434,9 @@ impl Skeleton {
         });
         (offset, dx, dy)
     }
+    fn sample(&self, q: [f32; 2]) -> ([f32; 2], [f32; 2], [f32; 2]) {
+        self.sample_grid(&self.grid, q)
+    }
     pub fn offset(&self, q: [f32; 2]) -> [f32; 2] {
         self.sample(q).0
     }
@@ -408,37 +445,18 @@ impl Skeleton {
     }
     pub fn unbend(&self, q: [f32; 2]) -> [f32; 2] {
         let mut rest = q;
-        for _ in 0..5 {
+        for _ in 0..if self.fallen { 24 } else { 5 } {
             let (o, dx, dy) = self.sample(rest);
             let e = sub(add(rest, o), q);
             if e[0].abs().max(e[1].abs()) < 0.0001 {
                 break;
             }
             let (a, b, c, d) = (1.0 + dx[0], dy[0], dx[1], 1.0 + dy[1]);
-            let det = (a * d - b * c).max(0.05);
+            let det = (a * d - b * c).max(if self.fallen { 0.01 } else { 0.05 });
             rest[0] -= (d * e[0] - b * e[1]) / det;
             rest[1] -= (a * e[1] - c * e[0]) / det;
         }
         rest
-    }
-    /// A supported fallen log is a rigid body. Moving its internal colliders
-    /// under the ground would inject energy without an equal spring reaction.
-    /// Hold the current wood shape through short contact-solver gaps; the root
-    /// remains dynamic and can slide, rotate, fall or be pushed normally.
-    pub fn supported_shape(&mut self, touching: bool) -> bool {
-        self.support_hold = if touching {
-            12
-        } else {
-            self.support_hold.saturating_sub(1)
-        };
-        if self.support_hold > 0 {
-            for b in &mut self.bones {
-                b.velocity = 0.0;
-            }
-            true
-        } else {
-            false
-        }
     }
     /// Deforming colliders have no independent solver DOFs. Once their contact
     /// island rests, hold its loaded shape so collider edits cannot re-energize it.
@@ -519,8 +537,15 @@ impl Skeleton {
     }
     pub fn update_colliders(&self, scene: &mut PhysicsWorld) {
         for c in &self.colliders {
-            let posed = self.bend(c.centre);
-            let next = self.bend([c.centre[0] + 1.0, c.centre[1]]);
+            let bend = |q| {
+                if self.fallen {
+                    add(q, self.sample_grid(&self.base_grid, q).0)
+                } else {
+                    self.bend(q)
+                }
+            };
+            let posed = bend(c.centre);
+            let next = bend([c.centre[0] + 1.0, c.centre[1]]);
             let rotation = (next[1] - posed[1]).atan2(next[0] - posed[0]);
             let collider = &mut scene.colliders[c.handle];
             let current = collider.position_wrt_parent().unwrap();
@@ -532,6 +557,97 @@ impl Skeleton {
                 collider.set_position_wrt_parent(Pose::new(target, c.angle + rotation));
             }
         }
+    }
+    pub fn make_fallen(&mut self) {
+        self.fallen = true;
+        // The curved rest shape is already in the raster. Remove only the
+        // standing spring strain, so the solid backbone and skin share a pose.
+        for b in &mut self.bones {
+            b.angle = 0.0;
+            b.velocity = 0.0;
+        }
+        self.pose();
+    }
+    /// One-way soft contact: the trunk carries the body, while the canopy
+    /// compresses upwards into a thin layer. The scalar field has a bounded
+    /// directional gradient, retaining an invertible, nearest-texel skin.
+    pub fn fold_against(
+        &mut self,
+        scene: &PhysicsWorld,
+        handle: RigidBodyHandle,
+        player: RigidBodyHandle,
+    ) {
+        self.fallen = true;
+        for b in &mut self.bones {
+            b.velocity = 0.0;
+        }
+        let body = &scene.bodies[handle];
+        let pose = body.position();
+        let trunk_top = body
+            .colliders()
+            .iter()
+            .filter_map(|h| {
+                let c = &scene.colliders[*h];
+                (c.user_data == 0).then(|| {
+                    c.shape()
+                        .compute_aabb(&(pose * c.position_wrt_parent().unwrap()))
+                        .mins
+                        .y
+                        * PX
+                })
+            })
+            .fold(body.translation().y * PX, f32::min);
+        let down = pose.rotation.inverse() * Vector::Y;
+        self.fold_axis = [down.x, down.y];
+        self.folds.resize(self.grid.len(), 0.0);
+        let predicate = |_: ColliderHandle, collider: &Collider| collider.parent() != Some(player);
+        let filter = QueryFilter::default()
+            .exclude_sensors()
+            .exclude_rigid_body(handle)
+            .predicate(&predicate);
+        let query = scene.query_pipeline_with_filter(filter);
+        for (i, fold) in self.folds.iter_mut().enumerate() {
+            let q = [
+                (i % self.dims[0]) as f32 * PITCH - self.size[0] * 0.5 + self.base_grid[i][0],
+                (i / self.dims[0]) as f32 * PITCH - self.size[1] * 0.5 + self.base_grid[i][1],
+            ];
+            let point = pose.transform_point(Vector::from(q) / PX) * PX;
+            // Start at trunk height, avoiding unrelated cave ceilings overhead.
+            let start = trunk_top.min(point.y - 2.0);
+            let ray = Ray::new(Vector::new(point.x, start) / PX, Vector::Y);
+            let goal = if self.rigid_nodes[i] {
+                0.0
+            } else {
+                query
+                    .cast_ray(&ray, (point.y + 2.0 - start) / PX, true)
+                    .map_or(0.0, |(_, toi)| (point.y - start - toi * PX + 2.0).max(0.0))
+            };
+            *fold += (goal - *fold) * 0.3;
+            if *fold < 0.001 || self.rigid_nodes[i] {
+                *fold = 0.0;
+            }
+        }
+        // |grad(fold) dot down| <= .98: no zero-area cells or crossed texels.
+        let limit = PITCH * 0.98 / (down.x.abs() + down.y.abs()).max(1.0);
+        for _ in 0..4 {
+            for i in 0..self.folds.len() {
+                if i % self.dims[0] > 0 {
+                    self.folds[i] = self.folds[i].min(self.folds[i - 1] + limit);
+                }
+                if i >= self.dims[0] {
+                    self.folds[i] = self.folds[i].min(self.folds[i - self.dims[0]] + limit);
+                }
+            }
+            for i in (0..self.folds.len()).rev() {
+                if (i + 1) % self.dims[0] != 0 {
+                    self.folds[i] = self.folds[i].min(self.folds[i + 1] + limit);
+                }
+                if i + self.dims[0] < self.folds.len() {
+                    self.folds[i] = self.folds[i].min(self.folds[i + self.dims[0]] + limit);
+                }
+            }
+        }
+        self.pose();
     }
     pub fn attach_colliders(&mut self, scene: &PhysicsWorld, body: RigidBodyHandle) {
         self.colliders = scene.bodies[body]

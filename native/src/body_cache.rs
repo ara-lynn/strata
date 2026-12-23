@@ -13,6 +13,7 @@ struct Entry {
     capacity: usize,
     cells: Vec<u8>,
     colors: Vec<u32>,
+    trunk: Vec<u8>,
     grid: Vec<[f32; 2]>,
 }
 impl BodyPixelCache {
@@ -57,6 +58,7 @@ impl BodyPixelCache {
                     capacity: len,
                     cells: Vec::new(),
                     colors: Vec::new(),
+                    trunk: Vec::new(),
                     grid: Vec::new(),
                 },
             );
@@ -66,20 +68,15 @@ impl BodyPixelCache {
     pub fn raster(&mut self, id: u32, r: &Raster) -> usize {
         let e = self.entry((id, false), r.cells.len());
         let offset = e.offset;
-        if e.cells != r.cells || e.colors != r.colors {
+        if e.cells != r.cells || e.colors != r.colors || e.trunk != r.trunk {
             e.cells.clone_from(&r.cells);
             e.colors.clone_from(&r.colors);
+            e.trunk.clone_from(&r.trunk);
             let pixels = r
                 .cells
                 .iter()
                 .enumerate()
-                .map(|(i, &m)| {
-                    if m == 0 {
-                        0
-                    } else {
-                        m as u32 | (r.colors.get(i).copied().unwrap_or(0) << 8)
-                    }
-                })
+                .map(|(i, _)| r.packed_pixel(i))
                 .collect();
             self.uploads.push((offset, pixels));
         }

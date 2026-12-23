@@ -58,7 +58,7 @@ fn severed_branches_keep_exact_source_texels_and_material_ids() {
     }
     let (_, packed) = p.render_data([0.0, 0.0]);
     assert!(packed.iter().any(|v| *v > 255));
-    assert!(packed.iter().all(|v| v & 255 <= 15));
+    assert!(packed.iter().all(|v| v & 31 <= 15));
 }
 #[test]
 fn severed_foreground_branch_moves_to_actor_plane_and_restores_brightness() {
