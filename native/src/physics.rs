@@ -658,10 +658,11 @@ impl Physics {
                 .as_ref()
                 .is_some_and(|r| matches!(r.at(local.x, local.y), 0 | 14))
         {
-            Vector::from(crate::branches::foliage_unbend(
-                [local.x, local.y],
-                p.foliage,
-            ))
+            let rest = crate::branches::foliage_unbend([local.x, local.y], p.foliage);
+            Vector::from(crate::branches::canopy_source(
+                p.raster.as_ref().unwrap(),
+                rest,
+            )?)
         } else {
             local
         };

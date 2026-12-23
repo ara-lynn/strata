@@ -2,6 +2,7 @@ mod actor_checks;
 mod app_editor;
 mod app_storage;
 mod body_checks;
+mod canopy_checks;
 mod capture;
 mod cloud_checks;
 mod editor_checks;
@@ -566,6 +567,7 @@ fn branch_test() -> Result<()> {
         vegetation::{Forest, Root, tree_raster},
     };
     let mut gpu = pollster::block_on(Renderer::new(None))?;
+    canopy_checks::run(&mut gpu)?;
     let mut sim = Simulation::new(137);
     sim.world.chunks.clear();
     for y in 0..3 {

@@ -63,6 +63,21 @@ fn foliage_offset(b:Rigid,q:vec2<f32>)->vec2<f32> {
     let w=max(0.0,1.0-dot(d,d)/(b.foliage_area.z*b.foliage_area.z));
     return b.foliage_motion.xy*w*w;
 }
+fn foliage_texel(b:Rigid,q:vec2<f32>)->u32 {
+    let pixel=rigid_raw_pixel(b,q);let mat=pixel&31u;
+    if mat==14u||mat==15u{return (pixel&0xffffff00u)|128u|14u;}
+    let axis=(pixel>>5u)&3u;
+    if mat!=8u||axis==0u{return 0u;}
+    let direction=select(vec2<f32>(1,0),vec2<f32>(0,1),axis==2u);
+    // The cached bridge requires foliage on both sides; read the closest donor.
+    for(var d=1;d<=16;d++){
+        let a=rigid_raw_pixel(b,q+direction*f32(d));
+        if (a&31u)==14u||(a&31u)==15u{return (a&0xffffff00u)|128u|14u;}
+        let c=rigid_raw_pixel(b,q-direction*f32(d));
+        if (c&31u)==14u||(c&31u)==15u{return (c&0xffffff00u)|128u|14u;}
+    }
+    return 0u;
+}
 fn rigid_pixel(b:Rigid,q:vec2<f32>)->u32 {
     let base=rigid_raw_pixel(b,q);let mat=base&31u;
     if b.foliage_area.z<=0.0||(mat!=0u&&mat!=14u){return base;}
@@ -70,8 +85,7 @@ fn rigid_pixel(b:Rigid,q:vec2<f32>)->u32 {
     if distance(centre,b.foliage_area.xy)>b.foliage_area.z+10.0{return base;}
     var rest=centre;
     for(var n=0;n<8;n++){rest=centre-foliage_offset(b,rest);}
-    let leaf=rigid_raw_pixel(b,rest+b.shape.xy*0.5);
-    return select(0u,leaf,(leaf&31u)==14u);
+    return foliage_texel(b,rest+b.shape.xy*0.5);
 }
 fn rigid_material(b:Rigid,q:vec2<f32>)->u32 {return rigid_pixel(b,q)&31u;}
 fn rigid_albedo(b:Rigid,q:vec2<f32>)->vec4<f32> {

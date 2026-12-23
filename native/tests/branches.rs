@@ -210,3 +210,68 @@ fn canopy_inverse_is_continuous_and_keeps_distant_leaves_fixed() {
         }
     }
 }
+
+fn canopy_with_branch(covered: bool) -> strata_native::fracture::Raster {
+    use strata_native::fracture::{Raster, Voxel};
+    let v = (0..41)
+        .flat_map(|y| {
+            (0..41).map(move |x| Voxel {
+                x,
+                y,
+                mat: if (19..22).contains(&x) {
+                    if covered { 15 } else { 8 }
+                } else {
+                    14
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    Raster::from_full_voxels(&v).unwrap()
+}
+#[test]
+fn displaced_foliage_does_not_carry_branch_shaped_holes_or_bark_colors() {
+    use strata_native::branches::{canopy_source, foliage_material, foliage_offset};
+    for covered in [false, true] {
+        let r = canopy_with_branch(covered);
+        let original = r.cells.clone();
+        for motion in [[7.0, 0.0], [-7.0, 0.0], [6.0, 4.0], [-6.0, -4.0]] {
+            let brush = [0.0, 0.0, 26.0, 0.0, motion[0], motion[1], 0.0, 0.0];
+            for y in -10..=10 {
+                let source = [0.0, y as f32];
+                let d = foliage_offset(source, brush);
+                let point = [source[0] + d[0], source[1] + d[1]];
+                assert_eq!(r.at(point[0], point[1]), 14);
+                assert_eq!(
+                    foliage_material(&r, point, brush),
+                    14,
+                    "gap from wood at {source:?}"
+                );
+                let donor = canopy_source(&r, source).unwrap();
+                assert!(matches!(r.at(donor[0], donor[1]), 14 | 15));
+            }
+        }
+        assert_eq!(r.cells, original, "brushing must not create material");
+    }
+}
+#[test]
+fn natural_air_gaps_and_cut_canopy_stay_transparent() {
+    use strata_native::branches::{canopy_bridge, canopy_source, foliage_material, foliage_offset};
+    let mut r = canopy_with_branch(false);
+    assert!(canopy_bridge(&r, [0.0, 0.0]).is_some());
+    for y in 0..41 {
+        r.cells[y * 41 + 18] = 0;
+    }
+    assert!(
+        canopy_bridge(&r, [0.0, 0.0]).is_none(),
+        "air must break the under-branch bridge"
+    );
+    r.cells[20 * 41 + 20] = 0;
+    assert!(canopy_source(&r, [0.0, 0.0]).is_none());
+    let brush = [0.0, 0.0, 26.0, 0.0, 7.0, 0.0, 0.0, 0.0];
+    let d = foliage_offset([0.0, 0.0], brush);
+    assert_eq!(
+        foliage_material(&r, d, brush),
+        0,
+        "a destroyed hole regrew during brushing"
+    );
+}

@@ -168,3 +168,35 @@ fn changing_only_trunk_mask_updates_gpu_collisions_without_recoloring_art() {
     assert_eq!(pixel & 128, 128);
     assert_eq!(pixel >> 8, 0x805533);
 }
+
+#[test]
+fn hidden_canopy_bridge_is_cached_and_invalidated_when_a_leaf_is_cut() {
+    use strata_native::fracture::{Raster, Voxel};
+    let mut r = Raster::from_full_voxels(
+        &(0..41)
+            .flat_map(|y| {
+                (0..41).map(move |x| Voxel {
+                    x,
+                    y,
+                    mat: if (19..22).contains(&x) { 8 } else { 14 },
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    r.colors = vec![0x805533; r.cells.len()];
+    let mut cache = BodyPixelCache::default();
+    cache.raster(1, &r);
+    let index = 20 * 41 + 20;
+    let word = cache.uploads[0].1[index];
+    assert_eq!(word & 31, 8);
+    assert_eq!((word >> 5) & 3, 1);
+    assert_eq!(word >> 8, 0x805533);
+    cache.begin_frame(0);
+    cache.raster(1, &r);
+    assert!(cache.uploads.is_empty());
+    r.cells[20 * 41 + 18] = 0;
+    cache.raster(1, &r);
+    assert_eq!(cache.uploads.len(), 1);
+    assert_eq!((cache.uploads[0].1[index] >> 5) & 3, 0);
+}

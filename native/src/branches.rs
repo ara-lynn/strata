@@ -84,5 +84,45 @@ pub fn foliage_material(r: &crate::fracture::Raster, q: [f32; 2], brush: [f32; 8
         return base;
     }
     let rest = foliage_unbend(q, brush);
-    if r.at(rest[0], rest[1]) == 14 { 14 } else { 0 }
+    if canopy_source(r, rest).is_some() {
+        14
+    } else {
+        0
+    }
+}
+
+pub const CANOPY_BRIDGE_RADIUS: i32 = 16;
+/// Only wood interrupting continuous foliage is filled. Air and burnt/cut holes
+/// stop the search; donors come from opposite sides of the same branch.
+pub fn canopy_bridge(r: &crate::fracture::Raster, q: [f32; 2]) -> Option<(u32, [f32; 2])> {
+    if r.at(q[0], q[1]) != 8 {
+        return None;
+    }
+    for (axis, direction) in [[1.0, 0.0], [0.0, 1.0]].into_iter().enumerate() {
+        let donor = |sign: f32| {
+            for d in 1..=CANOPY_BRIDGE_RADIUS {
+                let p = [
+                    q[0] + direction[0] * sign * d as f32,
+                    q[1] + direction[1] * sign * d as f32,
+                ];
+                match r.at(p[0], p[1]) {
+                    14 | 15 => return Some((d, p)),
+                    8 => {}
+                    _ => return None,
+                }
+            }
+            None
+        };
+        if let (Some(a), Some(b)) = (donor(1.0), donor(-1.0)) {
+            return Some((axis as u32 + 1, if a.0 <= b.0 { a.1 } else { b.1 }));
+        }
+    }
+    None
+}
+pub fn canopy_source(r: &crate::fracture::Raster, q: [f32; 2]) -> Option<[f32; 2]> {
+    if matches!(r.at(q[0], q[1]), 14 | 15) {
+        Some(q)
+    } else {
+        canopy_bridge(r, q).map(|(_, p)| p)
+    }
 }
