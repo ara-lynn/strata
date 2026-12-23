@@ -44,6 +44,7 @@ open native/target/STRATA.app
 ```sh
 ./native/run.sh run --locked -- --editor-test
 ./native/run.sh run --locked -- --water-test
+./native/run.sh run --locked -- --wave-test
 ./native/run.sh run --locked -- --fire-test
 ./native/run.sh run --locked -- --layer-test
 ./native/run.sh run --locked -- --far-test

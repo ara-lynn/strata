@@ -39,6 +39,8 @@ pub struct GpuWater {
     pour_pipeline: wgpu::ComputePipeline,
     stamp_pipeline: wgpu::ComputePipeline,
     hydro_pipeline: wgpu::ComputePipeline,
+    impact_pipeline: wgpu::ComputePipeline,
+    wave_pipeline: wgpu::ComputePipeline,
     hydro: wgpu::Buffer,
     hydro_tx: mpsc::Sender<HydroResult>,
     hydro_rx: mpsc::Receiver<HydroResult>,
@@ -58,6 +60,7 @@ pub struct GpuWater {
     queued_pours: Vec<[i32; 4]>,
     editor_overrides: HashMap<Key, HashMap<usize, f32>>,
     pour_count: u32,
+    previous_player_velocity: Option<f32>,
 }
 impl GpuWater {
     pub fn new(
@@ -74,13 +77,13 @@ impl GpuWater {
         });
         let hydro = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU buoyancy samples"),
-            size: (MAX_BODIES * 16) as u64,
+            size: ((MAX_BODIES * 2 + 1) * 16) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU authoritative water"),
-            size: TILE_BYTES * SLOTS as u64 * 3,
+            size: TILE_BYTES * SLOTS as u64 * 5,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
@@ -94,7 +97,7 @@ impl GpuWater {
         });
         let support = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("immutable water support snapshot"),
-            size: TILE_BYTES * SLOTS as u64 * 3,
+            size: TILE_BYTES * SLOTS as u64 * 5,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -140,7 +143,7 @@ impl GpuWater {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(48),
+                        min_binding_size: NonZeroU64::new(64),
                     },
                     count: None,
                 },
@@ -183,6 +186,8 @@ impl GpuWater {
         let pour_pipeline = make("pour");
         let stamp_pipeline = make("stamp");
         let hydro_pipeline = make("buoyancy");
+        let impact_pipeline = make("impact_sources");
+        let wave_pipeline = make("surface_waves");
         let view = atlas.create_view(&Default::default());
         let bind = (0..PHASES)
             .map(|phase| {
@@ -207,7 +212,7 @@ impl GpuWater {
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &params,
                                 offset: (phase * 256) as u64,
-                                size: NonZeroU64::new(48),
+                                size: NonZeroU64::new(64),
                             }),
                         },
                         wgpu::BindGroupEntry {
@@ -248,6 +253,8 @@ impl GpuWater {
             hydro,
             stamp_pipeline,
             hydro_pipeline,
+            impact_pipeline,
+            wave_pipeline,
             hydro_tx,
             hydro_rx,
             hydro_inflight: 0,
@@ -271,6 +278,7 @@ impl GpuWater {
             queued_pours: Vec::new(),
             editor_overrides: HashMap::new(),
             pour_count: 0,
+            previous_player_velocity: None,
         }
     }
     fn slot(key: Key) -> usize {
@@ -395,6 +403,14 @@ impl GpuWater {
                 bytemuck::cast_slice(&momentum[(component - 1) * AREA..component * AREA]),
             );
         }
+        let clear = vec![0u32; AREA];
+        for component in 3..=4 {
+            queue.write_buffer(
+                &self.buffer,
+                (component * SLOTS + slot) as u64 * TILE_BYTES,
+                bytemuck::cast_slice(&clear),
+            );
+        }
         c.water_on_gpu = true;
         self.slots.insert(slot, key);
         self.tag_data[slot] = [key.0, key.1, 1, 0];
@@ -407,10 +423,16 @@ impl GpuWater {
         tick: u64,
         pours: &mut Vec<[i32; 4]>,
         bodies: &[BodyInstance],
+        player: Option<[f32; 4]>,
     ) {
         if self.tags_dirty {
             queue.write_buffer(&self.tags, 0, bytemuck::cast_slice(&self.tag_data));
             self.tags_dirty = false;
+        }
+        let rising_start = player.is_some_and(|p| p[3] < -35.0)
+            && self.previous_player_velocity.is_none_or(|v| v >= -35.0);
+        if tick > self.last_tick {
+            self.previous_player_velocity = player.map(|p| p[3]);
         }
         self.desired_tick = tick;
         self.body_info.clear();
@@ -440,8 +462,12 @@ impl GpuWater {
                 bodies.len() as u32,
                 self.desired_tick.saturating_sub(self.last_tick).min(8) as u32,
                 u32::from(self.reference_fixed_buoyancy),
-                0,
+                u32::from(player.is_some()) | (u32::from(rising_start) << 1),
             ]));
+        }
+        for i in 0..PHASES {
+            data[i * 256 + 48..i * 256 + 64]
+                .copy_from_slice(bytemuck::cast_slice(&player.unwrap_or([0.0; 4])));
         }
         queue.write_buffer(&self.params, 0, &data);
     }
@@ -454,8 +480,17 @@ impl GpuWater {
             0,
             &self.support,
             0,
-            TILE_BYTES * SLOTS as u64 * 3,
+            TILE_BYTES * SLOTS as u64 * 5,
         );
+        if steps != 0 {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("water entry impacts"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.impact_pipeline);
+            pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.dispatch_workgroups((self.body_info.len() as u32 + 1).div_ceil(64), 1, 1);
+        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rigid body raster mask"),
@@ -493,6 +528,23 @@ impl GpuWater {
                     pass.dispatch_workgroups(gx, gy, 1);
                 }
             }
+        }
+        for _ in 0..steps {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("free surface gravity waves"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.wave_pipeline);
+            pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+            drop(pass);
+            encoder.copy_buffer_to_buffer(
+                &self.buffer,
+                TILE_BYTES * SLOTS as u64 * 3,
+                &self.support,
+                TILE_BYTES * SLOTS as u64 * 3,
+                TILE_BYTES * SLOTS as u64 * 2,
+            );
         }
         if steps != 0
             && !self.body_info.is_empty()
@@ -631,6 +683,7 @@ impl GpuWater {
         self.tags_dirty = true;
         self.last_tick = 0;
         self.desired_tick = 0;
+        self.previous_player_velocity = None;
         self.queued_pours.clear();
         self.editor_overrides.clear();
         self.pour_count = 0;

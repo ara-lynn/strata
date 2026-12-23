@@ -22,6 +22,7 @@ mod surface;
 mod surface_checks;
 mod water;
 mod water_checks;
+mod wave_checks;
 use anyhow::Result;
 use app_storage::{MapAction, MapRequest, Storage};
 use renderer::Renderer;
@@ -1185,6 +1186,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--physics-test") {
         return body_checks::run();
+    }
+    if std::env::args().any(|a| a == "--wave-test") {
+        return wave_checks::run();
     }
     if std::env::args().any(|a| a == "--water-test") {
         return water_checks::run();
