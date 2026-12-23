@@ -1,4 +1,5 @@
 //! Native-resolution UI. Only the scene and asset preview use nearest pixel sampling.
+use crate::app_storage::{DraftChoice, MapAction};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
@@ -29,6 +30,7 @@ pub enum Action {
     Run,
     Save,
     Load,
+    Draft(DraftChoice),
     Undo,
     Redo,
     Tool(MapTool),
@@ -284,6 +286,47 @@ impl Frame {
     pub fn hit(&self, p: [f32; 2]) -> Option<&Hit> {
         self.hits.iter().rev().find(|h| h.rect.contains(p))
     }
+}
+
+pub(super) fn draft_prompt(layout: &Layout, mouse: [f32; 2], action: MapAction) -> Frame {
+    let mut f = Frame::new(layout.dpi);
+    f.rect(Rect::new(0.0, 0.0, layout.width, layout.height), BG, 0.0);
+    f.quads.last_mut().unwrap().color[3] = 0.72;
+    let panel = Rect::new(
+        (layout.width - 496.0) * 0.5,
+        (layout.height - 156.0) * 0.5,
+        496.0,
+        156.0,
+    );
+    f.rect(panel, PANEL, 10.0);
+    f.outline(panel, LINE, 10.0);
+    f.text(
+        panel.x + 22.0,
+        panel.y + 20.0,
+        18,
+        "Несохранённые правки",
+        TEXT,
+    );
+    let question = match action {
+        MapAction::Load => "Сохранить текущую карту перед загрузкой?",
+        MapAction::Close => "Сохранить текущую карту перед выходом?",
+    };
+    f.text(panel.x + 22.0, panel.y + 55.0, 14, question, MUTED);
+    for (x, w, label, choice) in [
+        (22.0, 108.0, "Отмена", DraftChoice::Cancel),
+        (178.0, 164.0, "Не сохранять", DraftChoice::Discard),
+        (352.0, 122.0, "Сохранить", DraftChoice::Save),
+    ] {
+        f.button(
+            Rect::new(panel.x + x, panel.y + 100.0, w, 34.0),
+            label,
+            Action::Draft(choice),
+            choice == DraftChoice::Save,
+            true,
+            mouse,
+        );
+    }
+    f
 }
 const MATERIALS: [(u8, &str, u32); 14] = [
     (1, "Песчаник", 0xa5a08c),
@@ -918,6 +961,9 @@ pub fn build(
     f.rect(Rect::new(0.0, 0.0, w, 58.0), BG, 0.0);
     f.rect(Rect::new(0.0, 57.0, w, 1.0), LINE, 0.0);
     f.text(18.0, 14.0, 24, "STRATA", TEXT);
+    if editor.has_unsaved_changes() {
+        f.text(105.0, 15.0, 18, "*", ACCENT);
+    }
     f.button(
         Rect::new(132.0, 14.0, 112.0, 32.0),
         "Редактор  Tab",
@@ -995,7 +1041,11 @@ pub fn build(
         h - 22.0,
         12,
         if status.is_empty() {
-            &editor.message
+            if editor.has_unsaved_changes() {
+                "Есть несохранённые правки"
+            } else {
+                &editor.message
+            }
         } else {
             status
         },

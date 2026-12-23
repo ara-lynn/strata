@@ -1,5 +1,6 @@
 use crate::{
     App,
+    app_storage::{DraftChoice, MapAction, MapRequest},
     editor_ui::{self, Action, Layout},
 };
 use std::time::Instant;
@@ -27,16 +28,17 @@ impl App {
         let dpi = self.layout().dpi;
         [self.cursor.x as f32 / dpi, self.cursor.y as f32 / dpi]
     }
-    fn save_map(&mut self) {
-        if !self.checkpoint && self.saving.is_none() && self.loading.is_none() {
-            self.checkpoint = true;
-            self.status = "Сохранение…".into();
+    pub(super) fn upload_water_edits(&mut self) {
+        if !self.editor.water_edits.is_empty() {
             let r = self.renderer.as_mut().unwrap();
-            r.water.begin_checkpoint(&r.device, &r.queue);
+            r.water
+                .editor_upload(&r.queue, &self.sim.world, &self.editor.water_edits);
+            self.editor.water_edits.clear();
         }
     }
     fn water_wait(&mut self) {
         self.editor.waiting = true;
+        self.upload_water_edits();
         let r = self.renderer.as_mut().unwrap();
         r.water.begin_checkpoint(&r.device, &r.queue);
     }
@@ -57,7 +59,9 @@ impl App {
         self.ui_drag = None;
         self.pan = None;
         if self.editor.enabled {
-            self.stop_test();
+            if !self.stop_test() {
+                return;
+            }
             self.pending_test = false;
             self.editor.enabled = false;
             self.sim.free_camera = self.editor_saved_free;
@@ -72,6 +76,13 @@ impl App {
         self.accumulator = 0.0;
     }
     pub(super) fn ui_action(&mut self, action: Action, point: Option<[f32; 2]>) {
+        if let Action::Draft(choice) = action {
+            self.confirm_map_action(choice);
+            return;
+        }
+        if self.storage_blocks_input() {
+            return;
+        }
         if action != Action::Seed {
             self.commit_seed();
         }
@@ -79,7 +90,12 @@ impl App {
             && !self.editor.paused
             && matches!(
                 action,
-                Action::Apply | Action::Delete | Action::Undo | Action::Redo | Action::Save
+                Action::Apply
+                    | Action::Delete
+                    | Action::Duplicate
+                    | Action::Undo
+                    | Action::Redo
+                    | Action::Save
             )
         {
             self.status = "Остановите тест, чтобы редактировать карту".into();
@@ -99,10 +115,9 @@ impl App {
                 self.accumulator = 0.0;
             }
             Action::Save => {
-                self.editor.end(&mut self.sim);
-                self.save_map();
+                self.start_save();
             }
-            Action::Load => self.start_load(),
+            Action::Load => self.request_map_action(MapAction::Load),
             Action::Undo if self.editor.paused => {
                 self.editor.undo(&mut self.sim);
                 self.sync_inspector();
@@ -320,6 +335,19 @@ impl App {
     pub(super) fn editor_mouse(&mut self, button: MouseButton, state: ElementState) -> bool {
         let pressed = state == ElementState::Pressed;
         let mouse = self.mouse_logical();
+        if self.storage_blocks_input() {
+            if button == MouseButton::Left
+                && pressed
+                && let Some(Action::Draft(choice)) = self
+                    .ui_frame
+                    .as_ref()
+                    .and_then(|f| f.hit(mouse))
+                    .map(|hit| hit.action)
+            {
+                self.confirm_map_action(choice);
+            }
+            return true;
+        }
         let layout = self.layout();
         if button == MouseButton::Left {
             if !pressed {
@@ -379,6 +407,9 @@ impl App {
         !layout.viewport.contains(mouse)
     }
     pub(super) fn editor_motion(&mut self) {
+        if self.storage_blocks_input() {
+            return;
+        }
         let mouse = self.mouse_logical();
         if !self.editor.enabled && !self.layout().viewport.contains(mouse) {
             self.input.fire = false;
@@ -408,6 +439,9 @@ impl App {
         }
     }
     pub(super) fn editor_wheel(&mut self, delta: MouseScrollDelta) -> bool {
+        if self.storage_blocks_input() {
+            return true;
+        }
         if !self.editor.enabled {
             return false;
         }
@@ -426,6 +460,12 @@ impl App {
         repeat: bool,
         text: Option<&str>,
     ) -> bool {
+        if self.storage_blocks_input() {
+            if down && !repeat && key == KeyCode::Escape {
+                self.confirm_map_action(DraftChoice::Cancel);
+            }
+            return true;
+        }
         if key == KeyCode::Tab {
             if down && !repeat {
                 self.toggle_editor();
@@ -550,7 +590,7 @@ impl App {
             Err(e) => self.status = format!("Не удалось начать тест: {e}"),
         }
     }
-    fn stop_test(&mut self) {
+    pub(super) fn stop_test(&mut self) -> bool {
         if let Some(snapshot) = self.test_snapshot.take() {
             match snapshot.restore() {
                 Ok(sim) => {
@@ -559,11 +599,17 @@ impl App {
                     self.renderer.as_mut().unwrap().reset_world();
                     self.status = "Возврат к редактированию. Результаты теста отменены".into();
                 }
-                Err(e) => self.status = format!("Ошибка возврата к карте: {e}"),
+                Err(e) => {
+                    self.status = format!("Ошибка возврата к карте: {e}");
+                    return false;
+                }
             }
+        } else if !self.editor.paused {
+            return false;
         }
         self.editor.paused = true;
         self.accumulator = 0.0;
+        true
     }
     pub(super) fn prepare_edit_region(&mut self) {
         if !self.editor.enabled || !self.editor.paused || self.editor.waiting {
@@ -614,14 +660,19 @@ impl App {
     pub(super) fn editor_present(&mut self) {
         let layout = self.layout();
         let mouse = self.mouse_logical();
-        let frame = editor_ui::build(
-            &self.editor,
-            &self.sim,
-            &layout,
-            mouse,
-            &self.status,
-            self.seed_input.as_deref(),
-        );
+        let build_frame = || match self.map_request {
+            Some(MapRequest::Confirm(action)) => editor_ui::draft_prompt(&layout, mouse, action),
+            _ => editor_ui::build(
+                &self.editor,
+                &self.sim,
+                &layout,
+                mouse,
+                &self.status,
+                self.seed_input.as_deref(),
+            ),
+        };
+        let frame = build_frame();
+        let visual = build_frame();
         let r = self.renderer.as_mut().unwrap();
         r.ui_visible = true;
         r.editor_light = self.editor.enabled && self.editor.work_light;
@@ -631,14 +682,6 @@ impl App {
             layout.area.w * layout.dpi,
             layout.area.h * layout.dpi,
         ]);
-        let visual = editor_ui::build(
-            &self.editor,
-            &self.sim,
-            &layout,
-            mouse,
-            &self.status,
-            self.seed_input.as_deref(),
-        );
         r.ui.prepare(
             &r.queue,
             visual,
@@ -646,11 +689,7 @@ impl App {
             self.editor.preview.as_ref(),
             self.editor.revision,
         );
-        if !self.editor.water_edits.is_empty() {
-            r.water
-                .editor_upload(&r.queue, &self.sim.world, &self.editor.water_edits);
-            self.editor.water_edits.clear();
-        }
+        self.upload_water_edits();
         self.ui_frame = Some(frame);
     }
 }

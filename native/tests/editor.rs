@@ -30,6 +30,28 @@ fn count(s: &Simulation, mat: u8) -> usize {
         .count()
 }
 #[test]
+fn saved_map_revision_follows_undo_redo_and_branching() {
+    let mut s = arena();
+    let mut e = Editor::default();
+    e.choose_asset(Asset::Crate);
+    assert!(!e.has_unsaved_changes());
+    e.place(&mut s, [40, 40]);
+    assert!(e.has_unsaved_changes());
+    let saved = e.map_revision();
+    e.mark_map_saved(saved);
+    assert!(!e.has_unsaved_changes());
+    e.undo(&mut s);
+    assert!(e.has_unsaved_changes());
+    e.redo(&mut s);
+    assert!(!e.has_unsaved_changes());
+    e.undo(&mut s);
+    e.place(&mut s, [70, 40]);
+    assert_ne!(e.map_revision(), saved);
+    e.clear_history();
+    assert!(e.has_unsaved_changes());
+}
+
+#[test]
 fn continuous_brush_crosses_chunk_seams_and_undoes_as_one_stroke() {
     let mut s = arena();
     let mut e = Editor::default();

@@ -1,5 +1,6 @@
 mod actor_checks;
 mod app_editor;
+mod app_storage;
 mod body_checks;
 mod capture;
 mod cloud_checks;
@@ -12,6 +13,8 @@ mod fracture_checks;
 mod gas;
 mod gas_checks;
 mod layer_checks;
+#[cfg(target_os = "macos")]
+mod macos_quit;
 mod outcrop_checks;
 mod renderer;
 mod skylight;
@@ -20,6 +23,7 @@ mod surface_checks;
 mod water;
 mod water_checks;
 use anyhow::Result;
+use app_storage::{MapAction, MapRequest, Storage};
 use renderer::Renderer;
 use std::{
     sync::Arc,
@@ -88,9 +92,9 @@ struct App {
     tool: Tool,
     right_down: bool,
     modifiers: ModifiersState,
-    checkpoint: bool,
-    saving: Option<std::sync::mpsc::Receiver<Result<()>>>,
-    loading: Option<std::sync::mpsc::Receiver<Result<Simulation>>>,
+    storage: Storage,
+    map_request: Option<MapRequest>,
+    save_path: std::path::PathBuf,
     status: String,
     editor: strata_native::editor::Editor,
     ui_frame: Option<editor_ui::Frame>,
@@ -122,9 +126,9 @@ impl App {
             tool: Tool::Water,
             right_down: false,
             modifiers: ModifiersState::empty(),
-            checkpoint: false,
-            saving: None,
-            loading: None,
+            storage: Storage::Idle,
+            map_request: None,
+            save_path: strata_native::save::default_path(),
             status: String::new(),
             editor: Default::default(),
             ui_frame: None,
@@ -138,72 +142,6 @@ impl App {
             pending_test: false,
             editor_region: None,
         }
-    }
-    fn start_load(&mut self) {
-        if self.loading.is_some() || self.saving.is_some() || self.checkpoint {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.loading = Some(rx);
-        self.status = "Загрузка…".into();
-        std::thread::spawn(move || {
-            let result = strata_native::save::Snapshot::read(&strata_native::save::default_path())
-                .and_then(|s| s.restore());
-            let _ = tx.send(result);
-        });
-    }
-    fn poll_storage(&mut self) -> Result<bool> {
-        if let Some(rx) = &self.loading
-            && let Ok(result) = rx.try_recv()
-        {
-            self.loading = None;
-            match result {
-                Ok(sim) => {
-                    self.sim = sim;
-                    self.test_snapshot = None;
-                    self.pending_test = false;
-                    self.editor_region = None;
-                    let enabled = self.editor.enabled;
-                    let revision = self.editor.revision + 1;
-                    self.editor = Default::default();
-                    self.editor.enabled = enabled;
-                    self.editor.revision = revision;
-                    if enabled {
-                        self.sim.free_camera = true;
-                    }
-                    self.input = Input::default();
-                    self.right_down = false;
-                    self.accumulator = 0.0;
-                    self.renderer.as_mut().unwrap().reset_world();
-                    self.status = "Мир загружен".into();
-                }
-                Err(e) => self.status = format!("Ошибка загрузки: {e}"),
-            }
-        }
-        if let Some(rx) = &self.saving
-            && let Ok(result) = rx.try_recv()
-        {
-            self.saving = None;
-            self.status = match result {
-                Ok(()) => "Мир сохранён".into(),
-                Err(e) => format!("Ошибка сохранения: {e}"),
-            };
-        }
-        if self.checkpoint {
-            let r = self.renderer.as_mut().unwrap();
-            r.water.collect(&r.device, &mut self.sim.world)?;
-            if !r.water.checkpoint_ready() {
-                return Ok(true);
-            }
-            self.checkpoint = false;
-            let snapshot = strata_native::save::Snapshot::capture(&self.sim)?;
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.saving = Some(rx);
-            std::thread::spawn(move || {
-                let _ = tx.send(snapshot.write(&strata_native::save::default_path()));
-            });
-        }
-        Ok(false)
     }
     fn paint(&mut self) {
         self.input.brush = self.right_down && matches!(self.tool, Tool::Sand);
@@ -222,35 +160,22 @@ impl App {
         if self.renderer.is_none() {
             return;
         }
-        if self.editor.waiting {
-            let ready = {
-                let r = self.renderer.as_mut().unwrap();
-                r.water.collect(&r.device, &mut self.sim.world).is_ok()
-                    && r.water.checkpoint_ready()
-            };
-            if ready {
+        if self.editor.waiting && !self.storage_blocks_input() {
+            let r = self.renderer.as_mut().unwrap();
+            if r.water.collect(&r.device, &mut self.sim.world).is_ok() && r.water.checkpoint_ready()
+            {
                 self.editor.waiting = false;
                 self.start_pending_test();
-            } else {
-                self.editor_present();
-                if let Err(e) = self.renderer.as_mut().unwrap().present() {
-                    self.error = Some(e.to_string());
-                    event_loop.exit();
-                }
-                self.last = Instant::now();
-                return;
             }
         }
-        match self.poll_storage() {
-            Ok(true) => {
-                self.last = Instant::now();
-                return;
+        if self.editor.waiting || self.storage_blocks_input() {
+            self.editor_present();
+            if let Err(e) = self.renderer.as_mut().unwrap().present() {
+                self.error = Some(e.to_string());
+                event_loop.exit();
             }
-            Ok(false) => {}
-            Err(e) => {
-                self.checkpoint = false;
-                self.status = format!("Ошибка сохранения: {e}");
-            }
+            self.last = Instant::now();
+            return;
         }
         let begin = Instant::now();
         let dt = begin.duration_since(self.last).as_secs_f32().min(0.1);
@@ -297,6 +222,8 @@ impl ApplicationHandler for App {
             return;
         }
         let result = (|| -> Result<_> {
+            #[cfg(target_os = "macos")]
+            macos_quit::install()?;
             let w = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
@@ -326,7 +253,7 @@ impl ApplicationHandler for App {
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.request_map_action(MapAction::Close),
             WindowEvent::Resized(size) => {
                 if let Some(r) = &mut self.renderer {
                     r.resize(size.width, size.height);
@@ -409,17 +336,11 @@ impl ApplicationHandler for App {
                         && (self.modifiers.control_key() || self.modifiers.super_key())
                     {
                         if key == KeyCode::KeyS {
-                            if !self.checkpoint && self.saving.is_none() && self.loading.is_none() {
-                                self.checkpoint = true;
-                                self.status = "Сохранение…".into();
-                                if let Some(r) = &mut self.renderer {
-                                    r.water.begin_checkpoint(&r.device, &r.queue);
-                                }
-                            }
+                            self.ui_action(editor_ui::Action::Save, None);
                             return;
                         }
                         if key == KeyCode::KeyO {
-                            self.start_load();
+                            self.request_map_action(MapAction::Load);
                             return;
                         }
                     }
@@ -509,12 +430,12 @@ impl ApplicationHandler for App {
                                 });
                             }
                         }
-                        KeyCode::Escape if down => {
+                        KeyCode::Escape if down && !event.repeat => {
                             if let Some(w) = &self.window {
                                 if w.fullscreen().is_some() {
                                     w.set_fullscreen(None);
                                 } else {
-                                    event_loop.exit();
+                                    self.request_map_action(MapAction::Close);
                                 }
                             }
                         }
@@ -526,7 +447,22 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        if macos_quit::take_request() {
+            self.request_map_action(MapAction::Close);
+        }
+        self.poll_storage();
+        if self.map_request == Some(MapRequest::Exit) {
+            event_loop.exit();
+            return;
+        }
+        // A minimized window might not redraw while an asynchronous file operation finishes.
+        event_loop.set_control_flow(if matches!(self.storage, Storage::Idle) {
+            ControlFlow::Wait
+        } else {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
+        });
         if let Some(w) = &self.window {
             w.request_redraw();
         }

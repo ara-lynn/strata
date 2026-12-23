@@ -258,6 +258,11 @@ enum Edit {
         after: Option<Box<ObjectState>>,
     },
 }
+struct HistoryEntry {
+    edit: Edit,
+    before: u64,
+    after: u64,
+}
 pub struct Editor {
     pub enabled: bool,
     pub paused: bool,
@@ -279,8 +284,11 @@ pub struct Editor {
     pub water_edits: Vec<(i32, i32)>,
     pub revision: u64,
     pub object_dirty: bool,
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    undo: Vec<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
+    map_revision: u64,
+    next_map_revision: u64,
+    saved_map_revision: u64,
     stroke: HashMap<(i32, i32), CellEdit>,
     pub dragging: bool,
     pub stroke_start: Option<[i32; 2]>,
@@ -313,6 +321,9 @@ impl Default for Editor {
             object_dirty: false,
             undo: Vec::new(),
             redo: Vec::new(),
+            map_revision: 0,
+            next_map_revision: 1,
+            saved_map_revision: 0,
             stroke: HashMap::new(),
             dragging: false,
             stroke_start: None,
@@ -337,6 +348,17 @@ impl Editor {
     }
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+    pub fn map_revision(&self) -> u64 {
+        self.map_revision
+    }
+    pub fn mark_map_saved(&mut self, revision: u64) {
+        self.saved_map_revision = revision;
+    }
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.map_revision != self.saved_map_revision
+            || !self.stroke.is_empty()
+            || self.moving.is_some() && self.last != self.stroke_start
     }
     pub fn refresh(&mut self) {
         self.preview = self.spec.raster([0, 0]);
@@ -384,13 +406,19 @@ impl Editor {
         self.refresh();
     }
     fn push(&mut self, edit: Edit) {
-        self.undo.push(edit);
+        self.undo.push(HistoryEntry {
+            edit,
+            before: self.map_revision,
+            after: self.next_map_revision,
+        });
+        self.map_revision = self.next_map_revision;
+        self.next_map_revision += 1;
         while self.undo.len() > 64
             || self.undo.len() > 1
                 && self
                     .undo
                     .iter()
-                    .map(|e| match e {
+                    .map(|e| match &e.edit {
                         Edit::Cells(c) => c.len(),
                         _ => 0,
                     })
@@ -687,15 +715,23 @@ impl Editor {
         }
         if let Some(before) = self.moving.take() {
             let after = Self::state(s, before.prop.id).map(Box::new);
-            if self.last != self.stroke_start {
+            if after
+                .as_ref()
+                .is_some_and(|after| after.prop.position != before.prop.position)
+            {
                 self.push(Edit::Object {
                     before: Some(before),
                     after,
                 });
             }
         }
-        if !self.stroke.is_empty() {
-            let edits = self.stroke.drain().map(|(_, e)| e).collect::<Vec<_>>();
+        let edits = self
+            .stroke
+            .drain()
+            .map(|(_, e)| e)
+            .filter(|e| e.before != e.after)
+            .collect::<Vec<_>>();
+        if !edits.is_empty() {
             self.message = format!("Изменено {} клеток", edits.len());
             self.push(Edit::Cells(edits));
         }
@@ -870,16 +906,19 @@ impl Editor {
     }
     pub fn undo(&mut self, s: &mut Simulation) {
         self.end(s);
-        if let Some(edit) = self.undo.pop() {
-            self.playback(s, &edit, false);
-            self.redo.push(edit);
+        if let Some(entry) = self.undo.pop() {
+            self.playback(s, &entry.edit, false);
+            self.map_revision = entry.before;
+            self.redo.push(entry);
             self.message = "Действие отменено".into();
         }
     }
     pub fn redo(&mut self, s: &mut Simulation) {
-        if let Some(edit) = self.redo.pop() {
-            self.playback(s, &edit, true);
-            self.undo.push(edit);
+        self.end(s);
+        if let Some(entry) = self.redo.pop() {
+            self.playback(s, &entry.edit, true);
+            self.map_revision = entry.after;
+            self.undo.push(entry);
             self.message = "Действие возвращено".into();
         }
     }

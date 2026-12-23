@@ -1866,6 +1866,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "naga",
+ "objc2 0.6.5",
  "pollster",
  "rapier2d",
  "serde",

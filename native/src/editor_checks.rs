@@ -1,12 +1,16 @@
 //! Offscreen validation of the native UI and editor coordinate routing.
 use crate::{
-    App, capture,
+    App,
+    app_storage::{DraftChoice, MapAction, MapRequest, Storage},
+    capture,
     editor_ui::{self, Action, Layout},
     renderer::Renderer,
 };
 use anyhow::{Result, ensure};
+use std::time::{Duration, Instant, SystemTime};
 use strata_native::{
     editor::{Asset, Editor, MapTool},
+    save::Snapshot,
     simulation::Simulation,
 };
 pub fn run() -> Result<()> {
@@ -247,8 +251,130 @@ pub fn run() -> Result<()> {
         app.sim.world.chunks[&key].water[i] == 0.0,
         "undo left water on GPU"
     );
+    check_draft_protection(&mut app)?;
     println!(
-        "GPU EDITOR PASS: native antialiased Cyrillic UI · integer pixel viewport · DPI coordinate mapping · panels do not paint map · object inspector preview · water undo on GPU · nondestructive test restore"
+        "GPU EDITOR PASS: native UI · DPI mapping · object preview · water undo · test restore · unsaved draft prompts · save failure and retry"
+    );
+    Ok(())
+}
+
+fn wait_for_storage(app: &mut App) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(app.storage, Storage::Idle) {
+        ensure!(Instant::now() < deadline, "file operation timed out");
+        app.poll_storage();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(())
+}
+
+fn check_draft_protection(app: &mut App) -> Result<()> {
+    let unique = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)?
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "strata-editor-save-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&dir)?;
+    let result = check_draft_storage(app, &dir);
+    let cleanup = std::fs::remove_dir_all(dir);
+    result?;
+    cleanup?;
+    Ok(())
+}
+
+fn check_draft_storage(app: &mut App, dir: &std::path::Path) -> Result<()> {
+    app.save_path = dir.join("world.strata");
+    app.ui_action(Action::Load, None);
+    ensure!(
+        app.map_request == Some(MapRequest::Confirm(MapAction::Load)),
+        "load skipped the draft prompt"
+    );
+    app.editor_present();
+    let hits = &app.ui_frame.as_ref().unwrap().hits;
+    ensure!(
+        hits.len() == 3 && hits.iter().all(|h| matches!(h.action, Action::Draft(_))),
+        "modal exposes map controls"
+    );
+    let cancel = hits
+        .iter()
+        .find(|h| h.action == Action::Draft(DraftChoice::Cancel))
+        .unwrap()
+        .rect;
+    app.cursor =
+        winit::dpi::PhysicalPosition::new((cancel.x + 5.0) as f64, (cancel.y + 5.0) as f64);
+    app.editor_mouse(
+        winit::event::MouseButton::Left,
+        winit::event::ElementState::Pressed,
+    );
+    ensure!(
+        app.map_request.is_none()
+            && matches!(app.storage, Storage::Idle)
+            && app.editor.has_unsaved_changes(),
+        "cancel replaced or marked the draft saved"
+    );
+
+    app.ui_action(Action::Load, None);
+    app.ui_action(Action::Draft(DraftChoice::Discard), None);
+    wait_for_storage(app)?;
+    ensure!(
+        app.status.contains("Ошибка загрузки") && app.editor.has_unsaved_changes(),
+        "failed load discarded the draft"
+    );
+
+    // Close with an active water rectangle so the save must flush its last edits to the GPU.
+    {
+        let r = app.renderer.as_mut().unwrap();
+        capture::read_frame(r, &mut app.sim, [370.0, 1100.0])?;
+    }
+    app.editor.tool = MapTool::Rectangle;
+    app.editor.material = 255;
+    app.editor.begin(&mut app.sim, [370.0, 1100.0]);
+    let blocker = dir.join("file-instead-of-directory");
+    std::fs::write(&blocker, b"test")?;
+    app.save_path = blocker.join("world.strata");
+    app.request_map_action(MapAction::Close);
+    app.confirm_map_action(DraftChoice::Save);
+    wait_for_storage(app)?;
+    ensure!(
+        app.map_request.is_none()
+            && app.status.contains("Ошибка сохранения")
+            && app.editor.has_unsaved_changes(),
+        "write error closed the app or cleared the draft"
+    );
+
+    app.save_path = dir.join("world.strata");
+    app.request_map_action(MapAction::Close);
+    app.confirm_map_action(DraftChoice::Save);
+    ensure!(
+        app.map_request == Some(MapRequest::AfterStorage(MapAction::Close)),
+        "close did not wait for retry"
+    );
+    wait_for_storage(app)?;
+    ensure!(
+        app.map_request == Some(MapRequest::Exit) && !app.editor.has_unsaved_changes(),
+        "successful retry did not close the saved draft"
+    );
+    let restored = Snapshot::read(&app.save_path)?.restore()?;
+    let (key, i) = strata_native::world::World::location(370, 1100);
+    ensure!(
+        restored.world.chunks[&key].water[i] == 1.0,
+        "save lost the final water rectangle"
+    );
+
+    app.map_request = None;
+    let mut fog = app.sim.map_metadata.fog.clone();
+    fog.caves.color = [9, 8, 7];
+    app.editor.set_fog(&mut app.sim, fog.clone());
+    app.request_map_action(MapAction::Load);
+    app.confirm_map_action(DraftChoice::Save);
+    wait_for_storage(app)?;
+    ensure!(
+        app.status == "Мир загружен"
+            && !app.editor.has_unsaved_changes()
+            && app.sim.map_metadata.fog == fog,
+        "save and load did not restore the new draft"
     );
     Ok(())
 }
