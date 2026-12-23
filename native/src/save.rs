@@ -1,0 +1,427 @@
+//! Versioned chunk deltas and rigid bodies. GPU water must be checkpointed before capture.
+use crate::{
+    fire::{Fuel, Jet},
+    fracture::{Raster, ReleasedPixel},
+    physics::{MAX_BODIES, Physics, SavedProp},
+    simulation::{Grain, Simulation},
+    terrain::{AREA, CHUNK, Chunk, GENERATOR_VERSION, HEIGHT, WIDTH},
+    vegetation::Root,
+    weapons::{Charge, Shot, Weapon},
+    world::World,
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+const MAGIC: &[u8; 12] = b"STRATA-SAVE\0";
+const MAX_FILE: u64 = 512 * 1024 * 1024;
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Runs(Vec<(u32, u32)>);
+impl Runs {
+    fn pack(values: impl IntoIterator<Item = u32>) -> Self {
+        let mut runs = Vec::<(u32, u32)>::new();
+        for v in values {
+            if let Some((last, n)) = runs.last_mut()
+                && *last == v
+            {
+                *n += 1;
+                continue;
+            }
+            runs.push((v, 1));
+        }
+        Self(runs)
+    }
+    fn unpack(&self, length: usize, max: u32) -> Result<Vec<u32>> {
+        let mut out = Vec::with_capacity(length);
+        for &(v, n) in &self.0 {
+            ensure!(
+                v <= max && n > 0 && n as usize <= length - out.len(),
+                "invalid run length"
+            );
+            out.resize(out.len() + n as usize, v);
+        }
+        ensure!(out.len() == length, "truncated chunk");
+        Ok(out)
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PackedRaster {
+    width: usize,
+    height: usize,
+    origin: [i32; 2],
+    cells: Runs,
+    #[serde(default)]
+    colors: Option<Runs>,
+    #[serde(default)]
+    trunk: Option<Runs>,
+}
+impl PackedRaster {
+    pub fn pack(r: &Raster) -> Self {
+        Self {
+            width: r.width,
+            height: r.height,
+            origin: r.origin,
+            cells: Runs::pack(r.cells.iter().map(|&v| v as u32)),
+            colors: (!r.colors.is_empty()).then(|| Runs::pack(r.colors.iter().copied())),
+            trunk: (!r.trunk.is_empty()).then(|| Runs::pack(r.trunk.iter().map(|&v| v as u32))),
+        }
+    }
+    pub fn unpack(self) -> Result<Raster> {
+        ensure!(
+            self.width > 0 && self.width <= 512 && self.height > 0 && self.height <= 512,
+            "invalid raster size"
+        );
+        let colors = self
+            .colors
+            .map(|c| c.unpack(self.width * self.height, 0xffffff))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Raster {
+            trunk: self
+                .trunk
+                .map(|t| t.unpack(self.width * self.height, 1))
+                .transpose()?
+                .unwrap_or_default()
+                .into_iter()
+                .map(|v| v as u8)
+                .collect(),
+            colors,
+            width: self.width,
+            height: self.height,
+            origin: self.origin,
+            cells: self
+                .cells
+                .unpack(self.width * self.height, 17)?
+                .into_iter()
+                .map(|v| v as u8)
+                .collect(),
+        })
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct SavedChunk {
+    key: (i32, i32),
+    cells: Runs,
+    background: Runs,
+    anchors: Runs,
+    water: Runs,
+    #[serde(default)]
+    water_motion: Option<Runs>,
+    #[serde(default)]
+    colors: Option<Runs>,
+}
+#[derive(Serialize, Deserialize)]
+pub struct Snapshot {
+    #[serde(default)]
+    map_metadata: crate::editor::MapMetadata,
+    #[serde(default)]
+    buildings: crate::buildings::Buildings,
+    #[serde(default)]
+    scenery: crate::scenery::Scenery,
+    vegetation: crate::flexible::Vegetation,
+    weather: crate::weather::Weather,
+    generator: u32,
+    seed: u32,
+    tick: u64,
+    player: [f32; 4],
+    camera: [f32; 2],
+    hp: f32,
+    breath: f32,
+    night: bool,
+    wind: f32,
+    weapon: Weapon,
+    chunks: Vec<SavedChunk>,
+    props: Vec<SavedProp>,
+    #[serde(default)]
+    sleeping_rocks: Vec<PackedRaster>,
+    #[serde(default)]
+    sleeping_grains: Vec<Grain>,
+    grains: Vec<Grain>,
+    released: Vec<ReleasedPixel>,
+    shots: Vec<Shot>,
+    charges: Vec<Charge>,
+    planted: Vec<i32>,
+    roots: Vec<Root>,
+    burning: Vec<(Fuel, f32)>,
+    #[serde(default)]
+    fire_chain_ages: Vec<(Fuel, f32)>,
+    #[serde(default)]
+    fire_energy: Vec<(Fuel, f32)>,
+    #[serde(default)]
+    coal_fraction: usize,
+    jets: Vec<Jet>,
+    burned: usize,
+    ash: usize,
+    ash_fraction: usize,
+    pours: Vec<[i32; 4]>,
+}
+impl Snapshot {
+    pub fn capture(s: &Simulation) -> Result<Self> {
+        ensure!(
+            s.world.chunks.values().all(|c| !c.water_on_gpu),
+            "water checkpoint is not complete"
+        );
+        Ok(Self {
+            map_metadata: s.map_metadata.clone(),
+            buildings: s.buildings.clone(),
+            scenery: s.scenery.clone(),
+            vegetation: s.vegetation.clone(),
+            weather: s.weather.clone(),
+            generator: GENERATOR_VERSION,
+            seed: s.world.terrain.seed,
+            tick: s.tick,
+            player: [s.player.x, s.player.y, s.player.vx, s.player.vy],
+            camera: s.camera,
+            hp: s.hp,
+            breath: s.breath,
+            night: s.night,
+            wind: s.wind,
+            weapon: s.weapon,
+            chunks: s
+                .world
+                .chunks
+                .iter()
+                .filter(|(_, c)| c.modified)
+                .map(|(&key, c)| SavedChunk {
+                    key,
+                    cells: Runs::pack(c.cells.iter().map(|&v| v as u32)),
+                    background: Runs::pack(c.background.iter().map(|&v| v as u32)),
+                    anchors: Runs::pack(c.anchors.iter().map(|&v| v as u32)),
+                    water: Runs::pack(c.water.iter().map(|v| v.to_bits())),
+                    colors: s
+                        .world
+                        .colors
+                        .get(&key)
+                        .map(|v| Runs::pack(v.iter().copied())),
+                    water_motion: s
+                        .world
+                        .water_momentum
+                        .get(&key)
+                        .map(|v| Runs::pack(v.iter().copied())),
+                })
+                .collect(),
+            props: s.physics.saved_props(),
+            sleeping_rocks: s
+                .physics
+                .debris_store
+                .rocks
+                .values()
+                .flatten()
+                .map(PackedRaster::pack)
+                .collect(),
+            sleeping_grains: s
+                .physics
+                .debris_store
+                .grains
+                .values()
+                .flatten()
+                .cloned()
+                .collect(),
+            grains: s.grains.clone(),
+            released: s.physics.released_pixels.clone(),
+            shots: s.shots.clone(),
+            charges: s.charges.clone(),
+            planted: s.forest.planted.iter().copied().collect(),
+            roots: s.forest.roots.clone(),
+            burning: s.fire.saved_sites(),
+            fire_chain_ages: s.fire.saved_chain_ages(),
+            fire_energy: s.fire.saved_energy(),
+            coal_fraction: s.fire.coal_fraction,
+            jets: s.fire.jets.clone(),
+            burned: s.fire.burned_units,
+            ash: s.fire.ash_units,
+            ash_fraction: s.fire.ash_fraction,
+            pours: s.water_pours.clone(),
+        })
+    }
+    pub fn restore(self) -> Result<Simulation> {
+        ensure!(
+            self.generator == GENERATOR_VERSION,
+            "unsupported terrain generator"
+        );
+        ensure!(
+            self.player
+                .into_iter()
+                .chain(self.camera)
+                .chain([self.hp, self.breath, self.wind])
+                .all(f32::is_finite),
+            "invalid player state"
+        );
+        ensure!(
+            self.props.len() <= MAX_BODIES
+                && self.grains.len() <= 100000
+                && self.chunks.len() <= 5120,
+            "save exceeds world limits"
+        );
+        let mut s = Simulation::new(self.seed);
+        s.world = World::new(self.seed);
+        for c in self.chunks {
+            ensure!(
+                c.key.0 >= 0 && c.key.0 < WIDTH / CHUNK && c.key.1 >= 0 && c.key.1 < HEIGHT / CHUNK,
+                "invalid chunk coordinate"
+            );
+            let water: Vec<_> = c
+                .water
+                .unpack(AREA, u32::MAX)?
+                .into_iter()
+                .map(f32::from_bits)
+                .collect();
+            ensure!(
+                water
+                    .iter()
+                    .all(|v| v.is_finite() && *v >= 0.0 && *v <= 8.0),
+                "invalid water volume"
+            );
+            if let Some(motion) = c.water_motion {
+                let data = motion.unpack(AREA * 2, u32::MAX)?;
+                ensure!(
+                    data.iter().all(|&v| f32::from_bits(v).is_finite()),
+                    "invalid fluid momentum"
+                );
+                s.world.water_momentum.insert(c.key, data);
+            }
+            let bytes = |r: Runs| -> Result<Vec<u8>> {
+                Ok(r.unpack(AREA, 17)?.into_iter().map(|v| v as u8).collect())
+            };
+            ensure!(!s.world.chunks.contains_key(&c.key), "duplicate chunk");
+            if let Some(colors) = c.colors {
+                s.world.colors.insert(c.key, colors.unpack(AREA, 0xffffff)?);
+            }
+            s.world.chunks.insert(
+                c.key,
+                Chunk {
+                    cells: bytes(c.cells)?,
+                    background: bytes(c.background)?,
+                    anchors: bytes(c.anchors)?,
+                    water,
+                    modified: true,
+                    dirty: true,
+                    water_on_gpu: false,
+                    collision_revision: [1; 16],
+                },
+            );
+        }
+        s.physics = Physics::new(self.player[0], self.player[1]);
+        for p in self.props {
+            s.physics.restore_prop(p)?;
+        }
+        for packed in self.sleeping_rocks {
+            let r = packed.unpack()?;
+            let key = World::location(r.origin[0], r.origin[1]).0;
+            s.physics.debris_store.rocks.entry(key).or_default().push(r);
+        }
+        for grain in self.sleeping_grains {
+            let key = World::location(grain.x.floor() as i32, grain.y.floor() as i32).0;
+            s.physics
+                .debris_store
+                .grains
+                .entry(key)
+                .or_default()
+                .push(grain);
+        }
+        s.teleport(self.player[0], self.player[1]);
+        s.player.vx = self.player[2];
+        s.player.vy = self.player[3];
+        s.physics
+            .restore_player_velocity(self.player[2], self.player[3]);
+        s.camera = self.camera;
+        s.world.bootstrap(s.player.x as i32, s.player.y as i32);
+        // Generation during loading runs on the loader thread, never on the render thread.
+        for cy in
+            (s.camera[1] as i32).div_euclid(CHUNK)..=(s.camera[1] as i32 + 300).div_euclid(CHUNK)
+        {
+            for cx in (s.camera[0] as i32).div_euclid(CHUNK)
+                ..=(s.camera[0] as i32 + 400).div_euclid(CHUNK)
+            {
+                if cx >= 0 && cy >= 0 && cx < WIDTH / CHUNK && cy < HEIGHT / CHUNK {
+                    s.world
+                        .chunks
+                        .entry((cx, cy))
+                        .or_insert_with(|| s.world.terrain.generate(cx, cy));
+                }
+            }
+        }
+        s.map_metadata = self.map_metadata;
+        s.buildings = self.buildings;
+        s.scenery = self.scenery;
+        s.vegetation = self.vegetation;
+        s.weather = self.weather;
+        s.tick = self.tick;
+        s.hp = self.hp;
+        s.breath = self.breath;
+        s.night = self.night;
+        s.wind = self.wind;
+        s.weapon = self.weapon;
+        s.grains = self.grains;
+        s.physics.released_pixels = self.released;
+        s.shots = self.shots;
+        s.charges = self.charges;
+        s.forest.planted = self.planted.into_iter().collect();
+        s.forest.roots = self.roots;
+        s.fire.restore_sites(self.burning);
+        ensure!(
+            self.fire_chain_ages
+                .iter()
+                .all(|(_, age)| age.is_finite() && *age >= 0.0),
+            "invalid fire chain age"
+        );
+        s.fire.restore_chain_ages(self.fire_chain_ages);
+        s.fire.restore_energy(self.fire_energy);
+        s.fire.coal_fraction = self.coal_fraction;
+        s.fire.jets = self.jets;
+        s.fire.burned_units = self.burned;
+        s.fire.ash_units = self.ash;
+        s.fire.ash_fraction = self.ash_fraction;
+        s.water_pours = self.pours;
+        Ok(s)
+    }
+    pub fn write(&self, path: &Path) -> Result<()> {
+        let data = serde_json::to_vec(self)?;
+        ensure!(data.len() as u64 <= MAX_FILE, "save too large");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let temp = path.with_extension("tmp");
+        let mut f = std::fs::File::create(&temp)?;
+        f.write_all(MAGIC)?;
+        f.write_all(&1u32.to_le_bytes())?;
+        f.write_all(&(data.len() as u64).to_le_bytes())?;
+        f.write_all(&checksum(&data).to_le_bytes())?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+        std::fs::rename(temp, path)?;
+        Ok(())
+    }
+    pub fn read(path: &Path) -> Result<Self> {
+        let mut f = std::fs::File::open(path).context("cannot open saved world")?;
+        ensure!(f.metadata()?.len() <= MAX_FILE + 28, "save too large");
+        let mut header = [0u8; 28];
+        f.read_exact(&mut header)?;
+        ensure!(
+            &header[..12] == MAGIC && u32::from_le_bytes(header[12..16].try_into()?) == 1,
+            "unsupported save format"
+        );
+        let length = u64::from_le_bytes(header[16..24].try_into()?);
+        ensure!(
+            length <= MAX_FILE && f.metadata()?.len() == length + 28,
+            "invalid save length"
+        );
+        let mut bytes = vec![0; length as usize];
+        f.read_exact(&mut bytes)?;
+        ensure!(
+            checksum(&bytes) == u32::from_le_bytes(header[24..28].try_into()?),
+            "damaged save checksum"
+        );
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+}
+fn checksum(bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .fold(2166136261, |h, b| (h ^ *b as u32).wrapping_mul(16777619))
+}
+pub fn default_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("saves/world.strata")
+}

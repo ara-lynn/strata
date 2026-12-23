@@ -1,0 +1,403 @@
+use anyhow::Result;
+use std::{num::NonZeroU64, sync::mpsc};
+
+use crate::water::GpuWater;
+pub const GAS_SIDE: u32 = 512;
+const BYTES: u64 = GAS_SIDE as u64 * GAS_SIDE as u64 * 16;
+pub use strata_native::fire::FireSource as GasSource;
+#[derive(Clone, Copy)]
+pub struct HeatFeedback {
+    pub id: u32,
+    pub heat: f32,
+    pub water: f32,
+    pub smoke: f32,
+}
+pub struct GpuGas {
+    pub field: wgpu::Buffer,
+    pub params: wgpu::Buffer,
+    scratch: wgpu::Buffer,
+    sources: wgpu::Buffer,
+    probes: wgpu::Buffer,
+    feedback: wgpu::Buffer,
+    bind: Vec<wgpu::BindGroup>,
+    advect: wgpu::ComputePipeline,
+    query: wgpu::ComputePipeline,
+    origin: [i32; 2],
+    next_origin: [i32; 2],
+    last_tick: u64,
+    tick: u64,
+    count: u32,
+    probe_ids: Vec<u32>,
+    ready: bool,
+    inflight: usize,
+    tx: mpsc::Sender<Result<Vec<HeatFeedback>, String>>,
+    rx: mpsc::Receiver<Result<Vec<HeatFeedback>, String>>,
+}
+impl GpuGas {
+    pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        (self.tx, self.rx) = mpsc::channel();
+        self.inflight = 0;
+        self.ready = false;
+        self.last_tick = 0;
+        self.tick = 0;
+        self.count = 0;
+        self.probe_ids.clear();
+        self.origin = [0; 2];
+        self.next_origin = [0; 2];
+        let mut e = device.create_command_encoder(&Default::default());
+        e.clear_buffer(&self.field, 0, None);
+        queue.submit([e.finish()]);
+    }
+    pub fn new(device: &wgpu::Device, atlas: &wgpu::Texture, water: &GpuWater) -> Self {
+        let make = |label, size, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let field = make(
+            "GPU gas",
+            BYTES,
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+        );
+        let scratch = make(
+            "GPU gas advection",
+            BYTES,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let params = make(
+            "gas parameters",
+            512,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let sources = make(
+            "gas sources",
+            1792 * 32,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let probes = make(
+            "gas probes",
+            512 * 16,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let feedback = make(
+            "gas thermal feedback",
+            512 * 16,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("gas compute"),
+            entries: &[
+                storage(0, true),
+                storage(1, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                storage(3, true),
+                storage(4, true),
+                storage(5, true),
+                storage(6, true),
+                storage(7, true),
+                storage(8, false),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(48),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fire and smoke"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("gas.wgsl").into()),
+        });
+        let pipeline = |entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let advect = pipeline("advect");
+        let query = pipeline("query");
+        let view = atlas.create_view(&Default::default());
+        let bind = (0..2)
+            .map(|i| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("gas phase"),
+                    layout: &layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: field.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: scratch.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: water.buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: water.tags.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: water.dynamic_mask.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: sources.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: probes.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: feedback.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &params,
+                                offset: i * 256,
+                                size: NonZeroU64::new(48),
+                            }),
+                        },
+                    ],
+                })
+            })
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        Self {
+            field,
+            params,
+            scratch,
+            sources,
+            probes,
+            feedback,
+            bind,
+            advect,
+            query,
+            origin: [0; 2],
+            next_origin: [0; 2],
+            last_tick: 0,
+            tick: 0,
+            count: 0,
+            probe_ids: Vec::new(),
+            ready: false,
+            inflight: 0,
+            tx,
+            rx,
+        }
+    }
+    pub fn prepare(
+        &mut self,
+        queue: &wgpu::Queue,
+        camera: [f32; 2],
+        tick: u64,
+        sources: &[GasSource],
+        probes: &[[i32; 4]],
+        wind: [f32; 2],
+    ) {
+        self.next_origin = [
+            (camera[0] as i32 - 56).div_euclid(64) * 64,
+            (camera[1] as i32 - 56).div_euclid(64) * 64,
+        ];
+        self.tick = tick;
+        self.count = sources.len().min(256) as u32;
+        let mut table = vec![
+            GasSource {
+                position: [0.0; 4],
+                flow: [0.0; 4]
+            };
+            1792
+        ];
+        let mut bins = vec![Vec::<u32>::new(); 1024];
+        for (i, source) in sources.iter().take(self.count as usize).enumerate() {
+            let mut source = *source;
+            source.position[2] = source.position[2].clamp(0.5, 12.0);
+            table[i] = source;
+            let x = source.position[0] - self.next_origin[0] as f32;
+            let y = source.position[1] - self.next_origin[1] as f32;
+            let r = source.position[2];
+            for yy in
+                (((y - r) / 16.0).floor() as i32).max(0)..=(((y + r) / 16.0).floor() as i32).min(31)
+            {
+                for xx in (((x - r) / 16.0).floor() as i32).max(0)
+                    ..=(((x + r) / 16.0).floor() as i32).min(31)
+                {
+                    bins[(yy * 32 + xx) as usize].push(i as u32);
+                }
+            }
+        }
+        let mut references = Vec::new();
+        for (i, bin) in bins.into_iter().enumerate() {
+            table[256 + i].position[0] = references.len() as f32;
+            table[256 + i].position[1] = bin.len() as f32;
+            references.extend(bin);
+        }
+        for (i, reference) in references.into_iter().enumerate() {
+            let r = &mut table[1280 + i / 8];
+            if i % 8 < 4 {
+                r.position[i % 8] = reference as f32;
+            } else {
+                r.flow[i % 8 - 4] = reference as f32;
+            }
+        }
+        queue.write_buffer(&self.sources, 0, bytemuck::cast_slice(&table));
+        let probes = &probes[..probes.len().min(512)];
+        self.probe_ids = probes.iter().map(|p| p[2] as u32).collect();
+        if !probes.is_empty() {
+            queue.write_buffer(&self.probes, 0, bytemuck::cast_slice(probes));
+        }
+        let mut bytes = [0u8; 512];
+        for phase in 0..2 {
+            let old = if phase == 0 {
+                self.origin
+            } else {
+                self.next_origin
+            };
+            let offset = phase * 256;
+            bytes[offset..offset + 16].copy_from_slice(bytemuck::cast_slice(&[
+                old[0],
+                old[1],
+                self.next_origin[0],
+                self.next_origin[1],
+            ]));
+            bytes[offset + 16..offset + 32].copy_from_slice(bytemuck::cast_slice(&[
+                if tick == self.last_tick {
+                    0.0
+                } else {
+                    1.0 / 60.0
+                },
+                tick as f32,
+                self.count as f32,
+                probes.len() as f32,
+            ]));
+            bytes[offset + 32..offset + 48]
+                .copy_from_slice(bytemuck::cast_slice(&[wind[0], wind[1], 0.0, 0.0]));
+        }
+        queue.write_buffer(&self.params, 0, &bytes);
+    }
+    pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let steps = self.tick.saturating_sub(self.last_tick).min(8);
+        let rebase = self.origin != self.next_origin;
+        for step in 0..steps.max(u64::from(rebase)) {
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("gas transport"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.advect);
+                pass.set_bind_group(0, &self.bind[usize::from(step > 0)], &[]);
+                pass.dispatch_workgroups(64, 64, 1);
+            }
+            encoder.copy_buffer_to_buffer(&self.scratch, 0, &self.field, 0, BYTES);
+        }
+        if !self.probe_ids.is_empty() && steps > 0 && self.inflight < 2 {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("material heat probes"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.query);
+            pass.set_bind_group(0, &self.bind[1], &[]);
+            pass.dispatch_workgroups((self.probe_ids.len() as u32).div_ceil(64), 1, 1);
+            self.ready = true;
+        }
+        self.origin = self.next_origin;
+        self.last_tick = self.tick;
+    }
+    pub fn request_feedback(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.ready {
+            return;
+        }
+        self.ready = false;
+        self.inflight += 1;
+        let size = self.probe_ids.len() as u64 * 16;
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("async heat feedback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.feedback, 0, &read, 0, size);
+        queue.submit([encoder.finish()]);
+        let copy = read.clone();
+        let ids = self.probe_ids.clone();
+        let tx = self.tx.clone();
+        read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let out = r.map_err(|e| e.to_string()).and_then(|()| {
+                let data = copy
+                    .slice(..)
+                    .get_mapped_range()
+                    .map_err(|e| e.to_string())?;
+                let out = data
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .zip(ids)
+                    .map(|(b, id)| HeatFeedback {
+                        id,
+                        heat: f32::from_le_bytes(b[0..4].try_into().unwrap()),
+                        water: f32::from_le_bytes(b[4..8].try_into().unwrap()),
+                        smoke: f32::from_le_bytes(b[8..12].try_into().unwrap()),
+                    })
+                    .collect();
+                drop(data);
+                copy.unmap();
+                Ok(out)
+            });
+            let _ = tx.send(out);
+        });
+    }
+    pub fn collect(&mut self) -> Result<Vec<HeatFeedback>> {
+        let mut out = Vec::new();
+        while let Ok(result) = self.rx.try_recv() {
+            self.inflight -= 1;
+            out.extend(result.map_err(anyhow::Error::msg)?);
+        }
+        Ok(out)
+    }
+}

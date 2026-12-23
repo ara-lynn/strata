@@ -1,0 +1,1124 @@
+use crate::gas::GpuGas;
+use crate::water::GpuWater;
+use anyhow::{Context, Result};
+use bytemuck::{Pod, Zeroable};
+use std::{collections::HashMap, sync::Arc};
+use strata_native::weapons::Weapon;
+use strata_native::{
+    simulation::Simulation,
+    terrain::{AREA, CHUNK},
+    world::Key,
+};
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Params {
+    camera: [f32; 4],
+    player: [f32; 4],
+    aim: [f32; 4],
+    hud: [f32; 4],
+    motion: [f32; 4],
+    actor: [f32; 4],
+    grab: [f32; 4],
+    fog_forest: [f32; 4],
+    fog_caves: [f32; 4],
+    fog_front: [f32; 4],
+    far_tags: [[i32; 4]; 64],
+}
+pub struct Renderer {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub surface: Option<wgpu::Surface<'static>>,
+    pub config: wgpu::SurfaceConfiguration,
+    pub adapter_name: String,
+    pub water: GpuWater,
+    pub gas: GpuGas,
+    pub far_layer: crate::far_layer::FarLayer,
+    sky: crate::skylight::GpuSky,
+    pub surface_relief: crate::surface::GpuSurface,
+    house_texture: wgpu::Texture,
+    house_uniform: wgpu::Buffer,
+    light_uniform: wgpu::Buffer,
+    house_revisions: Vec<(i32, i32, u64)>,
+    body_buffer: wgpu::Buffer,
+    body_pixels: wgpu::Buffer,
+    body_cache: strata_native::body_cache::BodyPixelCache,
+    body_tiles: strata_native::body_tiles::BodyTiles,
+    pipeline: wgpu::RenderPipeline,
+    particles: wgpu::RenderPipeline,
+    upscale: wgpu::RenderPipeline,
+    upscale_bind: wgpu::BindGroup,
+    output_size: wgpu::Buffer,
+    pub ui: crate::editor_ui::UiRenderer,
+    pub ui_visible: bool,
+    pub editor_light: bool,
+    pub reference_objects: bool,
+    pub reference_shading: bool,
+    virtual_view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+    grain_buffer: wgpu::Buffer,
+    atlas: wgpu::Texture,
+    slots: HashMap<Key, Key>,
+    upload: Vec<u32>,
+    visible: Vec<[f32; 4]>,
+    actor_animation: strata_native::actor::Animation,
+}
+impl Renderer {
+    pub async fn new(window: Option<Arc<Window>>) -> Result<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = window
+            .as_ref()
+            .map(|w| instance.create_surface(w.clone()))
+            .transpose()?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: surface.as_ref(),
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            })
+            .await
+            .context("No compatible GPU")?;
+        let info = adapter.get_info();
+        let adapter_name = format!("{} · {:?}", info.name, info.backend);
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("STRATA native GPU"),
+                ..Default::default()
+            })
+            .await?;
+        let config = if let Some(s) = &surface {
+            let size = window.as_ref().unwrap().inner_size();
+            let mut c = s
+                .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+                .context("Unsupported surface")?;
+            c.format = s
+                .get_capabilities(&adapter)
+                .formats
+                .into_iter()
+                .find(|f| {
+                    matches!(
+                        f,
+                        wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+                    )
+                })
+                .unwrap_or(c.format);
+            c.present_mode = wgpu::PresentMode::AutoVsync;
+            c.desired_maximum_frame_latency = 2;
+            s.configure(&device, &c);
+            c
+        } else {
+            wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                width: 800,
+                height: 600,
+                present_mode: wgpu::PresentMode::AutoVsync,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: vec![],
+                color_space: wgpu::SurfaceColorSpace::Auto,
+            }
+        };
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("8x8 resident chunk atlas"),
+            size: wgpu::Extent3d {
+                width: 1024,
+                height: 1024,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let far_layer = crate::far_layer::FarLayer::new(&device);
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame parameters"),
+            size: std::mem::size_of::<Params>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let body_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("visible rigid body instances"),
+            size: (strata_native::physics::MAX_BODIES
+                * std::mem::size_of::<strata_native::physics::BodyInstance>())
+                as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let body_pixels = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rigid fragment material rasters"),
+            size: (strata_native::body_tiles::GPU_WORDS * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let water = GpuWater::new(&device, &atlas, &body_buffer, &body_pixels);
+        let gas = GpuGas::new(&device, &atlas, &water);
+        let sky = crate::skylight::GpuSky::new(&device, &atlas, &water.tags);
+        let surface_relief = crate::surface::GpuSurface::new(&device, &atlas, &water.tags);
+        let grain_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("visible debris instances"),
+            size: 65536 * 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let actor = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Guide pixel actor atlas"),
+            contents: bytemuck::cast_slice(&strata_native::actor::atlas()),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let house_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("building structure, rear wall, facade, doors"),
+            size: wgpu::Extent3d {
+                width: 192,
+                height: 128,
+                depth_or_array_layers: 8,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        let house_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("building placement and occupancy"),
+            size: 256,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let light_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("point light sources"),
+            size: 528,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world bindings"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 18,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 16,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 17,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(2080),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 14,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 15,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(48),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("world"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(
+                        &far_layer.atlas.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::TextureView(
+                        &surface_relief.field.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &surface_relief.params,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(2080),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::TextureView(
+                        &sky.field.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: sky.params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: light_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(
+                        &house_texture.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: house_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: actor.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: gas.field.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &gas.params,
+                        offset: 256,
+                        size: std::num::NonZeroU64::new(48),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: body_pixels.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &atlas.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: grain_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: water.buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: water.tags.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: body_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: water.dynamic_mask.as_entire_binding(),
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("native pixel world"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "{}\n{}\n{}\n{}\n{}",
+                    include_str!("body-common.wgsl"),
+                    include_str!("rock.wgsl"),
+                    include_str!("cloud.wgsl"),
+                    include_str!("background.wgsl"),
+                    include_str!("render.wgsl")
+                )
+                .into(),
+            ),
+        });
+        let make = |label, vertex, fragment| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: config.format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make("terrain and lighting", "vertex", "fragment");
+        let particles = make("pixel debris", "particle_vertex", "particle_fragment");
+        // Shade exactly 400×300 pixels, regardless of Retina/fullscreen window size.
+        let virtual_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("400x300 virtual framebuffer"),
+            size: wgpu::Extent3d {
+                width: 400,
+                height: 300,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: config.format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let virtual_view = virtual_texture.create_view(&Default::default());
+        let output_size = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("presentation size"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("nearest pixel presentation"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("present.wgsl").into()),
+        });
+        let upscale = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("integer upscale"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let upscale_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("presentation"),
+            layout: &upscale.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&virtual_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: output_size.as_entire_binding(),
+                },
+            ],
+        });
+        queue.write_buffer(
+            &output_size,
+            0,
+            bytemuck::cast_slice(&[
+                config.width as f32,
+                config.height as f32,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                config.width as f32,
+                config.height as f32,
+            ]),
+        );
+        let ui = crate::editor_ui::UiRenderer::new(&device, &queue, config.format);
+        Ok(Self {
+            ui,
+            ui_visible: false,
+            editor_light: false,
+            reference_objects: false,
+            reference_shading: false,
+            device,
+            queue,
+            surface,
+            config,
+            adapter_name,
+            water,
+            gas,
+            sky,
+            surface_relief,
+            actor_animation: Default::default(),
+            house_texture,
+            house_uniform,
+            light_uniform,
+            house_revisions: Vec::new(),
+            body_buffer,
+            body_pixels,
+            body_cache: Default::default(),
+            far_layer,
+            body_tiles: Default::default(),
+            pipeline,
+            particles,
+            upscale,
+            upscale_bind,
+            output_size,
+            virtual_view,
+            bind,
+            uniform,
+            grain_buffer,
+            atlas,
+            slots: HashMap::new(),
+            upload: vec![0; AREA * 4],
+            visible: Vec::with_capacity(24000),
+        })
+    }
+    pub fn resize(&mut self, w: u32, h: u32) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        self.config.width = w;
+        self.config.height = h;
+        self.queue.write_buffer(
+            &self.output_size,
+            0,
+            bytemuck::cast_slice(&[w as f32, h as f32, 0.0, 0.0, 0.0, 0.0, w as f32, h as f32]),
+        );
+        if let Some(s) = &self.surface {
+            s.configure(&self.device, &self.config);
+        }
+    }
+    pub fn set_viewport(&self, rect: [f32; 4]) {
+        self.queue.write_buffer(
+            &self.output_size,
+            0,
+            bytemuck::cast_slice(&[
+                self.config.width as f32,
+                self.config.height as f32,
+                0.0,
+                0.0,
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+            ]),
+        );
+    }
+    pub fn reset_world(&mut self) {
+        self.slots.clear();
+        self.far_layer.reset();
+        self.body_cache.clear();
+        self.house_revisions.clear();
+        self.water.reset(&self.device, &self.queue);
+        self.gas.reset(&self.device, &self.queue);
+        self.sky.reset();
+        self.surface_relief.reset();
+        self.actor_animation = Default::default();
+    }
+    pub fn prepare(&mut self, sim: &mut Simulation, aim: [f32; 2], seconds: f32) -> Result<()> {
+        self.far_layer.prepare(&self.queue, sim);
+        self.water.collect(&self.device, &mut sim.world)?;
+        for sample in self.gas.collect()? {
+            sim.fire
+                .feedback(sample.id, sample.heat, sample.water, sample.smoke);
+        }
+        for sample in self.water.collect_feedback()? {
+            sim.physics.accept_fluid(sample);
+        }
+        let bodies = sim
+            .physics
+            .render_data_cached(sim.camera, &mut self.body_cache);
+        for (offset, pixels) in &self.body_cache.uploads {
+            self.queue.write_buffer(
+                &self.body_pixels,
+                (*offset * 4) as u64,
+                bytemuck::cast_slice(pixels),
+            );
+        }
+        self.body_tiles.update(&bodies, sim.camera);
+        if self.reference_objects {
+            // Diagnostic oracle: give every screen tile the entire sorted list.
+            self.body_tiles.words.clear();
+            for _ in 0..475 {
+                self.body_tiles
+                    .words
+                    .extend_from_slice(&[950, bodies.len() as u32]);
+            }
+            self.body_tiles.words.extend(0..bodies.len() as u32);
+        }
+        if self.reference_objects || self.reference_shading {
+            for header in self.body_tiles.words[..950].as_chunks_mut::<2>().0 {
+                header[1] |= 0x80000000;
+            }
+        }
+        self.queue.write_buffer(
+            &self.body_pixels,
+            (strata_native::physics::MAX_BODY_PIXELS * 4) as u64,
+            bytemuck::cast_slice(&self.body_tiles.words),
+        );
+        if !bodies.is_empty() {
+            self.queue
+                .write_buffer(&self.body_buffer, 0, bytemuck::cast_slice(&bodies));
+        }
+        let mut sources = sim.effects.lights(sim.camera);
+        let budget = 16 - sources.len();
+        sources.extend(
+            sim.scenery
+                .light_data(&sim.physics, sim.camera)
+                .into_iter()
+                .take(budget),
+        );
+        // Merge nearby burning cells into a few visible light sources.
+        let mut bins = std::collections::HashSet::new();
+        for flame in &sim.fire.sources {
+            if sources.len() >= 16 || bins.len() >= 4 {
+                break;
+            }
+            let [x, y, _, heat] = flame.position;
+            if heat < 0.3
+                || x < sim.camera[0] - 64.0
+                || x > sim.camera[0] + 464.0
+                || y < sim.camera[1] - 64.0
+                || y > sim.camera[1] + 364.0
+            {
+                continue;
+            }
+            if bins.insert(((x / 32.0) as i32, (y / 32.0) as i32)) {
+                sources.push([x, y, 65.0, heat * 2.2, 1.0, 0.37, 0.08, 2.0]);
+            }
+        }
+        let mut lighting = [0.0f32; 132];
+        lighting[0] = sources.len() as f32;
+        for (i, source) in sources.iter().enumerate() {
+            lighting[4 + i * 8..12 + i * 8].copy_from_slice(source);
+        }
+        self.queue
+            .write_buffer(&self.light_uniform, 0, bytemuck::cast_slice(&lighting));
+        let mut houses = [[0.0f32; 8]; 8];
+        for (index, h) in sim.buildings.houses.iter().take(8).enumerate() {
+            houses[index] = [
+                h.x as f32,
+                h.y as f32,
+                h.plan.width as f32,
+                h.plan.height as f32,
+                if h.plan.plane == strata_native::buildings::Plane::Background {
+                    1.0
+                } else {
+                    0.0
+                },
+                if h.entered { 1.0 } else { 0.0 },
+                if h.ruined { 1.0 } else { 0.0 },
+                h.plan.floor as f32,
+            ];
+            let key = (h.x, h.y, h.revision);
+            if self.house_revisions.get(index) != Some(&key) {
+                let bytes = sim.buildings.texture(index);
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.house_texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: index as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &bytes,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(192 * 4),
+                        rows_per_image: Some(128),
+                    },
+                    wgpu::Extent3d {
+                        width: 192,
+                        height: 128,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                if index >= self.house_revisions.len() {
+                    self.house_revisions.push(key);
+                } else {
+                    self.house_revisions[index] = key;
+                }
+            }
+        }
+        self.queue
+            .write_buffer(&self.house_uniform, 0, bytemuck::cast_slice(&houses));
+        let fog = &sim.map_metadata.fog;
+        let p = Params {
+            far_tags: self.far_layer.tags,
+            fog_forest: fog.forest.color_gpu(),
+            fog_caves: fog.caves.color_gpu(),
+            fog_front: [
+                fog.forest.front.clamp(0.0, 0.95),
+                fog.caves.front.clamp(0.0, 0.95),
+                0.0,
+                0.0,
+            ],
+            grab: sim
+                .physics
+                .grab_info()
+                .map_or([0.0; 4], |(id, q)| [q[0], q[1], 1.0, id as f32]),
+            camera: [sim.camera[0], sim.camera[1], 400.0, 300.0],
+            actor: [
+                self.actor_animation.frame(&sim.player, sim.tool_animation) as f32,
+                strata_native::actor::WIDTH as f32,
+                if self.editor_light {
+                    -2.0
+                } else if self.ui_visible {
+                    -1.0
+                } else {
+                    20.0
+                },
+                28.0,
+            ],
+            player: [
+                sim.player.x,
+                sim.player.y,
+                if sim.night { 1.0 } else { 0.0 },
+                seconds,
+            ],
+            aim: [
+                aim[0],
+                aim[1],
+                bodies.len() as f32,
+                sim.buildings.houses.len().min(8) as f32,
+            ],
+            hud: [
+                sim.hp,
+                Weapon::ALL.iter().position(|&w| w == sim.weapon).unwrap() as f32,
+                sim.tool_animation,
+                sim.breath,
+            ],
+            motion: [
+                sim.player.vx,
+                sim.player.vy,
+                if sim.player.grounded { 1.0 } else { 0.0 },
+                ((sim.player.y - sim.world.terrain.surface(sim.player.x as i32) as f32 + 8.0)
+                    / 24.0)
+                    .clamp(0.0, 1.0),
+            ],
+        };
+        self.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&p));
+        let cx = (sim.camera[0] as i32).div_euclid(CHUNK);
+        let cy = (sim.camera[1] as i32).div_euclid(CHUNK);
+        for y in cy - 1..=cy + 3 {
+            for x in cx - 1..=cx + 4 {
+                let key = (x, y);
+                self.water
+                    .sync_slot(&self.device, &self.queue, &mut sim.world, key);
+                let slot = (x.rem_euclid(8), y.rem_euclid(8));
+                let changed = self.slots.get(&slot) != Some(&key);
+                if let Some(chunk) = sim.world.chunks.get_mut(&key) {
+                    if !changed && !chunk.dirty {
+                        continue;
+                    }
+                    for i in 0..AREA {
+                        self.upload[i * 4] = chunk.cells[i] as u32;
+                        self.upload[i * 4 + 1] = chunk.background[i] as u32;
+                        self.upload[i * 4 + 2] = sim.world.colors.get(&key).map_or(0, |c| c[i]);
+                        self.upload[i * 4 + 3] = chunk.anchors[i] as u32;
+                    }
+                    chunk.dirty = false;
+                } else {
+                    if !changed {
+                        continue;
+                    }
+                    self.upload.fill(0);
+                }
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.atlas,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: (slot.0 * CHUNK) as u32,
+                            y: (slot.1 * CHUNK) as u32,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&self.upload),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(CHUNK as u32 * 16),
+                        rows_per_image: Some(CHUNK as u32),
+                    },
+                    wgpu::Extent3d {
+                        width: CHUNK as u32,
+                        height: CHUNK as u32,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.slots.insert(slot, key);
+            }
+        }
+        self.water.prepare(
+            &self.queue,
+            sim.camera,
+            sim.tick,
+            &mut sim.water_pours,
+            &bodies,
+        );
+        self.gas.prepare(
+            &self.queue,
+            sim.camera,
+            sim.tick,
+            &sim.fire.sources,
+            &sim.fire.probes,
+            [sim.wind, 0.0],
+        );
+        self.sky.prepare(&self.queue, sim);
+        self.surface_relief.prepare(&self.queue, sim);
+        self.visible.clear();
+        self.visible
+            .extend(sim.vegetation.pixels(sim.camera, &sim.world));
+        sim.weather.write_pixels(sim.camera, &mut self.visible);
+        self.visible.extend(
+            sim.grass
+                .pixels(&sim.world, &sim.physics, sim.camera, sim.tick),
+        );
+        for g in &sim.grains {
+            if g.x >= sim.camera[0]
+                && g.x < sim.camera[0] + 400.0
+                && g.y >= sim.camera[1]
+                && g.y < sim.camera[1] + 300.0
+            {
+                self.visible.push([
+                    g.x,
+                    g.y,
+                    g.mat as f32,
+                    if g.mat == 17 {
+                        g.burning
+                    } else if g.color != 0 {
+                        g.color as f32
+                    } else {
+                        (g.seed % 4) as f32
+                    },
+                ]);
+            }
+        }
+        for s in &sim.sparks {
+            if s.x >= sim.camera[0]
+                && s.x < sim.camera[0] + 400.0
+                && s.y >= sim.camera[1]
+                && s.y < sim.camera[1] + 300.0
+            {
+                self.visible.push([s.x, s.y, s.kind as f32, s.life]);
+                if s.kind == 49 {
+                    for n in 1..=2 {
+                        let t = n as f32 * 0.009;
+                        let x = s.x - s.vx * t;
+                        let y = s.y - s.vy * t;
+                        if x >= sim.camera[0]
+                            && x < sim.camera[0] + 400.0
+                            && y >= sim.camera[1]
+                            && y < sim.camera[1] + 300.0
+                        {
+                            self.visible
+                                .push([x, y, 49.0, s.life * (1.0 - n as f32 * 0.28)]);
+                        }
+                    }
+                }
+            }
+        }
+        for s in &sim.shots {
+            self.visible.push([
+                s.x,
+                s.y,
+                if s.kind == strata_native::weapons::Weapon::MachineGun {
+                    50.0
+                } else {
+                    51.0
+                },
+                1.0,
+            ]);
+        }
+        for c in &sim.charges {
+            self.visible.push([c.x, c.y, 52.0, 1.0]);
+        }
+        self.visible.truncate(65536);
+        if !self.visible.is_empty() {
+            self.queue
+                .write_buffer(&self.grain_buffer, 0, bytemuck::cast_slice(&self.visible));
+        }
+        Ok(())
+    }
+    pub fn draw(&mut self, target: &wgpu::TextureView) -> wgpu::CommandBuffer {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.water.encode(&mut encoder);
+        self.gas.encode(&mut encoder);
+        self.sky.encode(&mut encoder);
+        self.surface_relief.encode(&mut encoder);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("native frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.virtual_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.pipeline);
+            pass.draw(0..3, 0..1);
+            if !self.visible.is_empty() {
+                pass.set_pipeline(&self.particles);
+                pass.draw(0..6, 0..self.visible.len() as u32);
+            }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nearest upscale to window"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.upscale);
+            pass.set_bind_group(0, &self.upscale_bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        if self.ui_visible {
+            self.ui.draw(&mut encoder, target);
+        }
+        encoder.finish()
+    }
+    pub fn present(&mut self) -> Result<()> {
+        let s = self.surface.as_ref().context("no window surface")?;
+        let frame = match s.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                s.configure(&self.device, &self.config);
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                self.water.encode(&mut encoder);
+                self.gas.encode(&mut encoder);
+                self.sky.encode(&mut encoder);
+                self.submit(encoder.finish());
+                return Ok(());
+            }
+            e => anyhow::bail!("Surface needs recovery: {e:?}"),
+        };
+        let command = self.draw(&frame.texture.create_view(&Default::default()));
+        self.submit(command);
+        self.queue.present(frame);
+        Ok(())
+    }
+    pub fn submit(&mut self, command: wgpu::CommandBuffer) {
+        self.queue.submit([command]);
+        self.water.request_feedback(&self.device, &self.queue);
+        self.gas.request_feedback(&self.device, &self.queue);
+    }
+}

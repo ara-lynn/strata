@@ -1,0 +1,221 @@
+//! Cached, geometry-derived platform depth/normal and rear-shoulder data.
+use strata_native::simulation::Simulation;
+type Key = ([i32; 2], u32, Vec<(strata_native::world::Key, [u64; 16])>);
+const PASSES: [i32; 8] = [0, 32, 16, 8, 4, 2, 1, 1];
+const STRIDE: u64 = 2304;
+pub struct GpuSurface {
+    pub field: wgpu::Texture,
+    pub params: wgpu::Buffer,
+    bind: Vec<wgpu::BindGroup>,
+    pipelines: [wgpu::ComputePipeline; 2],
+    key: Option<Key>,
+    pending: bool,
+}
+impl GpuSurface {
+    pub fn new(device: &wgpu::Device, terrain: &wgpu::Texture, tags: &wgpu::Buffer) -> Self {
+        let texture = |label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: 512,
+                    height: 512,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg32Uint,
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let field = texture("cached platform distance and shoulder metadata");
+        let scratch = texture("surface jump flood scratch");
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("surface origin, jumps and geological profile"),
+            size: STRIDE * PASSES.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let tex = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("surface distance compute"),
+            entries: &[
+                tex(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                tex(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rg32Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(2080),
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("platform depth and rounded cave shoulders"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("surface.wgsl").into()),
+        });
+        let pipelines = ["seed", "jump"].map(|entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pl),
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        let tv = terrain.create_view(&Default::default());
+        let views = [
+            field.create_view(&Default::default()),
+            scratch.create_view(&Default::default()),
+        ];
+        let bind = (0..PASSES.len())
+            .map(|i| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("surface jump phase"),
+                    layout: &layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&tv),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: tags.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&views[1 - i % 2]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&views[i % 2]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &params,
+                                offset: i as u64 * STRIDE,
+                                size: std::num::NonZeroU64::new(2080),
+                            }),
+                        },
+                    ],
+                })
+            })
+            .collect();
+        // Eight passes finish in scratch. Expose that texture to the render pass.
+        Self {
+            field: scratch,
+            params,
+            bind,
+            pipelines,
+            key: None,
+            pending: false,
+        }
+    }
+    pub fn reset(&mut self) {
+        self.key = None;
+    }
+    pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation) {
+        let origin = [
+            (sim.camera[0] as i32).div_euclid(16) * 16 - 48,
+            (sim.camera[1] as i32).div_euclid(16) * 16 - 64,
+        ];
+        let mut rev: Vec<_> = sim
+            .world
+            .chunks
+            .iter()
+            .filter(|&(&(x, y), _)| {
+                x * 128 < origin[0] + 512
+                    && x * 128 + 128 > origin[0]
+                    && y * 128 < origin[1] + 512
+                    && y * 128 + 128 > origin[1]
+            })
+            .map(|(&k, c)| (k, c.collision_revision))
+            .collect();
+        rev.sort_unstable_by_key(|(k, _)| *k);
+        let key = (origin, sim.world.terrain.seed, rev);
+        self.pending |= self.key.as_ref() != Some(&key);
+        if self.pending {
+            let profile: Vec<f32> = (0..512)
+                .map(|x| sim.world.terrain.surface(origin[0] + x) as f32)
+                .collect();
+            let mut bytes = vec![0u8; (STRIDE * PASSES.len() as u64) as usize];
+            for (i, &jump) in PASSES.iter().enumerate() {
+                let start = i * STRIDE as usize;
+                bytes[start..start + 16].copy_from_slice(bytemuck::cast_slice(&[
+                    origin[0],
+                    origin[1],
+                    sim.world.terrain.seed as i32,
+                    0,
+                ]));
+                bytes[start + 16..start + 32].copy_from_slice(bytemuck::cast_slice(&[
+                    jump as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                ]));
+                bytes[start + 32..start + 2080].copy_from_slice(bytemuck::cast_slice(&profile));
+            }
+            queue.write_buffer(&self.params, 0, &bytes);
+            self.key = Some(key);
+        }
+    }
+    pub fn encode(&mut self, e: &mut wgpu::CommandEncoder) {
+        if !self.pending {
+            return;
+        }
+        for i in 0..PASSES.len() {
+            let mut p = e.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cached platform depth"),
+                timestamp_writes: None,
+            });
+            p.set_pipeline(&self.pipelines[usize::from(i > 0)]);
+            p.set_bind_group(0, &self.bind[i], &[]);
+            p.dispatch_workgroups(64, 64, 1);
+        }
+        self.pending = false;
+    }
+}

@@ -1,0 +1,91 @@
+//! Rebuilt after body motion/destruction; immutable during the particle phase.
+//! Buckets preserve prop order, including which moving surface wins a contact.
+use crate::physics::{PX, Physics};
+use std::collections::HashMap;
+const SIDE: f32 = 32.0;
+pub trait SolidQuery {
+    fn point_solid(&self, x: f32, y: f32) -> bool;
+}
+impl SolidQuery for Physics {
+    fn point_solid(&self, x: f32, y: f32) -> bool {
+        Physics::point_solid(self, x, y)
+    }
+}
+#[derive(Default)]
+pub struct ParticleIndex {
+    bins: HashMap<(i32, i32), Vec<usize>>,
+}
+pub struct ParticleContacts<'a> {
+    index: &'a ParticleIndex,
+    physics: &'a Physics,
+}
+impl ParticleIndex {
+    pub fn rebuild(&mut self, physics: &Physics) {
+        for bin in self.bins.values_mut() {
+            bin.clear();
+        }
+        for (i, p) in physics.props.iter().enumerate() {
+            if p.passable || !p.physics_enabled {
+                continue;
+            }
+            let b = &physics.scene.bodies[p.handle];
+            let t = b.translation() * PX;
+            // Match both reference narrow-phase bounds, including deformation
+            // and the 1.5px moving-surface contact probes.
+            let extent = ((p.size[0] + p.size[1]) * 0.5
+                + p.skeleton.as_ref().map_or(0.0, |r| r.displacement_extent())
+                + 1.0)
+                .max(p.size[0].hypot(p.size[1]) * 0.5 + 2.0);
+            let min = (
+                ((t.x - extent) / SIDE).floor() as i32,
+                ((t.y - extent) / SIDE).floor() as i32,
+            );
+            let max = (
+                ((t.x + extent) / SIDE).floor() as i32,
+                ((t.y + extent) / SIDE).floor() as i32,
+            );
+            for y in min.1..=max.1 {
+                for x in min.0..=max.0 {
+                    self.bins.entry((x, y)).or_default().push(i);
+                }
+            }
+        }
+        self.bins.retain(|_, bin| !bin.is_empty());
+    }
+    pub fn contacts<'a>(&'a self, physics: &'a Physics) -> ParticleContacts<'a> {
+        ParticleContacts {
+            index: self,
+            physics,
+        }
+    }
+}
+impl ParticleContacts<'_> {
+    fn candidates(&self, x: f32, y: f32) -> &[usize] {
+        self.index
+            .bins
+            .get(&(((x / SIDE).floor() as i32), ((y / SIDE).floor() as i32)))
+            .map_or(&[], Vec::as_slice)
+    }
+    pub fn rain_solid(&self, x: f32, y: f32) -> bool {
+        self.candidates(x, y).iter().any(|&i| {
+            let p = &self.physics.props[i];
+            p.render_layer() == 0 && self.physics.prop_solid(p, x, y, false)
+        })
+    }
+    pub fn contact_velocity(&self, x: f32, y: f32) -> Option<[f32; 2]> {
+        self.candidates(x, y).iter().find_map(|&i| {
+            self.physics
+                .prop_contact_velocity(&self.physics.props[i], x, y)
+        })
+    }
+    pub fn moving_contact(&self, x: f32, y: f32) -> bool {
+        self.contact_velocity(x, y).is_some()
+    }
+}
+impl SolidQuery for ParticleContacts<'_> {
+    fn point_solid(&self, x: f32, y: f32) -> bool {
+        self.candidates(x, y)
+            .iter()
+            .any(|&i| self.physics.prop_solid(&self.physics.props[i], x, y, false))
+    }
+}

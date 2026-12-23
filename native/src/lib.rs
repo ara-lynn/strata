@@ -1,0 +1,52 @@
+pub mod actor;
+pub mod buildings;
+pub mod fire;
+pub mod flexible;
+pub mod fracture;
+pub mod granular;
+pub mod noise;
+pub mod physics;
+pub mod save;
+pub mod scenery;
+pub mod simulation;
+pub mod terrain;
+pub mod vegetation;
+pub mod weapons;
+pub mod weather;
+pub mod world;
+
+pub mod branches;
+
+pub mod effects;
+
+pub mod tree_art;
+
+pub mod grass;
+
+pub mod skeleton;
+
+mod drag;
+
+pub mod conifer;
+
+pub mod outcrops;
+
+mod rock_art;
+
+pub mod debris_store;
+
+pub mod editor;
+
+pub mod body_cache;
+
+pub mod body_tiles;
+
+pub mod particle_contacts;
+
+pub mod particle_rates;
+
+mod fire_spread;
+
+pub mod fog;
+
+pub mod far_plan;
