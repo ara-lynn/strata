@@ -1,11 +1,11 @@
-//! Generator version 2: same seed, material IDs and 128×128 cells as chunk-terrain.js.
+//! World-coordinate terrain; version 2 remains available for save migration.
 use crate::noise::Noise;
 pub const CHUNK: i32 = 128;
 pub const AREA: usize = (CHUNK * CHUNK) as usize;
 pub const WIDTH: i32 = 16384;
 pub const HEIGHT: i32 = 5120;
 pub const SKY: i32 = 1024;
-pub const GENERATOR_VERSION: u32 = 2;
+pub const GENERATOR_VERSION: u32 = 3;
 
 pub struct Chunk {
     pub cells: Vec<u8>,
@@ -28,6 +28,7 @@ pub struct Terrain {
     pub seed: u32,
     n: Noise,
     d: Noise,
+    version: u32,
 }
 impl Terrain {
     pub fn new(seed: u32) -> Self {
@@ -35,18 +36,40 @@ impl Terrain {
             seed,
             n: Noise(seed),
             d: Noise(seed ^ 0x51f15e),
+            version: GENERATOR_VERSION,
         }
+    }
+    pub fn with_version(seed: u32, version: u32) -> Option<Self> {
+        matches!(version, 2 | GENERATOR_VERSION).then_some(Self {
+            version,
+            ..Self::new(seed)
+        })
     }
     pub fn surface(self, x: i32) -> i32 {
         let x = x as f64;
-        let y = if self.n.sample(x * 0.0009, 81.0) > -0.12 {
+        let biome = self.n.sample(x * 0.0009, 81.0);
+        let forest = || {
             156.0
                 + SKY as f64
                 + self.n.fbm(x * 0.0018, 5.0, 2) * 15.0
                 + self.n.sample(x * 0.006, 19.0) * 3.0
                 + self.d.sample(x * 0.035, 13.0) * 0.65
+        };
+        let clearing = || 156.0 + SKY as f64 + self.n.sample(x * 0.003, 8.0) * 3.0;
+        let y = if self.version == 2 {
+            if biome > -0.12 { forest() } else { clearing() }
         } else {
-            156.0 + SKY as f64 + self.n.sample(x * 0.003, 8.0) * 3.0
+            // A hard biome switch moved every geological horizon at once.
+            // Blend before quantisation, independent of chunk coordinates.
+            let t = ((biome + 0.20) / 0.16).clamp(0.0, 1.0);
+            if t == 0.0 {
+                clearing()
+            } else if t == 1.0 {
+                forest()
+            } else {
+                let flat = clearing();
+                flat + (forest() - flat) * t * t * (3.0 - 2.0 * t)
+            }
         };
         y.floor() as i32
     }
@@ -145,6 +168,9 @@ impl Terrain {
         false
     }
     pub fn generate(self, cx: i32, cy: i32) -> Chunk {
+        self.generate_at(cx * CHUNK, cy * CHUNK)
+    }
+    fn generate_at(self, ox: i32, oy: i32) -> Chunk {
         let mut out = Chunk {
             cells: vec![0; AREA],
             background: vec![0; AREA],
@@ -155,8 +181,6 @@ impl Terrain {
             water_on_gpu: false,
             collision_revision: [0; 16],
         };
-        let ox = cx * CHUNK;
-        let oy = cy * CHUNK;
         let columns: Vec<_> = (0..CHUNK).map(|x| self.column(ox + x)).collect();
         if oy + CHUNK <= columns.iter().map(|c| c.s).min().unwrap() {
             return out;
@@ -175,9 +199,13 @@ impl Terrain {
         for x in 0..CHUNK {
             let gx = ox + x;
             let c = &columns[x as usize];
+            let scree_y = if self.version == 2 {
+                oy.div_euclid(CHUNK) as f64
+            } else {
+                c.s as f64 / CHUNK as f64
+            };
             let scree = (1.0
-                + ((self.n.sample(gx as f64 * 0.026 + 71.0, cy as f64 * 0.31) + 0.25) * 2.2)
-                    .floor())
+                + ((self.n.sample(gx as f64 * 0.026 + 71.0, scree_y * 0.31) + 0.25) * 2.2).floor())
             .clamp(0.0, 3.0) as usize;
             for y in 0..CHUNK {
                 let gy = oy + y;
@@ -231,5 +259,43 @@ impl Terrain {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn generation_does_not_depend_on_where_the_chunk_is_cut() {
+        for seed in [137, 4, 42] {
+            let terrain = Terrain::new(seed);
+            for (ox, oy) in [(255, 1151), (307, 1271), (8187, 1519)] {
+                let shifted = terrain.generate_at(ox, oy);
+                let mut chunks = std::collections::HashMap::new();
+                for cy in oy / CHUNK..=(oy + CHUNK - 1) / CHUNK {
+                    for cx in ox / CHUNK..=(ox + CHUNK - 1) / CHUNK {
+                        chunks.insert((cx, cy), terrain.generate(cx, cy));
+                    }
+                }
+                for y in 0..CHUNK {
+                    for x in 0..CHUNK {
+                        let (gx, gy) = (ox + x, oy + y);
+                        let c = &chunks[&(gx / CHUNK, gy / CHUNK)];
+                        let i = (y * CHUNK + x) as usize;
+                        let j = ((gy % CHUNK) * CHUNK + gx % CHUNK) as usize;
+                        assert_eq!(
+                            (
+                                shifted.cells[i],
+                                shifted.background[i],
+                                shifted.water[i],
+                                shifted.anchors[i]
+                            ),
+                            (c.cells[j], c.background[j], c.water[j], c.anchors[j]),
+                            "seed {seed}, world {gx},{gy}: chunk-dependent generation"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

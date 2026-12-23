@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use strata_native::{
     noise::Noise,
-    terrain::{CHUNK, GENERATOR_VERSION, HEIGHT, Terrain, WIDTH},
+    terrain::{CHUNK, HEIGHT, Terrain, WIDTH},
     world::World,
 };
 #[derive(Deserialize)]
@@ -39,12 +39,11 @@ fn hash(bytes: impl IntoIterator<Item = u8>) -> u32 {
 #[test]
 fn generated_chunks_are_byte_compatible_with_javascript() {
     let f: Fixture = serde_json::from_str(include_str!("terrain-compat.json")).unwrap();
-    assert_eq!(
-        (f.version, f.width, f.height),
-        (GENERATOR_VERSION, WIDTH, HEIGHT)
-    );
+    assert_eq!((f.version, f.width, f.height), (2, WIDTH, HEIGHT));
     for c in f.chunks {
-        let chunk = Terrain::new(c.seed).generate(c.cx, c.cy);
+        let chunk = Terrain::with_version(c.seed, f.version)
+            .unwrap()
+            .generate(c.cx, c.cy);
         let actual = (
             hash(chunk.cells),
             hash(chunk.background),

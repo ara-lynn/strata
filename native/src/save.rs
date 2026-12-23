@@ -239,9 +239,9 @@ impl Snapshot {
             pours: s.water_pours.clone(),
         })
     }
-    pub fn restore(self) -> Result<Simulation> {
+    pub fn restore(mut self) -> Result<Simulation> {
         ensure!(
-            self.generator == GENERATOR_VERSION,
+            crate::terrain::Terrain::with_version(self.seed, self.generator).is_some(),
             "unsupported terrain generator"
         );
         ensure!(
@@ -292,19 +292,73 @@ impl Snapshot {
             if let Some(colors) = c.colors {
                 s.world.colors.insert(c.key, colors.unpack(AREA, 0xffffff)?);
             }
-            s.world.chunks.insert(
-                c.key,
-                Chunk {
-                    cells: bytes(c.cells)?,
-                    background: bytes(c.background)?,
-                    anchors: bytes(c.anchors)?,
-                    water,
-                    modified: true,
-                    dirty: true,
-                    water_on_gpu: false,
-                    collision_revision: [1; 16],
-                },
-            );
+            let mut chunk = Chunk {
+                cells: bytes(c.cells)?,
+                background: bytes(c.background)?,
+                anchors: bytes(c.anchors)?,
+                water,
+                modified: true,
+                dirty: true,
+                water_on_gpu: false,
+                collision_revision: [1; 16],
+            };
+            if self.generator != GENERATOR_VERSION {
+                let old = crate::terrain::Terrain::with_version(self.seed, self.generator)
+                    .unwrap()
+                    .generate(c.key.0, c.key.1);
+                let new = s.world.terrain.generate(c.key.0, c.key.1);
+                for i in 0..AREA {
+                    // Rebase generated cells, never a dug hole, placed material,
+                    // coloured/scorched pixel or an edited pool of water.
+                    let colored = s
+                        .world
+                        .colors
+                        .get(&c.key)
+                        .is_some_and(|colors| colors[i] != 0);
+                    let edited_water = chunk.water[i] != old.water[i];
+                    if chunk.cells[i] == old.cells[i]
+                        && !colored
+                        && !(edited_water && chunk.water[i] > 0.0)
+                    {
+                        chunk.cells[i] = new.cells[i];
+                        if !edited_water {
+                            chunk.water[i] = new.water[i];
+                        }
+                        if chunk.anchors[i] == old.anchors[i] {
+                            chunk.anchors[i] = new.anchors[i];
+                        }
+                    }
+                    if chunk.background[i] == old.background[i] {
+                        chunk.background[i] = new.background[i];
+                    }
+                }
+            }
+            s.world.chunks.insert(c.key, chunk);
+        }
+        if self.generator != GENERATOR_VERSION {
+            let old = crate::terrain::Terrain::with_version(self.seed, self.generator).unwrap();
+            for root in &mut self.roots {
+                let x = root.x as i32;
+                if (root.y - old.surface(x) as f32).abs() < 0.5
+                    && let Some(p) = self.props.iter_mut().find(|p| {
+                        p.id == root.id
+                            && p.passable
+                            && p.fixed
+                            && p.kind == crate::physics::BodyKind::Tree
+                    })
+                {
+                    let delta = s.world.terrain.surface(x) - old.surface(x);
+                    root.y += delta as f32;
+                    p.position[1] += delta as f32;
+                    if let Some(r) = &mut p.raster {
+                        r.origin[1] += delta;
+                    }
+                }
+            }
+            let x = self.player[0] as i32;
+            if (self.player[1] + 19.0 - old.surface(x) as f32).abs() < 2.0 {
+                self.player[1] += (s.world.terrain.surface(x) - old.surface(x)) as f32;
+            }
         }
         s.physics = Physics::new(self.player[0], self.player[1]);
         for p in self.props {
