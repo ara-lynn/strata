@@ -551,10 +551,11 @@ if !tile_reference{break;}}}
 struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) @interpolate(flat) leaf:u32, @location(3) emission:vec4<f32>, @location(4) local:vec2<f32>, @location(5) @interpolate(flat) trail:vec2<f32>, @location(6) @interpolate(flat) opacity:f32, @location(7) @interpolate(flat) footprint:vec2<f32> };
 @vertex fn particle_vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->ParticleOut {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
-    let world=grains[ii].data.xy;let is_insect=grains[ii].data.z==58.0||grains[ii].data.z==59.0;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
+    let world=grains[ii].data.xy;let is_insect=grains[ii].data.z>=58.0&&grains[ii].data.z<=61.0;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
     let velocity=grains[ii].motion.xy;let speed=length(velocity);var trail=vec2<f32>(0);
     if p.fx.x>0.5&&speed>90.0 {trail=velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);}
-    let size=select(select(vec2<f32>(1),vec2<f32>(3),is_leaf||is_insect),vec2<f32>(clamp(grains[ii].motion.z,1.0,3.0)),is_bubble);
+    var size=select(select(vec2<f32>(1),vec2<f32>(3),is_leaf||is_insect),vec2<f32>(clamp(grains[ii].motion.z,1.0,3.0)),is_bubble);
+    if is_insect&&u32(grains[ii].data.z)%2u==0u {size=vec2<f32>(2);}
     let local=min(vec2<f32>(0),-trail)+corners[vi]*(size+abs(trail));
     let pixel=floor(world)-floor(p.camera.xy)+select(select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf),vec2<f32>(-1),is_insect)+local;
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
@@ -571,9 +572,9 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     var leaf=select(select(0u,1u+u32(grains[ii].data.w)%4u,is_leaf),9u+material-53u,is_bubble);
     if material==56u||material==57u {leaf=12u+material-56u;}
     if is_insect {
-        leaf=15u+(material-58u)*2u+u32(floor(grains[ii].motion.w/32.0))%2u;
+        leaf=15u+((material-58u)%2u)*2u+u32(floor(grains[ii].motion.w/32.0))%2u;
         let rgb=u32(grains[ii].data.w);let tint=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0;
-        color=select(vec3<f32>(0.08,0.095,0.06),tint,material==59u)*lamp(world,false);
+        color=select(vec3<f32>(0.08,0.095,0.06),tint,material%2u==1u)*lamp(world,false);
         if grains[ii].motion.z>0.0{color=max(color,tint*min(1.0,grains[ii].motion.z));}
     }
     if is_leaf {

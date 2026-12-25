@@ -356,7 +356,9 @@
           255
         ],
         "radius": 5
-      }
+      },
+      "burn_seconds": 0.9,
+      "shelter_radius": 180
     },
     "firefly": {
       "speed": 32,
@@ -372,7 +374,9 @@
           90
         ],
         "radius": 5
-      }
+      },
+      "burn_seconds": 0.9,
+      "shelter_radius": 180
     }
   }
 }

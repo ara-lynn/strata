@@ -82,3 +82,5 @@ pub mod bubbles;
 pub mod rain_surface;
 
 pub mod insects;
+
+pub mod insect_environment;

@@ -1073,6 +1073,31 @@ impl Simulation {
         let contacts = self.particle_index.contacts(&self.physics);
         self.bubbles.deflect(&self.world, &contacts, dt);
         self.insects.populate(&self.world, self.camera, &contacts);
+        self.insects.conditions(
+            &self.world,
+            &self.physics,
+            &self.weather,
+            &mut self.fire,
+            self.camera,
+            self.wind,
+            self.tick,
+            dt,
+        );
+        for pos in self.insects.ashes.drain(..) {
+            if self.grains.len() < 24000 {
+                self.grains.push(Grain {
+                    x: pos[0],
+                    y: pos[1],
+                    vx: 0.0,
+                    vy: 10.0,
+                    mat: 16,
+                    color: 0,
+                    seed: self.tick as u32,
+                    ember: 0.0,
+                    burning: 0.0,
+                });
+            }
+        }
         self.insects.step(
             &self.world,
             &contacts,

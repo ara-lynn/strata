@@ -19,6 +19,8 @@ pub struct Species {
     pub slow_player_speed: f32,
     pub memory_seconds: f32,
     pub glow: Glow,
+    pub burn_seconds: f32,
+    pub shelter_radius: f32,
 }
 impl Default for Species {
     fn default() -> Self {
@@ -29,6 +31,8 @@ impl Default for Species {
             slow_player_speed: 28.0,
             memory_seconds: 1.4,
             glow: Glow::default(),
+            burn_seconds: 0.9,
+            shelter_radius: 180.0,
         }
     }
 }
@@ -40,6 +44,8 @@ impl Species {
             self.reaction_radius,
             self.slow_player_speed,
             self.memory_seconds,
+            self.burn_seconds,
+            self.shelter_radius,
         ]
         .into_iter()
         .all(f32::is_finite)
@@ -48,6 +54,8 @@ impl Species {
             && (8.0..=200.0).contains(&self.reaction_radius)
             && (0.0..=70.0).contains(&self.slow_player_speed)
             && (0.0..=5.0).contains(&self.memory_seconds)
+            && (0.1..=3.0).contains(&self.burn_seconds)
+            && (16.0..=256.0).contains(&self.shelter_radius)
             && self.glow.valid()
     }
 }
@@ -95,9 +103,35 @@ pub struct Insect {
     pub age: f32,
     pub pursuit: f32,
     pub reacting: bool,
+    #[serde(default)]
+    pub raining: bool,
+    #[serde(default)]
+    pub sheltered: bool,
+    #[serde(default)]
+    pub shelter: Option<[f32; 2]>,
+    #[serde(default)]
+    pub burning: f32,
+    #[serde(default)]
+    pub heat: f32,
 }
 impl Insect {
+    pub fn appearance(&self) -> Glow {
+        if self.burning <= 0.0 {
+            return self.glow;
+        }
+        let profile = crate::catalog::get().fire_glow;
+        Glow {
+            intensity: profile.intensity * 1.3,
+            color: std::array::from_fn(|i| {
+                ([255u16, 126, 30][i] * profile.color[i] as u16 / 255) as u8
+            }),
+            radius: profile.radius.min(4.0),
+        }
+    }
     pub fn pulse(&self) -> f32 {
+        if self.burning > 0.0 {
+            return 1.0;
+        }
         0.3 + 0.7 * (self.age * 2.3 + self.id as f32 * 1.73).sin().powi(2)
     }
     pub fn visible(&self, camera: [f32; 2], margin: f32) -> bool {
@@ -113,6 +147,20 @@ pub struct Insects {
     pub entities: Vec<Insect>,
     pub generated: BTreeSet<i32>,
     next_id: u32,
+    #[serde(skip)]
+    pub probes: Vec<[i32; 4]>,
+    #[serde(skip)]
+    pub ashes: Vec<[f32; 2]>,
+    #[serde(skip)]
+    pub(crate) shelters: Vec<crate::insect_environment::Shelter>,
+    #[serde(skip)]
+    pub(crate) shelter_tick: u64,
+    #[serde(skip)]
+    pub(crate) exposure: std::collections::HashMap<u32, crate::insect_environment::Exposure>,
+    #[serde(skip)]
+    pub(crate) probe_cursor: usize,
+    #[serde(skip)]
+    pub(crate) flame_sources: Vec<crate::fire::FireSource>,
 }
 fn direction(delta: [f32; 2], phase: f32) -> [f32; 2] {
     let len = delta[0].hypot(delta[1]);
@@ -139,6 +187,11 @@ impl Insects {
             age: 0.0,
             pursuit: 0.0,
             reacting: false,
+            raining: false,
+            sheltered: false,
+            shelter: None,
+            burning: 0.0,
+            heat: 0.0,
         });
         Some(id)
     }
@@ -155,9 +208,12 @@ impl Insects {
                         .into_iter()
                         .chain(e.velocity)
                         .chain(e.home)
-                        .chain([e.age, e.pursuit])
+                        .chain([e.age, e.pursuit, e.burning, e.heat])
+                        .chain(e.shelter.into_iter().flatten())
                         .all(f32::is_finite)
                     && e.age >= 0.0
+                    && (0.0..=3.0).contains(&e.burning)
+                    && (0.0..=1.0).contains(&e.heat)
                     && (0.0..=5.0).contains(&e.pursuit)
             })
     }
@@ -224,7 +280,7 @@ impl Insects {
             let mut speed = p.roam_speed;
             e.reacting = false;
             e.pursuit = (e.pursuit - dt).max(0.0);
-            if let Some(player) = player {
+            if let Some(player) = player.filter(|_| !e.raining && e.burning <= 0.0) {
                 let target = [player.x, player.y + 5.0];
                 let to = [target[0] - e.position[0], target[1] - e.position[1]];
                 let distance = to[0].hypot(to[1]);
@@ -252,6 +308,28 @@ impl Insects {
                 } else {
                     e.pursuit = 0.0;
                 }
+            }
+            if e.raining {
+                e.pursuit = 0.0;
+                e.reacting = false;
+                if let Some(target) = e.shelter {
+                    delta = [
+                        target[0] - e.position[0] + phase.cos() * 1.2,
+                        target[1] - e.position[1] + phase.sin() * 0.8,
+                    ];
+                    speed = if delta[0].hypot(delta[1]) < 5.0 {
+                        p.roam_speed * 0.25
+                    } else {
+                        p.speed
+                    };
+                } else {
+                    speed = p.roam_speed * 0.5;
+                }
+            }
+            if e.burning > 0.0 {
+                delta = [(phase * 3.0).sin() * 9.0, 18.0];
+                speed = p.speed;
+                e.pursuit = 0.0;
             }
             let dir = direction(delta, phase);
             let response = 1.0 - (-7.0 * dt).exp();

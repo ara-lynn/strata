@@ -1291,6 +1291,9 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--grass-test") {
         return grass_test();
     }
+    if std::env::args().any(|a| a == "--insect-fire-test") {
+        return insect_checks::combustion();
+    }
     if std::env::args().any(|a| a == "--insect-test") {
         return insect_checks::run();
     }

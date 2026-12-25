@@ -69,7 +69,9 @@ impl GpuEnvironment {
             .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
         {
             for sample in self.pending_heat.pop_first().unwrap().1 {
-                if let Some((id, hit, point)) = sample.rain {
+                if let Some((id, position, heat, water)) = sample.insect {
+                    sim.insects.feedback(id, position, heat, water, sample.tick);
+                } else if let Some((id, hit, point)) = sample.rain {
                     sim.weather.surface.feedback(id, hit, point, sample.tick);
                 } else if let Some((id, water, surface, flow)) = sample.bubble {
                     sim.bubbles.feedback_flow(id, water, surface, flow);
@@ -145,6 +147,7 @@ impl GpuEnvironment {
                 &sim.reactive_liquids.probes,
                 &sim.bubbles.probes,
                 &sim.weather.surface.probes,
+                &sim.insects.probes,
             ],
             [sim.wind, 0.0],
         );

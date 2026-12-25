@@ -1042,13 +1042,13 @@ impl Renderer {
             .entities
             .iter()
             .filter(|e| e.visible(camera, 24.0))
-            .filter(|e| e.glow.intensity > 0.0)
+            .filter(|e| e.appearance().intensity > 0.0)
             .take(4)
         {
             if sources.len() >= 16 {
                 break;
             }
-            let g = insect.glow;
+            let g = insect.appearance();
             let c = g.gpu();
             sources.push([
                 insect.position[0],
@@ -1253,7 +1253,7 @@ impl Renderer {
             .iter()
             .filter(|e| e.visible(camera, 3.0))
         {
-            let g = insect.glow;
+            let g = insect.appearance();
             let rgb = ((g.color[0] as u32) << 16) | ((g.color[1] as u32) << 8) | g.color[2] as u32;
             let brightness = g.intensity * insect.pulse();
             self.bloom.active |= !self.disable_bloom && brightness > 0.0;
@@ -1261,11 +1261,11 @@ impl Renderer {
                 data: [
                     insect.position[0],
                     insect.position[1],
-                    if insect.kind == strata_native::insects::Kind::Fly {
+                    (if insect.kind == strata_native::insects::Kind::Fly {
                         58.0
                     } else {
                         59.0
-                    },
+                    }) + if insect.burning > 0.0 { 2.0 } else { 0.0 },
                     rgb as f32,
                 ],
                 motion: [

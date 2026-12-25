@@ -58,7 +58,7 @@ pub fn run() -> Result<()> {
         .flat_map(|y| (138..143).map(move |x| (y * 2 * 800 + x * 2) * 3))
         .filter(|&i| on[i..i + 3] != base[i..i + 3])
         .count();
-    ensure!(fly_changed >= 2, "fly sprite missing: {fly_changed}");
+    ensure!(fly_changed == 2, "fly sprite missing: {fly_changed}");
     let halo = delta(&on, &off, [171, 118, 190, 137]);
     ensure!(
         halo[1] > 25 && halo[1] > halo[2],
@@ -116,6 +116,122 @@ pub fn run() -> Result<()> {
     ensure!(remote == base, "offscreen insect changes frame/light");
     println!(
         "GPU INSECTS PASS: fly sprite ({fly_changed} pixels) · animated wings · firefly halo {halo:?} · local light · render is read-only · foreground occlusion · offscreen culling"
+    );
+    Ok(())
+}
+
+pub fn combustion() -> Result<()> {
+    use strata_native::{fire::FireSource, world::World};
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = Simulation::new(137);
+    s.physics = Physics::new(20.0, 20.0);
+    s.teleport(20.0, 20.0);
+    s.world.chunks.clear();
+    s.camera = [0.0; 2];
+    s.free_camera = false;
+    s.weather.enabled = false;
+    for cy in 0..3 {
+        for cx in 0..4 {
+            let mut c = s.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.background.fill(0);
+            c.water.fill(0.0);
+            c.anchors.fill(0);
+            s.world.chunks.insert((cx, cy), c);
+        }
+    }
+    let fly = s.insects.spawn(Kind::Fly, [150.0, 130.0]).unwrap();
+    let firefly = s.insects.spawn(Kind::Firefly, [180.0, 130.0]).unwrap();
+    gpu.synchronize_environment(&mut s)?;
+    let wait = |gpu: &mut Renderer, s: &mut Simulation| -> Result<()> {
+        while !gpu.environment_ready(s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        Ok(())
+    };
+    let mut ignition = 0;
+    for tick in 1..=30 {
+        s.tick = tick;
+        wait(&mut gpu, &mut s)?;
+        s.fire.sources.clear();
+        s.insects.conditions(
+            &s.world,
+            &s.physics,
+            &s.weather,
+            &mut s.fire,
+            s.camera,
+            0.0,
+            tick,
+            1.0 / 60.0,
+        );
+        if s.insects.entities.iter().all(|e| e.burning > 0.0) {
+            ignition = tick;
+            break;
+        }
+        // Insert heat only AFTER the CPU condition step. Ignition must therefore
+        // come from authoritative GPU heat probes, not CPU source proximity.
+        for x in [150.0, 180.0] {
+            s.fire.sources.push(FireSource {
+                position: [x, 130.0, 6.0, 1.4],
+                flow: [0.0; 4],
+            });
+        }
+        gpu.advance_environment(&mut s)?;
+    }
+    ensure!(ignition > 0, "GPU fire never ignited insects");
+    let burning = capture::read_frame(&mut gpu, &mut s, [300.0, 100.0])?;
+    let i = (130 * 2 * 800 + 150 * 2) * 3;
+    ensure!(burning[i] > burning[i + 1], "burning fly is not orange");
+    capture::write_ppm("/tmp/strata-insects-burning.ppm", 800, 600, &burning)?;
+    for x in 145..=155 {
+        s.world.set(x, 133, 2);
+    }
+    for y in 118..133 {
+        s.world.set(145, y, 2);
+        s.world.set(155, y, 2);
+    }
+    s.water_pours.push([150, 128, 4, 4096]);
+    let mut quenched = false;
+    let mut ash = 0;
+    for tick in ignition + 1..=ignition + 90 {
+        s.tick = tick;
+        wait(&mut gpu, &mut s)?;
+        s.fire.sources.clear();
+        s.insects.conditions(
+            &s.world,
+            &s.physics,
+            &s.weather,
+            &mut s.fire,
+            s.camera,
+            0.0,
+            tick,
+            1.0 / 60.0,
+        );
+        ash += s.insects.ashes.len();
+        quenched |= s
+            .insects
+            .entities
+            .iter()
+            .any(|e| e.id == fly && e.burning == 0.0);
+        gpu.advance_environment(&mut s)?;
+    }
+    ensure!(quenched, "authoritative GPU water failed to extinguish fly");
+    ensure!(
+        s.insects.entities.iter().any(|e| e.id == fly)
+            && !s.insects.entities.iter().any(|e| e.id == firefly),
+        "wrong combustion lifecycle"
+    );
+    ensure!(ash == 1, "insect created excessive ash: {ash}");
+    let (key, index) = World::location(150, 130);
+    ensure!(
+        s.world.chunks[&key].water_on_gpu && s.world.chunks[&key].water[index] == 0.0,
+        "test accidentally used CPU water"
+    );
+    println!(
+        "GPU INSECT FIRE PASS: ignition from GPU-only heat at tick {ignition} · orange burning sprite · water extinguishes with dry CPU mirror · one ash residue"
     );
     Ok(())
 }
