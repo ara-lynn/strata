@@ -42,7 +42,7 @@ fn acid_falls_and_levels_faster_than_lava_without_losing_cells() {
         l.step(&mut w, &mut p, &mut f, &mut pours, [0.0; 2], tick);
     }
     assert_eq!(w.get(80, 90), Some(ACID));
-    assert_eq!(w.get(280, 55), Some(LAVA));
+    assert_eq!(w.get(280, 60), Some(LAVA));
     assert_eq!(count(&w, ACID), 1);
     assert_eq!(count(&w, LAVA), 1);
     for x in 30..180 {
@@ -225,12 +225,12 @@ fn offscreen_liquids_freeze_and_are_discovered_again_when_camera_returns() {
     assert_eq!(w.get(80, 81), Some(LAVA));
 }
 #[test]
-fn player_and_props_do_not_stand_on_reactive_liquids() {
+fn acid_remains_non_solid_and_does_not_create_ground_colliders() {
     use strata_native::{
         physics::{PX, PhysicsStep},
         simulation::Player,
     };
-    for m in [LAVA, ACID] {
+    for m in [ACID] {
         let (mut w, mut p, _, _) = arena();
         for y in 80..160 {
             for x in 40..160 {
@@ -328,4 +328,194 @@ fn cold_chunk_archive_preserves_liquids_and_metal() {
     assert_eq!(restored.world.get(2400, 1100), Some(LAVA));
     assert_eq!(restored.world.get(2401, 1100), Some(ACID));
     assert_eq!(restored.world.get(2402, 1100), Some(METAL));
+}
+
+#[test]
+fn lava_forms_a_pool_instead_of_retaining_a_steep_heap() {
+    let (mut w, mut p, mut f, mut l) = arena();
+    let mut pours = vec![];
+    for x in 30..230 {
+        w.set(x, 180, 2);
+    }
+    for y in 100..180 {
+        w.set(30, y, 2);
+        w.set(229, y, 2);
+    }
+    for y in 140..180 {
+        for x in 100..124 {
+            w.set(x, y, LAVA);
+        }
+    }
+    let original = count(&w, LAVA);
+    for tick in 1..=240 {
+        l.step(&mut w, &mut p, &mut f, &mut pours, [0.0; 2], tick);
+    }
+    let heights: Vec<_> = (31..229)
+        .map(|x| (100..180).filter(|&y| w.get(x, y) == Some(LAVA)).count())
+        .collect();
+    let max = *heights.iter().max().unwrap();
+    let min = *heights.iter().min().unwrap();
+    assert_eq!(count(&w, LAVA), original);
+    assert!(
+        max <= 6 && max - min <= 1,
+        "lava remained a heap: min={min}, max={max}, width={}",
+        heights.iter().filter(|&&h| h > 0).count()
+    );
+}
+#[test]
+fn lava_drains_through_a_submerged_side_outlet_under_a_roof() {
+    let (mut w, mut p, mut f, mut l) = arena();
+    let mut pours = vec![];
+    for x in 40..150 {
+        w.set(x, 100, 2);
+        w.set(x, 160, 2);
+    }
+    for y in 100..161 {
+        w.set(40, y, 2);
+        w.set(149, y, 2);
+    }
+    for y in 101..160 {
+        for x in 41..149 {
+            w.set(x, y, LAVA);
+        }
+    }
+    let original = count(&w, LAVA);
+    w.set(149, 150, 0);
+    w.set(149, 151, 0);
+    for tick in 1..=90 {
+        l.step(&mut w, &mut p, &mut f, &mut pours, [0.0; 2], tick);
+    }
+    let escaped = (150..300)
+        .map(|x| (100..300).filter(|&y| w.get(x, y) == Some(LAVA)).count())
+        .sum::<usize>();
+    assert_eq!(count(&w, LAVA), original);
+    assert!(
+        escaped >= 20,
+        "submerged outlet stayed blocked: {escaped} cells escaped"
+    );
+}
+
+#[test]
+fn submerged_wooden_crate_ignites_inside_a_filled_lava_region() {
+    let (mut w, mut p, mut f, mut l) = arena();
+    let mut pours = vec![];
+    for y in 50..200 {
+        for x in 40..250 {
+            w.set(x, y, LAVA);
+        }
+    }
+    p.spawn(BodyKind::Crate, 130.0, 130.0).unwrap();
+    l.step(&mut w, &mut p, &mut f, &mut pours, [0.0; 2], 6);
+    assert!(
+        f.burning_count() > 0,
+        "fully immersed wooden crate never ignited"
+    );
+    let mut grains = vec![];
+    for _ in 0..360 {
+        f.step(
+            &mut w,
+            &mut p,
+            &mut grains,
+            [0.0; 2],
+            [12.0, 12.0],
+            1.0 / 60.0,
+        );
+    }
+    assert!(
+        f.burned_units > 0,
+        "lava ignition never consumed actual wood fuel"
+    );
+}
+#[test]
+fn lava_slows_player_translation_and_body_sinking() {
+    use strata_native::{
+        physics::{PX, PhysicsStep},
+        simulation::Player,
+    };
+    fn run(lava: bool) -> (f32, f32, f32) {
+        let (mut w, mut p, _, _) = arena();
+        if lava {
+            for y in 40..300 {
+                for x in 20..400 {
+                    w.set(x, y, LAVA);
+                }
+            }
+        }
+        let id = p.spawn(BodyKind::Crate, 220.0, 100.0).unwrap();
+        let h = p.props.iter().find(|p| p.id == id).unwrap().handle;
+        let mut player = Player {
+            x: 100.0,
+            y: 100.0,
+            vx: 0.0,
+            vy: 0.0,
+            grounded: false,
+        };
+        p.teleport_player(100.0, 100.0);
+        for tick in 1..=60 {
+            p.swim(0.0, false, false);
+            p.step(
+                &w,
+                &mut player,
+                PhysicsStep {
+                    camera: [0.0; 2],
+                    direction: 1.0,
+                    jump: false,
+                    free_camera: false,
+                    tick,
+                    dt: 1.0 / 60.0,
+                },
+            );
+        }
+        (
+            player.x - 100.0,
+            p.scene.bodies[h].translation().y * PX - 100.0,
+            p.scene.bodies[h].linvel().y * PX,
+        )
+    }
+    let dry = run(false);
+    let wet = run(true);
+    assert!(
+        wet.0 > 5.0 && wet.0 < dry.0 * 0.4,
+        "actor movement: dry={dry:?}, lava={wet:?}"
+    );
+    assert!(
+        wet.1 > 3.0 && wet.1 < 20.0 && wet.2 > 1.0 && wet.2 < 20.0,
+        "crate did not sink slowly: {wet:?}"
+    );
+}
+#[test]
+fn lava_acid_contact_consumes_acid_cools_lava_and_emits_finite_reaction_effects() {
+    let (mut w, mut p, mut f, mut l) = arena();
+    let mut pours = vec![];
+    for y in 78..83 {
+        for x in 78..83 {
+            w.set(x, y, 2);
+        }
+    }
+    w.set(80, 80, ACID);
+    w.set(80, 81, LAVA);
+    l.step(&mut w, &mut p, &mut f, &mut pours, [0.0; 2], 8);
+    assert_eq!(l.mixed, 1);
+    assert_eq!(w.get(80, 80), Some(0));
+    assert_eq!(w.get(80, 81), Some(2));
+    assert!(!l.sources.is_empty());
+    for tick in 9..=45 {
+        l.step(&mut w, &mut p, &mut f, &mut pours, [0.0; 2], tick);
+    }
+    assert!(
+        l.sources.is_empty() && l.bubbling.is_empty(),
+        "spent reaction kept boiling"
+    );
+}
+#[test]
+fn brief_lava_contact_ignites_terrain_before_the_flow_moves_away() {
+    let (mut w, mut p, mut f, mut l) = arena();
+    let mut pours = vec![];
+    w.set(80, 80, LAVA);
+    w.set(80, 79, 8);
+    l.step(&mut w, &mut p, &mut f, &mut pours, [0.0; 2], 1);
+    assert!(
+        f.burning_count() > 0,
+        "one-tick contact failed to ignite wood"
+    );
 }

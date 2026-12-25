@@ -9,6 +9,8 @@ pub const GENERATOR_VERSION: u32 = 3;
 
 #[derive(Clone)]
 pub struct Chunk {
+    /// Conservative resident-cache hint; rebuilt from material bytes on load.
+    pub may_have_lava: bool,
     pub cells: Vec<u8>,
     pub background: Vec<u8>,
     pub water: Vec<f32>,
@@ -173,6 +175,7 @@ impl Terrain {
     }
     fn generate_at(self, ox: i32, oy: i32) -> Chunk {
         let mut out = Chunk {
+            may_have_lava: false,
             cells: vec![0; AREA],
             background: vec![0; AREA],
             water: vec![0.0; AREA],

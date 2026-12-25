@@ -2310,6 +2310,13 @@ impl Physics {
                 (player.y + 19.6).floor() as i32,
             ) || self.point_actor_solid(player.x + dx, player.y + 19.6)
         });
+        let lava_near = crate::lava_motion::near(world, camera);
+        let lava_motion = crate::lava_motion::Motion::configured();
+        let actor_lava = if lava_near {
+            crate::lava_motion::actor_fraction(world, player.x, player.y)
+        } else {
+            0.0
+        };
         {
             let b = &mut self.scene.bodies[self.player];
             if !free_camera {
@@ -2322,11 +2329,17 @@ impl Physics {
                     && [1.0, 8.0, 15.0].iter().any(|dy| {
                         world.solid(front.floor() as i32, (player.y + dy).floor() as i32)
                     });
-                v.x = if wall { 0.0 } else { direction * 76.0 / PX };
+                v.x = if wall {
+                    0.0
+                } else {
+                    direction * 76.0 / PX * (1.0 + (lava_motion.actor_speed - 1.0) * actor_lava)
+                };
                 if jump && grounded {
-                    v.y = -205.0 / PX;
+                    v.y = -205.0 / PX * (1.0 - actor_lava * 0.7);
                 }
                 b.set_linvel(v, true);
+                b.reset_forces(false);
+                lava_motion.apply(b, actor_lava, dt);
                 if grounded && direction != 0.0 {
                     let nx = player.x + direction * 1.5;
                     let blocked = |y: f32| {
@@ -2369,6 +2382,10 @@ impl Physics {
             b.set_enabled(p.physics_enabled && near && loaded);
             b.reset_forces(false);
             b.reset_torques(false);
+            if lava_near && p.physics_enabled && !p.passable && b.is_dynamic() && near && loaded {
+                let contact = crate::lava_motion::prop_contact(world, p, b);
+                lava_motion.apply(b, contact.fraction, dt);
+            }
             if p.physics_enabled
                 && b.is_dynamic()
                 && near

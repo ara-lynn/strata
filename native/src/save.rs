@@ -326,6 +326,7 @@ impl Snapshot {
                 s.world.colors.insert(c.key, colors.unpack(AREA, 0xffffff)?);
             }
             let mut chunk = Chunk {
+                may_have_lava: false,
                 cells: bytes(c.cells)?,
                 background: bytes(c.background)?,
                 anchors: bytes(c.anchors)?,
@@ -366,6 +367,7 @@ impl Snapshot {
                     }
                 }
             }
+            chunk.may_have_lava = chunk.cells.contains(&crate::reactive_liquids::LAVA);
             s.world.restore_chunk(c.key, chunk, self.camera)?;
         }
         if self.generator != GENERATOR_VERSION {

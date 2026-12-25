@@ -53,6 +53,14 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
 @compute @workgroup_size(64)
 fn query(@builtin(global_invocation_id) id:vec3<u32>){
     if id.x>=u32(p.time.w){return;}let world=probes[id.x].xy;let local=world-p.origins.zw;
+    if probes[id.x].w==3 {
+        var surface=-1.0;
+        for(var d=0;d<=32;d++){let q=world-vec2<i32>(0,d);if !loaded(q)||blocked(q){break;}
+            let volume=wet(q);if volume>0.05&&wet(q-vec2<i32>(0,1))<0.05 {var wave=bitcast<f32>(water[3145728u+wi(q)]);
+                for(var depth=1;depth<=6;depth++){if blocked(q+vec2<i32>(0,depth)){wave*=smoothstep(0.0,5.0,f32(depth-1));break;}}
+                surface=f32(q.y)+1.0-min(1.0,volume)+wave;break;}}
+        feedback[id.x]=vec4<f32>(wet(world),surface,0,0);return;
+    }
     if probes[id.x].w==2 {
         var amount=0.0;var point=world;
         let offsets=array<vec2<i32>,5>(vec2<i32>(0),vec2<i32>(0,-1),vec2<i32>(-1,0),vec2<i32>(1,0),vec2<i32>(0,1));

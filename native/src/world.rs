@@ -308,6 +308,7 @@ impl World {
                 && !crate::reactive_liquids::is_liquid(c.cells[i]))
                 || crate::reactive_liquids::solid_material(mat)
                     != crate::reactive_liquids::solid_material(c.cells[i]);
+            c.may_have_lava |= mat == crate::reactive_liquids::LAVA;
             c.cells[i] = mat;
             if let Some(colors) = self.colors.get_mut(&key) {
                 colors[i] = 0;

@@ -54,6 +54,7 @@ pub struct Grain {
     pub mat: u8,
 }
 pub struct Simulation {
+    pub bubbles: crate::bubbles::Bubbles,
     particle_index: crate::particle_contacts::ParticleIndex,
     pub world: World,
     pub map_metadata: crate::editor::MapMetadata,
@@ -347,6 +348,7 @@ impl Simulation {
                 shot.x = source[0];
                 shot.y = source[1];
             }
+            let bubble_start = [shot.x, shot.y];
             let movement = [end[0] - shot.x, end[1] - shot.y];
             let steps = (movement[0].hypot(movement[1]) / 0.65).ceil().max(1.0) as usize;
             let mut hit = false;
@@ -415,6 +417,13 @@ impl Simulation {
                 shot.x = nx;
                 shot.y = ny;
             }
+            self.bubbles.trail(
+                &self.world,
+                bubble_start,
+                [shot.x, shot.y],
+                [shot.vx, shot.vy],
+                self.tick,
+            );
             if (hit || shot.life <= 0.0) && shot.kind != Weapon::Grenade {
                 if hit {
                     explosions.push((shot.x, shot.y, shot.kind.blast_radius()));
@@ -478,6 +487,7 @@ impl Simulation {
             shot_buffer: Vec::new(),
             charges: Vec::new(),
             sparks: Vec::new(),
+            bubbles: Default::default(),
             leaf_water: Default::default(),
             reactive_liquids: Default::default(),
             effects: crate::effects::Effects::default(),
@@ -854,6 +864,8 @@ impl Simulation {
         self.scenery
             .step(&mut self.world, &mut self.physics, self.camera);
         self.tick += 1;
+        self.bubbles
+            .begin_tick(&self.world, self.camera, self.tick, dt);
         self.vegetation
             .step(&self.world, &self.player, self.camera, self.tick, self.wind);
         self.forest.interact(
@@ -895,6 +907,12 @@ impl Simulation {
                 tick: self.tick,
                 dt,
             },
+        );
+        self.bubbles.bodies(
+            &self.world,
+            &self.physics,
+            (!self.free_camera).then_some(&self.player),
+            self.tick,
         );
         self.scenery.after_physics(&mut self.physics);
         self.grass.step(
@@ -957,6 +975,10 @@ impl Simulation {
             self.camera,
             self.tick,
         );
+        for pos in &self.reactive_liquids.bubbling {
+            self.bubbles
+                .request(&self.world, *pos, [0.0, -16.0], self.tick);
+        }
         self.fire.step_with_grass(
             &mut self.world,
             &mut self.physics,

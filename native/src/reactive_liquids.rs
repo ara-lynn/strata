@@ -8,7 +8,7 @@ use crate::{
     world::{Key, World},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub const LAVA: u8 = 18;
 pub const ACID: u8 = 19;
 pub const METAL: u8 = 20;
@@ -21,6 +21,8 @@ pub fn solid_material(m: u8) -> bool {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiquidParams {
+    #[serde(default)]
+    pub motion: Option<crate::lava_motion::Motion>,
     pub fall_interval: u8,
     pub fall_steps: u8,
     pub spread_interval: u8,
@@ -29,10 +31,11 @@ pub struct LiquidParams {
 }
 impl LiquidParams {
     pub fn valid(self) -> bool {
-        (1..=60).contains(&self.fall_interval)
+        self.motion.is_none_or(|m| m.valid())
+            && (1..=60).contains(&self.fall_interval)
             && (1..=8).contains(&self.fall_steps)
             && (1..=120).contains(&self.spread_interval)
-            && (1..=32).contains(&self.spread_distance)
+            && (1..=128).contains(&self.spread_distance)
             && (1..=120).contains(&self.reaction_interval)
     }
 }
@@ -43,8 +46,17 @@ pub struct WaterContact {
     pub amount: f32,
     pub tick: u64,
 }
+#[derive(Clone, Copy)]
+struct ReactionSite {
+    position: [f32; 2],
+    kind: u8,
+    tick: u64,
+}
 #[derive(Default)]
 pub struct ReactiveLiquids {
+    reactions: BTreeMap<(i32, i32), ReactionSite>,
+    pub bubbling: Vec<[f32; 2]>,
+    pub mixed: u64,
     body_index: crate::particle_contacts::ParticleIndex,
     cells: BTreeSet<(i32, i32)>,
     known: HashSet<Key>,
@@ -59,6 +71,64 @@ pub struct ReactiveLiquids {
     pub dissolved: u64,
 }
 impl ReactiveLiquids {
+    fn reaction(&mut self, position: [f32; 2], kind: u8, tick: u64) {
+        let key = (
+            (position[0] as i32).div_euclid(6),
+            (position[1] as i32).div_euclid(6),
+        );
+        if self.reactions.len() < 64 || self.reactions.contains_key(&key) {
+            self.reactions.insert(
+                key,
+                ReactionSite {
+                    position,
+                    kind,
+                    tick,
+                },
+            );
+        }
+    }
+    fn reaction_effects(&mut self, world: &World, camera: [f32; 2], tick: u64) {
+        self.reactions.retain(|_, r| {
+            tick.saturating_sub(r.tick) < 30
+                && r.position[0] > camera[0] - 16.0
+                && r.position[0] < camera[0] + 416.0
+                && r.position[1] > camera[1] - 16.0
+                && r.position[1] < camera[1] + 316.0
+        });
+        for (&key, r) in &self.reactions {
+            let fade = 1.0 - tick.saturating_sub(r.tick) as f32 / 30.0;
+            let radius = if r.kind == 1 { 3.0 } else { 4.5 };
+            self.sources.push(crate::fire::FireSource {
+                position: [
+                    r.position[0],
+                    r.position[1] - 1.0,
+                    radius,
+                    if r.kind == 1 {
+                        -0.06 * fade
+                    } else {
+                        -0.22 * fade
+                    },
+                ],
+                flow: [0.0, -24.0, 0.0, 0.0],
+            });
+            if (tick + key.0.unsigned_abs() as u64 + key.1.unsigned_abs() as u64).is_multiple_of(4)
+            {
+                let mut pos = r.position;
+                for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (0, 1)] {
+                    let p = [r.position[0] + dx as f32, r.position[1] + dy as f32];
+                    if world
+                        .get(p[0].floor() as i32, p[1].floor() as i32)
+                        .is_some_and(is_liquid)
+                    {
+                        pos = p;
+                        break;
+                    }
+                }
+                self.bubbling.push(pos);
+            }
+        }
+    }
+
     pub fn accept(&mut self, c: WaterContact) {
         if c.amount.is_finite() && c.amount >= 0.0 {
             self.water.insert((c.position[0], c.position[1]), c);
@@ -165,6 +235,7 @@ impl ReactiveLiquids {
         self.discover(world, camera);
         self.probes.clear();
         self.sources.clear();
+        self.bubbling.clear();
         self.lights.clear();
         self.water.retain(|_, c| tick.saturating_sub(c.tick) <= 6);
         self.work.clear();
@@ -191,6 +262,37 @@ impl ReactiveLiquids {
         let mut cuts: HashMap<u32, Vec<(i32, i32)>> = HashMap::new();
         let mut water_used = HashSet::new();
         let mut chemistry = 0usize;
+        let mut ignition = 0usize;
+        // Immersed wood must ignite even inside a completely filled liquid region.
+        // This object pass is bounded independently of the terrain boundary shortcut.
+        if tick.is_multiple_of(6) && crate::lava_motion::near(world, camera) {
+            for p in &physics.props {
+                let b = &physics.scene.bodies[p.handle];
+                let pos = b.translation() * crate::physics::PX;
+                let extent = p.size[0].hypot(p.size[1]) * 0.5;
+                if !p.destructible
+                    || !b.is_enabled()
+                    || pos.x + extent < camera[0] - 24.0
+                    || pos.x - extent > camera[0] + 424.0
+                    || pos.y + extent < camera[1] - 24.0
+                    || pos.y - extent > camera[1] + 324.0
+                {
+                    continue;
+                }
+                for fuel in crate::lava_motion::prop_contact(world, p, b)
+                    .fuel
+                    .into_iter()
+                    .flatten()
+                {
+                    fire.ignite(fuel);
+                    ignition += 1;
+                }
+                if ignition >= 128 {
+                    break;
+                }
+            }
+        }
+
         // A separate snapshot prevents moving the same cell twice when its origin is revisited.
         for n in 0..self.work.len() {
             let (mut x, mut y) = self.work[n];
@@ -207,6 +309,17 @@ impl ReactiveLiquids {
                 continue;
             }
 
+            if m == LAVA && ignition < 128 {
+                for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
+                    if world
+                        .get(x + dx, y + dy)
+                        .is_some_and(|m| matches!(m, 8 | 12 | 14 | 15 | 17))
+                    {
+                        fire.ignite(Fuel::Terrain(x + dx, y + dy));
+                        ignition += 1;
+                    }
+                }
+            }
             if chemistry < 48
                 && pours.len() < 60
                 && let Some(c) = self.water_contact(world, (x, y), tick)
@@ -228,10 +341,7 @@ impl ReactiveLiquids {
                     }
                     world.set(x, y, 2);
                     self.evaporated += 1;
-                    self.sources.push(crate::fire::FireSource {
-                        position: [wp[0] as f32 + 0.5, wp[1] as f32 + 0.5, 4.0, -0.15],
-                        flow: [0.0, -32.0, 0.0, 0.0],
-                    });
+                    self.reaction([wp[0] as f32 + 0.5, wp[1] as f32 + 0.5], 0, tick);
                 } else {
                     world.set(x, y, 0);
                     let (k, i) = World::location(x, y);
@@ -244,6 +354,7 @@ impl ReactiveLiquids {
                         pours.push([x, y, 0, 4096]);
                     }
                     self.neutralized += 1;
+                    self.reaction([x as f32 + 0.5, y as f32 + 0.5], 1, tick);
                 }
                 chemistry += 1;
                 self.cells.remove(&(x, y));
@@ -256,6 +367,21 @@ impl ReactiveLiquids {
                 for (dx, dy) in [(0, 1), (-1, 0), (1, 0), (0, -1), (0, 0)] {
                     let p = (x + dx, y + dy);
                     let mat = world.get(p.0, p.1).unwrap_or(0);
+                    if m == ACID && mat == LAVA {
+                        world.set(x, y, 0);
+                        world.set(p.0, p.1, 2);
+                        self.cells.remove(&(x, y));
+                        self.cells.remove(&p);
+                        self.mixed += 1;
+                        chemistry += 1;
+                        consumed = true;
+                        self.reaction(
+                            [(x + p.0) as f32 * 0.5 + 0.5, (y + p.1) as f32 * 0.5 + 0.5],
+                            2,
+                            tick,
+                        );
+                        break;
+                    }
                     if m == LAVA && matches!(mat, 8 | 12 | 14 | 15 | 17) {
                         fire.ignite(Fuel::Terrain(p.0, p.1));
                         chemistry += 1;
@@ -294,7 +420,9 @@ impl ReactiveLiquids {
                     continue;
                 }
             }
-            if tick.is_multiple_of(cfg.fall_interval as u64) {
+            let fall_due = tick.is_multiple_of(cfg.fall_interval as u64);
+            let spread_due = tick.is_multiple_of(cfg.spread_interval as u64);
+            if fall_due || spread_due {
                 for _ in 0..cfg.fall_steps {
                     let open = |xx, yy| {
                         world.get(xx, yy) == Some(0)
@@ -310,15 +438,19 @@ impl ReactiveLiquids {
                         };
                     let mut dest = None;
                     if open(x, y + 1) {
+                        if !fall_due {
+                            break;
+                        }
                         dest = Some((x, y + 1));
-                    } else if tick.is_multiple_of(cfg.spread_interval as u64)
-                        && world.get(x, y - 1) != Some(m)
-                    {
+                    } else if spread_due {
                         // Seek a lower connected cell instead of settling into a sand-like slope.
                         for sign in [side, -side] {
                             for d in 1..=cfg.spread_distance as i32 {
                                 let xx = x + sign * d;
                                 if world.get(xx, y) == Some(m) {
+                                    if contacts.point_solid(xx as f32 + 0.5, y as f32 + 0.5) {
+                                        break;
+                                    }
                                     continue;
                                 }
                                 if !open(xx, y) {
@@ -366,6 +498,7 @@ impl ReactiveLiquids {
                 self.cells.remove(&(x, y));
             }
         }
+        self.reaction_effects(world, camera, tick);
         self.prepare(world, camera, tick);
     }
     pub fn prepare(&mut self, world: &mut World, camera: [f32; 2], tick: u64) {

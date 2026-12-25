@@ -209,3 +209,29 @@ fn liquid_catalog_validates_flow_and_upgrades_previous_catalogs() {
     assert!(c.material(18).liquid.is_some());
     assert!(c.definition(19).glow.intensity > 0.0);
 }
+#[test]
+fn lava_motion_profile_rejects_invalid_support_and_accepts_legacy_profiles() {
+    let (mut m, o) = files();
+    m.materials
+        .iter_mut()
+        .find(|m| m.id == 18)
+        .unwrap()
+        .liquid
+        .as_mut()
+        .unwrap()
+        .motion
+        .as_mut()
+        .unwrap()
+        .support = 2.0;
+    assert!(parse(&m, &o).is_err());
+    let (mut m, o) = files();
+    m.materials
+        .iter_mut()
+        .find(|m| m.id == 18)
+        .unwrap()
+        .liquid
+        .as_mut()
+        .unwrap()
+        .motion = None;
+    assert!(parse(&m, &o).is_ok());
+}

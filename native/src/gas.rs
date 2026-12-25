@@ -14,6 +14,7 @@ pub struct HeatFeedback {
     pub smoke: f32,
     pub leaf: Option<crate::leaf_feedback::LeafSample>,
     pub chemical: Option<strata_native::reactive_liquids::WaterContact>,
+    pub bubble: Option<(u32, f32, f32)>,
 }
 pub struct GpuGas {
     pub field: wgpu::Buffer,
@@ -89,12 +90,12 @@ impl GpuGas {
         );
         let probes = make(
             "gas probes",
-            3072 * 16,
+            3328 * 16,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
         let feedback = make(
             "gas thermal feedback",
-            3072 * 16,
+            3328 * 16,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -255,7 +256,7 @@ impl GpuGas {
         camera: [f32; 2],
         tick: u64,
         sources: &[GasSource],
-        probe_sets: [&[[i32; 4]]; 3],
+        probe_sets: [&[[i32; 4]]; 4],
         wind: [f32; 2],
     ) {
         self.next_origin = [
@@ -306,7 +307,7 @@ impl GpuGas {
             }
         }
         queue.write_buffer(&self.sources, 0, bytemuck::cast_slice(table));
-        let [probes, leaves, chemicals] = probe_sets;
+        let [probes, leaves, chemicals, bubbles] = probe_sets;
         self.probe_ids.clear();
         self.probe_ids
             .extend_from_slice(&probes[..probes.len().min(512)]);
@@ -314,6 +315,8 @@ impl GpuGas {
             .extend_from_slice(&leaves[..leaves.len().min(2048)]);
         self.probe_ids
             .extend_from_slice(&chemicals[..chemicals.len().min(512)]);
+        self.probe_ids
+            .extend_from_slice(&bubbles[..bubbles.len().min(256)]);
         let probes = &self.probe_ids;
         if !probes.is_empty() {
             queue.write_buffer(&self.probes, 0, bytemuck::cast_slice(probes));
@@ -418,6 +421,7 @@ impl GpuGas {
                             heat: if meta[3] == 0 { a } else { 0.0 },
                             water: if meta[3] == 0 { c } else { a },
                             smoke: if meta[3] == 0 { d } else { 0.0 },
+                            bubble: (meta[3] == 3).then_some((meta[2] as u32, a, c)),
                             chemical: (meta[3] == 2).then_some(
                                 strata_native::reactive_liquids::WaterContact {
                                     position: [meta[0], meta[1]],

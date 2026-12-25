@@ -69,7 +69,9 @@ impl GpuEnvironment {
             .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
         {
             for sample in self.pending_heat.pop_first().unwrap().1 {
-                if let Some(chemical) = sample.chemical {
+                if let Some((id, water, surface)) = sample.bubble {
+                    sim.bubbles.feedback(id, water, surface);
+                } else if let Some(chemical) = sample.chemical {
                     sim.reactive_liquids.accept(chemical);
                 } else if let Some(leaf) = sample.leaf {
                     sim.leaf_water.accept(strata_native::leaf_water::Sample {
@@ -139,6 +141,7 @@ impl GpuEnvironment {
                 &sim.fire.probes,
                 &sim.leaf_water.probes,
                 &sim.reactive_liquids.probes,
+                &sim.bubbles.probes,
             ],
             [sim.wind, 0.0],
         );

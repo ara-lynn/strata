@@ -74,3 +74,7 @@ pub mod spark_physics;
 pub mod leaf_water;
 
 pub mod reactive_liquids;
+
+pub mod lava_motion;
+
+pub mod bubbles;

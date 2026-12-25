@@ -4,6 +4,7 @@ mod app_storage;
 mod audit_checks;
 mod bloom;
 mod body_checks;
+mod bubble_checks;
 mod canopy_checks;
 mod capture;
 mod cloud_checks;
@@ -1292,6 +1293,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--atmosphere-test") {
         return atmosphere_test();
+    }
+    if std::env::args().any(|a| a == "--bubble-test") {
+        return bubble_checks::run();
     }
     if std::env::args().any(|a| a == "--reactive-test") {
         return reactive_checks::run();

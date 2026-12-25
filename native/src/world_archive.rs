@@ -57,10 +57,13 @@ pub(crate) fn unpack(saved: SavedChunk) -> Result<Payload> {
     let bytes = |v: Runs| -> Result<Vec<u8>> {
         Ok(v.unpack(AREA, 20)?.into_iter().map(|v| v as u8).collect())
     };
+    let cells = bytes(saved.cells)?;
+    let may_have_lava = cells.contains(&crate::reactive_liquids::LAVA);
     Ok(Payload {
         key: saved.key,
         chunk: Arc::new(Chunk {
-            cells: bytes(saved.cells)?,
+            cells,
+            may_have_lava,
             background: bytes(saved.background)?,
             anchors: bytes(saved.anchors)?,
             water,

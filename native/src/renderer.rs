@@ -1245,6 +1245,12 @@ impl Renderer {
                 ));
             }
         }
+        for b in &sim.bubbles.particles {
+            self.particle_upload.push(RenderParticle::new(
+                [b.x, b.y, b.kind as f32, b.life],
+                [b.vx, b.vy],
+            ));
+        }
         for s in &sim.shots {
             self.particle_upload.push(RenderParticle::new(
                 [

@@ -818,11 +818,17 @@
         "tangent_retention": 0.82
       },
       "liquid": {
-        "fall_interval": 2,
+        "fall_interval": 1,
         "fall_steps": 1,
-        "spread_interval": 8,
-        "spread_distance": 2,
-        "reaction_interval": 12
+        "spread_interval": 2,
+        "spread_distance": 128,
+        "reaction_interval": 12,
+        "motion": {
+          "drag": 12.0,
+          "angular_drag": 8.0,
+          "support": 0.9,
+          "actor_speed": 0.25
+        }
       }
     },
     {
@@ -871,7 +877,7 @@
         "fall_interval": 1,
         "fall_steps": 4,
         "spread_interval": 1,
-        "spread_distance": 16,
+        "spread_distance": 128,
         "reaction_interval": 8
       }
     },

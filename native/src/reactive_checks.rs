@@ -120,6 +120,7 @@ pub fn run() -> Result<()> {
                 timeout: Some(std::time::Duration::from_secs(20)),
             })?;
         }
+        s.bubbles.begin_tick(&s.world, s.camera, tick, 1.0 / 60.0);
         s.reactive_liquids.step(
             &mut s.world,
             &mut s.physics,
@@ -128,6 +129,9 @@ pub fn run() -> Result<()> {
             s.camera,
             tick,
         );
+        for pos in &s.reactive_liquids.bubbling {
+            s.bubbles.request(&s.world, *pos, [0.0, -16.0], tick);
+        }
         s.fire.sources.clear();
         s.fire
             .sources
