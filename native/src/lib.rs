@@ -60,3 +60,5 @@ pub mod raycast;
 pub mod shared_map;
 
 mod world_archive;
+
+pub mod catalog;

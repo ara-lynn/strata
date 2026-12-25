@@ -1,0 +1,136 @@
+//! Fixed-tick water/gas service. Does not import the renderer or presentation code.
+use crate::{
+    gas::{GpuGas, HeatFeedback},
+    water::GpuWater,
+};
+use anyhow::Result;
+use std::collections::BTreeMap;
+use strata_native::{physics::BodyInstance, simulation::Simulation, terrain::CHUNK};
+pub struct GpuEnvironment {
+    pub water: GpuWater,
+    pub gas: GpuGas,
+    pub warning: Option<String>,
+    pending_heat: BTreeMap<u64, Vec<HeatFeedback>>,
+    pending_hydro: BTreeMap<u64, Vec<strata_native::physics::FluidSample>>,
+}
+impl GpuEnvironment {
+    pub fn new(
+        device: &wgpu::Device,
+        atlas: &wgpu::Texture,
+        bodies: &wgpu::Buffer,
+        pixels: &wgpu::Buffer,
+    ) -> Self {
+        let water = GpuWater::new(device, atlas, bodies, pixels);
+        let gas = GpuGas::new(device, atlas, &water);
+        Self {
+            water,
+            gas,
+            warning: None,
+            pending_heat: Default::default(),
+            pending_hydro: Default::default(),
+        }
+    }
+    pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
+        self.warning = None;
+        self.pending_heat.clear();
+        self.pending_hydro.clear();
+        self.water.reset(device, queue, tick);
+        self.gas.reset(device, queue, tick);
+    }
+    /// Explicit fixed-tick environment update, independent of presentation.
+    pub fn collect(&mut self, device: &wgpu::Device, sim: &mut Simulation) -> Result<()> {
+        if let Err(error) = self.water.collect(device, &mut sim.world) {
+            if error
+                .downcast_ref::<crate::water::CheckpointReadError>()
+                .is_none()
+            {
+                return Err(error);
+            }
+            self.warning = Some(error.to_string());
+        }
+        self.water.retry_failed();
+        for sample in self.gas.collect()? {
+            self.pending_heat
+                .entry(sample.tick)
+                .or_default()
+                .push(sample);
+        }
+        for sample in self.water.collect_feedback()? {
+            self.pending_hydro
+                .entry(sample.tick)
+                .or_default()
+                .push(sample);
+        }
+        let target = sim.tick.saturating_add(1);
+        let delay = strata_native::simulation::ENVIRONMENT_FEEDBACK_DELAY;
+        while self
+            .pending_heat
+            .first_key_value()
+            .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
+        {
+            for sample in self.pending_heat.pop_first().unwrap().1 {
+                sim.fire
+                    .feedback(sample.id, sample.heat, sample.water, sample.smoke);
+            }
+        }
+        while self
+            .pending_hydro
+            .first_key_value()
+            .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
+        {
+            for sample in self.pending_hydro.pop_first().unwrap().1 {
+                sim.physics.accept_fluid(sample);
+            }
+        }
+        Ok(())
+    }
+    pub fn ready(&mut self, device: &wgpu::Device, sim: &mut Simulation) -> Result<bool> {
+        self.collect(device, sim)?;
+        let target = sim.tick.saturating_add(1);
+        Ok(!self.water.feedback_due(target) && !self.gas.feedback_due(target))
+    }
+    pub fn synchronize(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sim: &mut Simulation,
+        bodies: &[BodyInstance],
+    ) {
+        let cx = (sim.camera[0] as i32).div_euclid(CHUNK);
+        let cy = (sim.camera[1] as i32).div_euclid(CHUNK);
+        for y in cy - 1..=cy + 3 {
+            for x in cx - 1..=cx + 4 {
+                self.water.sync_slot(device, queue, &mut sim.world, (x, y));
+            }
+        }
+        self.water.prepare(
+            queue,
+            sim.camera,
+            sim.tick,
+            &mut sim.water_pours,
+            bodies,
+            (!sim.free_camera).then_some([
+                sim.player.x,
+                sim.player.y + 9.5,
+                sim.player.vx,
+                sim.player.vy,
+            ]),
+        );
+        self.gas.prepare(
+            queue,
+            sim.camera,
+            sim.tick,
+            &sim.fire.sources,
+            &sim.fire.probes,
+            [sim.wind, 0.0],
+        );
+    }
+    pub fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        self.water.encode(&mut encoder);
+        self.gas.encode(&mut encoder);
+        queue.submit([encoder.finish()]);
+        self.water.request_feedback(device, queue);
+        self.gas.request_feedback(device, queue);
+    }
+}

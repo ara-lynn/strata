@@ -86,7 +86,7 @@ pub fn run() -> Result<()> {
     let bytes = capture::read_storage(
         &gpu.device,
         &gpu.queue,
-        &gpu.water.dynamic_mask,
+        &gpu.environment.water.dynamic_mask,
         1048576 * 4,
     )?;
     let mut hard = 0;

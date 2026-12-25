@@ -35,8 +35,12 @@ fn frame(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
     Ok(())
 }
 fn stats(gpu: &Renderer) -> Result<(f32, f32, f32)> {
-    let data =
-        crate::capture::read_storage(&gpu.device, &gpu.queue, &gpu.gas.field, 512 * 512 * 16)?;
+    let data = crate::capture::read_storage(
+        &gpu.device,
+        &gpu.queue,
+        &gpu.environment.gas.field,
+        512 * 512 * 16,
+    )?;
     let mut heat = 0.0f32;
     let mut smoke = 0.0;
     let mut maxx = 0.0f32;

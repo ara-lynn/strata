@@ -1,0 +1,591 @@
+{
+  "version": 1,
+  "materials": [
+    {
+      "id": 0,
+      "key": "air",
+      "name": "Пустота",
+      "color": [
+        133,
+        106,
+        68
+      ],
+      "editor_color": 2107185,
+      "density": 45,
+      "cohesive": false,
+      "debris": 0,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0,
+      "shadow_opacity": 0,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0
+    },
+    {
+      "id": 1,
+      "key": "sandstone",
+      "name": "Песчаник",
+      "color": [
+        116,
+        118,
+        106
+      ],
+      "editor_color": 10854540,
+      "density": 51,
+      "cohesive": true,
+      "debris": 5,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.34,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.2,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 2,
+      "key": "stone",
+      "name": "Камень",
+      "color": [
+        72,
+        85,
+        85
+      ],
+      "editor_color": 6651266,
+      "density": 81,
+      "cohesive": true,
+      "debris": 4,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.52,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.34,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 3,
+      "key": "sand",
+      "name": "Песок",
+      "color": [
+        205,
+        177,
+        105
+      ],
+      "editor_color": 13743214,
+      "density": 45,
+      "cohesive": false,
+      "debris": 3,
+      "loose": true,
+      "slump_depth": 1,
+      "blast_resistance": 0.02,
+      "foot_scatter": 1,
+      "acceleration": [
+        1000,
+        0
+      ],
+      "terminal_speed": [
+        550,
+        0
+      ],
+      "absorption": 0.14,
+      "shadow_opacity": 0.18,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.18
+    },
+    {
+      "id": 4,
+      "key": "gravel",
+      "name": "Щебень",
+      "color": [
+        127,
+        142,
+        140
+      ],
+      "editor_color": 9412248,
+      "density": 81,
+      "cohesive": false,
+      "debris": 4,
+      "loose": true,
+      "slump_depth": 2,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.38,
+      "acceleration": [
+        1600,
+        0
+      ],
+      "terminal_speed": [
+        650,
+        0
+      ],
+      "absorption": 0.29,
+      "shadow_opacity": 0.18,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.18
+    },
+    {
+      "id": 5,
+      "key": "soil",
+      "name": "Грунт",
+      "color": [
+        146,
+        117,
+        73
+      ],
+      "editor_color": 9794892,
+      "density": 51,
+      "cohesive": false,
+      "debris": 5,
+      "loose": true,
+      "slump_depth": 2,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.19,
+      "shadow_opacity": 0.18,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.18
+    },
+    {
+      "id": 6,
+      "key": "clay",
+      "name": "Глина",
+      "color": [
+        152,
+        91,
+        69
+      ],
+      "editor_color": 11365456,
+      "density": 63,
+      "cohesive": true,
+      "debris": 7,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.18,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.26,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 7,
+      "key": "loose_clay",
+      "name": "Рыхл. глина",
+      "color": [
+        160,
+        97,
+        72
+      ],
+      "editor_color": 10976351,
+      "density": 63,
+      "cohesive": false,
+      "debris": 7,
+      "loose": true,
+      "slump_depth": 3,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1250,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.23,
+      "shadow_opacity": 0.18,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.18
+    },
+    {
+      "id": 8,
+      "key": "wood",
+      "name": "Древесина",
+      "color": [
+        166,
+        119,
+        66
+      ],
+      "editor_color": 9463109,
+      "density": 18,
+      "cohesive": false,
+      "debris": 8,
+      "loose": true,
+      "slump_depth": 2,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.22,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 9,
+      "key": "foundation",
+      "name": "Основание",
+      "color": [
+        133,
+        106,
+        68
+      ],
+      "editor_color": 8947848,
+      "density": 45,
+      "cohesive": false,
+      "debris": 9,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.8,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 10,
+      "key": "earth",
+      "name": "Земля",
+      "color": [
+        133,
+        106,
+        68
+      ],
+      "editor_color": 7952702,
+      "density": 51,
+      "cohesive": true,
+      "debris": 5,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.17,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 11,
+      "key": "ash",
+      "name": "Пепел",
+      "color": [
+        98,
+        101,
+        97
+      ],
+      "editor_color": 9079432,
+      "density": 45,
+      "cohesive": false,
+      "debris": 11,
+      "loose": true,
+      "slump_depth": 1,
+      "blast_resistance": 0.02,
+      "foot_scatter": 1.4,
+      "acceleration": [
+        180,
+        0
+      ],
+      "terminal_speed": [
+        90,
+        0
+      ],
+      "absorption": 0.12,
+      "shadow_opacity": 0.18,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.18
+    },
+    {
+      "id": 12,
+      "key": "fertile_soil",
+      "name": "Плодородная",
+      "color": [
+        83,
+        126,
+        56
+      ],
+      "editor_color": 6457665,
+      "density": 51,
+      "cohesive": true,
+      "debris": 5,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.16,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.5,
+      "sun_opacity": 1
+    },
+    {
+      "id": 13,
+      "key": "ice",
+      "name": "Лёд",
+      "color": [
+        124,
+        185,
+        210
+      ],
+      "editor_color": 8947848,
+      "density": 45,
+      "cohesive": false,
+      "debris": 13,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.18,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 14,
+      "key": "leaves",
+      "name": "Листва",
+      "color": [
+        64,
+        132,
+        51
+      ],
+      "editor_color": 8947848,
+      "density": 0,
+      "cohesive": false,
+      "debris": 14,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        42,
+        42
+      ],
+      "terminal_speed": [
+        30,
+        36
+      ],
+      "absorption": 0.18,
+      "shadow_opacity": 1,
+      "burn_seconds": 0.75,
+      "sun_opacity": 1
+    },
+    {
+      "id": 15,
+      "key": "leafy_wood",
+      "name": "Ветка с листвой",
+      "color": [
+        64,
+        132,
+        51
+      ],
+      "editor_color": 8947848,
+      "density": 18,
+      "cohesive": false,
+      "debris": 8,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.22,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 16,
+      "key": "reserved",
+      "name": "Резерв",
+      "color": [
+        133,
+        106,
+        68
+      ],
+      "editor_color": 8947848,
+      "density": 45,
+      "cohesive": false,
+      "debris": 16,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.18,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 17,
+      "key": "charcoal",
+      "name": "Угли",
+      "color": [
+        43,
+        37,
+        34
+      ],
+      "editor_color": 3156777,
+      "density": 12,
+      "cohesive": false,
+      "debris": 17,
+      "loose": true,
+      "slump_depth": 2,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.18,
+      "shadow_opacity": 0.18,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    },
+    {
+      "id": 255,
+      "key": "water",
+      "name": "Вода",
+      "color": [
+        133,
+        106,
+        68
+      ],
+      "editor_color": 5152715,
+      "density": 45,
+      "cohesive": false,
+      "debris": 255,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.18,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1
+    }
+  ],
+  "editor_palette": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    10,
+    11,
+    17,
+    12,
+    255,
+    0
+  ]
+}

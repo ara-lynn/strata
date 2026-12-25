@@ -600,6 +600,7 @@ impl Simulation {
         }));
         let mut rock = Vec::new();
         let noise = Noise(self.world.terrain.seed);
+        let material_table = crate::catalog::get().material_table();
         for yy in (y - radius).floor() as i32..=(y + radius).ceil() as i32 {
             for xx in (x - radius).floor() as i32..=(x + radius).ceil() as i32 {
                 let dx = xx as f32 - x;
@@ -614,12 +615,7 @@ impl Simulation {
                 if let Some(mat) = self.world.get(xx, yy)
                     && mat != 0
                 {
-                    let resistance = match mat {
-                        2 => 0.52,
-                        1 => 0.34,
-                        6 => 0.18,
-                        _ => 0.02,
-                    };
+                    let resistance = material_table[mat as usize].blast_resistance;
                     if 1.0 - d / radius < resistance {
                         continue;
                     }
@@ -639,12 +635,7 @@ impl Simulation {
                             y: yy as f32,
                             vx: dx / d.max(1.0) * speed + (noise.hash(xx, yy) % 15) as f32 - 7.0,
                             vy: dy / d.max(1.0) * speed - 65.0,
-                            mat: match mat {
-                                2 => 4,
-                                1 | 10 | 12 => 5,
-                                6 => 7,
-                                _ => mat,
-                            },
+                            mat: material_table[mat as usize].debris,
                         });
                     }
                 }
@@ -759,12 +750,7 @@ impl Simulation {
                 if cohesive && moved >= 1 {
                     break;
                 }
-                let scatter = match mat {
-                    3 => 1.0,
-                    4 => 0.38,
-                    11 => 1.4,
-                    _ => 0.55,
-                };
+                let scatter = crate::catalog::get().material(mat).foot_scatter;
                 self.world.set(x, y, 0);
                 let n = Noise(self.world.terrain.seed).hash(x, y ^ self.tick as i32);
                 self.grains.push(Grain {
@@ -1091,6 +1077,7 @@ impl Simulation {
         // Only the viewport plus one chunk is active. Offscreen grains retain state.
         let cam = self.camera;
         let rates = crate::particle_rates::ParticleRates::new(dt);
+        let material_table = crate::catalog::get().material_table();
         let mut i = 0;
         while i < self.grains.len() {
             let g = &mut self.grains[i];
@@ -1146,14 +1133,19 @@ impl Simulation {
                     continue;
                 }
             }
-            let (acceleration, terminal) = match g.mat {
-                11 => (180.0, 90.0),
-                14 => (42.0 + random(3) * 42.0, 30.0 + random(5) * 36.0),
-                3 => (1000.0, 550.0),
-                4 => (1600.0, 650.0),
-                7 => (1250.0, 600.0),
-                _ => (1150.0, 600.0),
-            };
+            let material = &material_table[g.mat as usize];
+            let acceleration = material.acceleration[0]
+                + if material.acceleration[1] == 0.0 {
+                    0.0
+                } else {
+                    random(3) * material.acceleration[1]
+                };
+            let terminal = material.terminal_speed[0]
+                + if material.terminal_speed[1] == 0.0 {
+                    0.0
+                } else {
+                    random(5) * material.terminal_speed[1]
+                };
             let leaf_drag = if g.mat == 14 {
                 1.3 + random(7) * 1.4
             } else {

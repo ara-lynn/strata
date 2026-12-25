@@ -84,7 +84,7 @@ pub fn run() -> Result<()> {
         s.step(&Input::default(), [0.0, 0.0], 1.0 / 60.0);
         gpu.prepare_with_environment(&mut s, [150.0, 210.0], 1.0)?;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        gpu.water.encode(&mut encoder);
+        gpu.environment.water.encode(&mut encoder);
         gpu.submit(encoder.finish());
         gpu.device.poll(wgpu::PollType::Wait {
             submission_index: None,
@@ -98,7 +98,9 @@ pub fn run() -> Result<()> {
         "detached rock failed to sink and land: {y}"
     );
     ensure!(matter(&s) == mass, "falling body lost material");
-    gpu.water.flush(&gpu.device, &gpu.queue, &mut s.world)?;
+    gpu.environment
+        .water
+        .flush(&gpu.device, &gpu.queue, &mut s.world)?;
     ensure!(
         volume(&s.world) == water,
         "falling irregular body changed water volume"
@@ -135,7 +137,7 @@ pub fn run() -> Result<()> {
         s.tick += 1;
         gpu.prepare_with_environment(&mut s, [220.0, 120.0], 1.0)?;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        gpu.water.encode(&mut encoder);
+        gpu.environment.water.encode(&mut encoder);
         gpu.submit(encoder.finish());
     }
     let frame = crate::capture::read_frame(&mut gpu, &mut s, [220.0, 120.0])?;
@@ -143,7 +145,7 @@ pub fn run() -> Result<()> {
     let mask = crate::capture::read_storage(
         &gpu.device,
         &gpu.queue,
-        &gpu.water.dynamic_mask,
+        &gpu.environment.water.dynamic_mask,
         64 * 128 * 128 * 4,
     )?;
     for yy in 100..142 {
@@ -165,7 +167,9 @@ pub fn run() -> Result<()> {
         }
     }
     println!("PASS GPU irregular raster: contour and empty notch preserved after rotation");
-    gpu.water.flush(&gpu.device, &gpu.queue, &mut s.world)?;
+    gpu.environment
+        .water
+        .flush(&gpu.device, &gpu.queue, &mut s.world)?;
     ensure!(
         volume(&s.world) == water,
         "moving the rock out of water changed its volume"

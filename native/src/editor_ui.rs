@@ -67,7 +67,8 @@ pub enum Action {
     Background(bool),
     Grid,
     Snap,
-    Asset(Asset),
+    Preset(u16),
+    LibraryPage(i8),
     Width,
     Height,
     Seed,
@@ -196,6 +197,9 @@ const TEXT: u32 = 0xe8edf3;
 const MUTED: u32 = 0x99a8b8;
 const ACCENT: u32 = 0x69d7bd;
 impl Frame {
+    pub(crate) fn has_text(&self, text: &str) -> bool {
+        self.texts.iter().any(|t| t.value == text)
+    }
     fn new(dpi: f32) -> Self {
         Self {
             quads: Vec::new(),
@@ -263,6 +267,7 @@ impl Frame {
             label,
             if enabled { TEXT } else { 0x697887 },
         );
+        self.texts.last_mut().unwrap().max_width = Some((r.w - 20.0).max(1.0));
         if enabled {
             self.hits.push(Hit { rect: r, action });
         }
@@ -376,22 +381,6 @@ pub(super) fn draft_prompt(
     }
     f
 }
-const MATERIALS: [(u8, &str, u32); 14] = [
-    (1, "Песчаник", 0xa5a08c),
-    (2, "Камень", 0x657d82),
-    (3, "Песок", 0xd1b46e),
-    (4, "Щебень", 0x8f9e98),
-    (5, "Грунт", 0x95754c),
-    (6, "Глина", 0xad6c50),
-    (7, "Рыхл. глина", 0xa77c5f),
-    (8, "Древесина", 0x906545),
-    (10, "Земля", 0x79593e),
-    (11, "Пепел", 0x8a8a88),
-    (17, "Угли", 0x302b29),
-    (12, "Плодородная", 0x628941),
-    (255, "Вода", 0x4e9fcb),
-    (0, "Пустота", 0x202731),
-];
 pub fn build(
     editor: &Editor,
     sim: &Simulation,
@@ -559,7 +548,11 @@ pub fn build(
         }
         if editor.tab == 0 {
             f.text(16.0, 245.0, 12, "МАТЕРИАЛЫ", MUTED);
-            for (i, (mat, label, color)) in MATERIALS.into_iter().enumerate() {
+            let catalog = strata_native::catalog::get();
+            for (i, &mat) in catalog.palette.iter().enumerate() {
+                let material = catalog.definition(mat);
+                let label = material.name.as_str();
+                let color = material.editor_color;
                 let x = 14.0 + (i % 2) as f32 * 101.0;
                 let y = 269.0 + (i / 2) as f32 * 37.0;
                 f.button(
@@ -592,19 +585,10 @@ pub fn build(
             f.text(17.0, 461.0, 12, "плавный, по глубине мира.", MUTED);
         } else {
             f.text(16.0, 245.0, 12, "РАЗМЕСТИТЬ НА КАРТЕ", MUTED);
-            for (i, asset) in [
-                Asset::Boulder,
-                Asset::Cliff,
-                Asset::Tree,
-                Asset::Spruce,
-                Asset::Shrub,
-                Asset::Crate,
-                Asset::Beam,
-                Asset::Lamp,
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            let catalog = strata_native::catalog::get();
+            let page = editor.library_page.min((catalog.presets.len() - 1) / 8);
+            for (index, preset) in catalog.presets.iter().enumerate().skip(page * 8).take(8) {
+                let i = index % 8;
                 f.button(
                     Rect::new(
                         14.0 + (i % 2) as f32 * 101.0,
@@ -612,15 +596,36 @@ pub fn build(
                         94.0,
                         35.0,
                     ),
-                    asset.label(),
-                    Action::Asset(asset),
-                    editor.spec.asset == asset && editor.tool == MapTool::Place,
+                    &preset.name,
+                    Action::Preset(index as u16),
+                    editor.spec.asset == preset.generator
+                        && editor
+                            .spec
+                            .preset_id
+                            .as_deref()
+                            .is_none_or(|id| id == preset.id)
+                        && editor.tool == MapTool::Place,
                     true,
                     mouse,
                 );
             }
-            f.text(17.0, 460.0, 12, "ЛКМ — поставить или выбрать", MUTED);
-            f.text(17.0, 481.0, 12, "Перетаскивание — переместить", MUTED);
+            if catalog.presets.len() > 8 {
+                for (x, label, direction, enabled) in [
+                    (14.0, "←", -1, page > 0),
+                    (116.0, "→", 1, (page + 1) * 8 < catalog.presets.len()),
+                ] {
+                    f.button(
+                        Rect::new(x, 436.0, 94.0, 25.0),
+                        label,
+                        Action::LibraryPage(direction),
+                        false,
+                        enabled,
+                        mouse,
+                    );
+                }
+            }
+            f.text(17.0, 470.0, 12, "ЛКМ — поставить или выбрать", MUTED);
+            f.text(17.0, 491.0, 12, "Перетаскивание — переместить", MUTED);
         }
         f.button(
             Rect::new(14.0, h - 202.0, 94.0, 31.0),
@@ -901,10 +906,8 @@ pub fn build(
             }
         } else {
             f.text(x, 78.0, 18, "Свойства кисти", TEXT);
-            let label = MATERIALS
-                .iter()
-                .find(|m| m.0 == editor.material)
-                .map_or("Материал", |m| m.1);
+            let material = strata_native::catalog::get().definition(editor.material);
+            let label = material.name.as_str();
             f.text(x, 115.0, 14, label, ACCENT);
             f.rect(Rect::new(x, 150.0, pw, 132.0), 0x171e26, 8.0);
             let radius = (editor.radius as f32).min(42.0);
@@ -915,10 +918,7 @@ pub fn build(
                     radius * 2.0,
                     radius * 2.0,
                 ),
-                MATERIALS
-                    .iter()
-                    .find(|m| m.0 == editor.material)
-                    .map_or(LINE, |m| m.2),
+                material.editor_color,
                 if editor.square { 0.0 } else { radius },
             );
             f.slider(

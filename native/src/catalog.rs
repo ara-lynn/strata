@@ -1,0 +1,373 @@
+//! Startup-only content loading. Simulation uses dense immutable tables; no JSON in a tick.
+use crate::{editor::Asset, physics::BodyKind};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+pub const MATERIALS_JSON: &str = include_str!("../config/materials.json");
+pub const OBJECTS_JSON: &str = include_str!("../config/objects.json");
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialDef {
+    pub id: u8,
+    pub key: String,
+    pub name: String,
+    pub color: [u8; 3],
+    pub editor_color: u32,
+    pub density: f32,
+    pub cohesive: bool,
+    pub debris: u8,
+    pub loose: bool,
+    pub slump_depth: u8,
+    pub blast_resistance: f32,
+    pub foot_scatter: f32,
+    pub burn_seconds: f32,
+    pub acceleration: [f32; 2],
+    pub terminal_speed: [f32; 2],
+    pub absorption: f32,
+    pub shadow_opacity: f32,
+    pub sun_opacity: f32,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct MaterialParams {
+    pub density: f32,
+    pub cohesive: bool,
+    pub debris: u8,
+    pub loose: bool,
+    pub slump_depth: u8,
+    pub blast_resistance: f32,
+    pub foot_scatter: f32,
+    pub burn_seconds: f32,
+    pub acceleration: [f32; 2],
+    pub terminal_speed: [f32; 2],
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyDef {
+    pub kind: BodyKind,
+    pub size: [f32; 2],
+    pub density: f32,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectPreset {
+    pub id: String,
+    pub name: String,
+    pub generator: Asset,
+    pub size: [u32; 2],
+    pub width_range: [f32; 2],
+    pub height_range: [f32; 2],
+    pub plane: i8,
+    pub physics_enabled: bool,
+    pub destructible: bool,
+    pub bare: bool,
+    pub moss: bool,
+    pub shape: u8,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialFile {
+    pub version: u32,
+    pub materials: Vec<MaterialDef>,
+    pub editor_palette: Vec<u8>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectFile {
+    pub version: u32,
+    pub bodies: Vec<BodyDef>,
+    pub presets: Vec<ObjectPreset>,
+}
+pub struct Catalog {
+    pub materials: Vec<MaterialDef>,
+    pub palette: Vec<u8>,
+    pub presets: Vec<ObjectPreset>,
+    params: [MaterialParams; 256],
+    bodies: Vec<BodyDef>,
+}
+fn key(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+fn positive(v: f32, max: f32) -> bool {
+    v.is_finite() && v > 0.0 && v <= max
+}
+impl Catalog {
+    pub fn parse(materials: &str, objects: &str) -> Result<Self> {
+        let m: MaterialFile = serde_json::from_str(materials).context("materials.json")?;
+        let mut o: ObjectFile = serde_json::from_str(objects).context("objects.json")?;
+        ensure!(
+            m.version == 1 && o.version == 1,
+            "unsupported catalog version"
+        );
+        let ids: HashSet<_> = m.materials.iter().map(|v| v.id).collect();
+        let keys: HashSet<_> = m.materials.iter().map(|v| &v.key).collect();
+        ensure!(
+            m.materials.len() == 19
+                && ids.len() == 19
+                && keys.len() == 19
+                && (0..18).all(|id| ids.contains(&id))
+                && ids.contains(&255),
+            "material IDs 0..17 and water tool 255 must remain stable and unique"
+        );
+        let mut params = std::array::from_fn(|i| MaterialParams {
+            density: 45.0,
+            cohesive: false,
+            debris: i as u8,
+            loose: false,
+            slump_depth: 0,
+            blast_resistance: 0.02,
+            foot_scatter: 0.55,
+            burn_seconds: 4.0,
+            acceleration: [1150.0, 0.0],
+            terminal_speed: [600.0, 0.0],
+        });
+        // Keys also form part of the save-format contract; reordering JSON is safe.
+        let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
+        for d in &m.materials {
+            ensure!(
+                original
+                    .materials
+                    .iter()
+                    .any(|v| v.id == d.id && v.key == d.key),
+                "material ID/key remapping: {}",
+                d.key
+            );
+            ensure!(
+                key(&d.key) && !d.name.trim().is_empty() && d.name.len() <= 160,
+                "invalid material name/key"
+            );
+            ensure!(
+                d.editor_color <= 0xffffff
+                    && ids.contains(&d.debris)
+                    && (d.debris != 255 || d.id == 255),
+                "invalid debris or editor color for {}",
+                d.key
+            );
+            ensure!(
+                d.density.is_finite()
+                    && (0.0..=1000.0).contains(&d.density)
+                    && d.slump_depth <= 8
+                    && (!d.loose || d.slump_depth > 0)
+                    && d.blast_resistance.is_finite()
+                    && (0.0..=1.0).contains(&d.blast_resistance)
+                    && positive(d.burn_seconds, 60.0)
+                    && d.foot_scatter.is_finite()
+                    && (0.0..=8.0).contains(&d.foot_scatter)
+                    && d.acceleration
+                        .into_iter()
+                        .chain(d.terminal_speed)
+                        .all(|v| v.is_finite() && (0.0..=10000.0).contains(&v))
+                    && d.absorption.is_finite()
+                    && (0.0..=2.0).contains(&d.absorption)
+                    && d.sun_opacity.is_finite()
+                    && (0.0..=1.0).contains(&d.sun_opacity)
+                    && d.shadow_opacity.is_finite()
+                    && (0.0..=1.0).contains(&d.shadow_opacity),
+                "invalid material parameters for {}",
+                d.key
+            );
+            params[d.id as usize] = MaterialParams {
+                density: d.density,
+                cohesive: d.cohesive,
+                debris: d.debris,
+                loose: d.loose,
+                slump_depth: d.slump_depth,
+                blast_resistance: d.blast_resistance,
+                foot_scatter: d.foot_scatter,
+                burn_seconds: d.burn_seconds,
+                acceleration: d.acceleration,
+                terminal_speed: d.terminal_speed,
+            };
+        }
+        ensure!(
+            m.editor_palette.len() <= 16
+                && !m.editor_palette.is_empty()
+                && m.editor_palette.iter().all(|id| ids.contains(id))
+                && m.editor_palette
+                    .iter()
+                    .copied()
+                    .collect::<HashSet<_>>()
+                    .len()
+                    == m.editor_palette.len(),
+            "invalid editor palette"
+        );
+        ensure!(o.bodies.len() == 9, "all nine body kinds are required");
+        o.bodies.sort_by_key(|b| b.kind.code() as usize);
+        for (i, b) in o.bodies.iter().enumerate() {
+            ensure!(
+                b.kind.code() as usize == i
+                    && b.size.into_iter().all(|v| positive(v, 512.0))
+                    && positive(b.density, 1000.0),
+                "invalid or duplicate body definition"
+            );
+            if b.kind == BodyKind::Rock {
+                ensure!(
+                    b.size[0] == b.size[1],
+                    "round rock must have equal dimensions"
+                );
+            }
+        }
+        ensure!(
+            !o.presets.is_empty() && o.presets.len() <= 256,
+            "invalid preset count"
+        );
+        let mut preset_ids = HashSet::new();
+        for p in &o.presets {
+            ensure!(
+                key(&p.id)
+                    && preset_ids.insert(&p.id)
+                    && !p.name.trim().is_empty()
+                    && p.name.len() <= 160,
+                "invalid or duplicate preset ID/name"
+            );
+            let hard = match p.generator {
+                Asset::Lamp => [[3.0, 3.0], [7.0, 7.0]],
+                Asset::Crate => [[1.0, 256.0], [1.0, 256.0]],
+                Asset::Beam => [[1.0, 256.0], [1.0, 256.0]],
+                Asset::Shrub => [[16.0, 320.0], [16.0, 120.0]],
+                a if a.plant() => [[16.0, 320.0], [40.0, 440.0]],
+                _ => [[16.0, 240.0], [12.0, 220.0]],
+            };
+            for axis in 0..2 {
+                let range = [p.width_range, p.height_range][axis];
+                ensure!(
+                    range.into_iter().all(f32::is_finite)
+                        && range[0] >= hard[axis][0]
+                        && range[1] <= hard[axis][1]
+                        && range[0] <= range[1]
+                        && (range[0]..=range[1]).contains(&(p.size[axis] as f32)),
+                    "invalid size/range for preset {}",
+                    p.id
+                );
+            }
+            ensure!(
+                (-1..=1).contains(&p.plane) && p.shape <= 3,
+                "invalid plane/shape for {}",
+                p.id
+            );
+        }
+        for asset in [
+            Asset::Boulder,
+            Asset::Cliff,
+            Asset::Tree,
+            Asset::Spruce,
+            Asset::Shrub,
+            Asset::Crate,
+            Asset::Beam,
+            Asset::Lamp,
+        ] {
+            ensure!(
+                o.presets.iter().any(|p| p.generator == asset),
+                "missing preset for {asset:?}"
+            );
+        }
+        Ok(Self {
+            materials: m.materials,
+            palette: m.editor_palette,
+            presets: o.presets,
+            params,
+            bodies: o.bodies,
+        })
+    }
+    pub fn load(dir: &Path) -> Result<Self> {
+        Self::parse(
+            &std::fs::read_to_string(dir.join("materials.json")).context("read materials.json")?,
+            &std::fs::read_to_string(dir.join("objects.json")).context("read objects.json")?,
+        )
+        .with_context(|| format!("catalog {}", dir.display()))
+    }
+    #[inline]
+    pub fn material(&self, id: u8) -> &MaterialParams {
+        &self.params[id as usize]
+    }
+    pub fn material_table(&self) -> &[MaterialParams; 256] {
+        &self.params
+    }
+    pub fn definition(&self, id: u8) -> &MaterialDef {
+        self.materials
+            .iter()
+            .find(|d| d.id == id)
+            .expect("validated material ID")
+    }
+    pub fn body(&self, kind: BodyKind) -> &BodyDef {
+        &self.bodies[kind.code() as usize]
+    }
+    pub fn preset(&self, asset: Asset, id: Option<&str>) -> &ObjectPreset {
+        self.presets
+            .iter()
+            .find(|p| p.generator == asset && Some(p.id.as_str()) == id)
+            .unwrap_or_else(|| {
+                self.presets
+                    .iter()
+                    .find(|p| p.generator == asset)
+                    .expect("validated asset")
+            })
+    }
+    /// Shader constants are compiled once, preserving constant-folding in hot pixel code.
+    pub fn shader_constants(&self) -> String {
+        let mut out =
+            String::from("const catalog_visual:array<vec4<f32>,18> = array<vec4<f32>,18>(\n");
+        for id in 0..18 {
+            let m = self.definition(id);
+            out.push_str(&format!(
+                "vec4<f32>({}.0,{}.0,{}.0,{:?}),\n",
+                m.color[0], m.color[1], m.color[2], m.absorption
+            ));
+        }
+        out.push_str(");\nconst catalog_shadow:array<f32,18> = array<f32,18>(");
+        for id in 0..18 {
+            out.push_str(&format!("{:?},", self.definition(id).shadow_opacity));
+        }
+        out.push_str(");\nconst catalog_sun_shadow:array<f32,18> = array<f32,18>(");
+        for id in 0..18 {
+            out.push_str(&format!("{:?},", self.definition(id).sun_opacity));
+        }
+        out.push_str(");\n");
+        out
+    }
+}
+pub fn get() -> &'static Catalog {
+    CATALOG.get_or_init(|| Catalog::parse(MATERIALS_JSON, OBJECTS_JSON).expect("embedded catalog"))
+}
+/// Explicit startup initialization; failed parsing never replaces a working catalog.
+pub fn initialize(dir: Option<&Path>) -> Result<()> {
+    let loaded = match dir {
+        Some(dir) => Catalog::load(dir)?,
+        None => Catalog::parse(MATERIALS_JSON, OBJECTS_JSON)?,
+    };
+    CATALOG
+        .set(loaded)
+        .map_err(|_| anyhow::anyhow!("catalog already initialized"))
+}
+pub fn discover() -> Result<Option<PathBuf>> {
+    let args: Vec<_> = std::env::args_os().collect();
+    if let Some(i) = args.iter().position(|v| v == "--config-dir") {
+        return Ok(Some(
+            args.get(i + 1)
+                .context("--config-dir requires a directory")?
+                .into(),
+        ));
+    }
+    if let Some(dir) = std::env::var_os("STRATA_CONFIG_DIR") {
+        return Ok(Some(dir.into()));
+    }
+    let mut paths = Vec::new();
+    if let Some(user) = dirs::data_dir() {
+        paths.push(user.join("STRATA/config"));
+    }
+    paths.push(std::env::current_dir()?.join("config"));
+    paths.push(std::env::current_dir()?.join("native/config"));
+    if let Some(exe) = std::env::current_exe()?.parent().and_then(Path::parent) {
+        paths.push(exe.join("Resources/config"));
+    }
+    Ok(paths.into_iter().find(|p| p.is_dir()))
+}

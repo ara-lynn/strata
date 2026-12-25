@@ -8,11 +8,13 @@ mod capture;
 mod cloud_checks;
 mod editor_checks;
 mod editor_ui;
+mod environment;
 mod fallen_checks;
 mod far_checks;
 mod far_layer;
 mod flora_checks;
 mod fracture_checks;
+mod frame_bench;
 mod gas;
 mod gas_checks;
 mod layer_checks;
@@ -162,14 +164,15 @@ impl App {
     fn aim(&self) -> [f32; 2] {
         self.layout().world(self.mouse_logical(), self.sim.camera)
     }
-    fn advance_fixed_ticks(&mut self, dt: f32) -> Result<()> {
+    fn advance_fixed_ticks(&mut self, dt: f32) -> Result<bool> {
+        let mut synchronized = false;
         self.sim.world.stream(self.sim.camera);
         if let Some(error) = self.sim.world.archive_error.take() {
             self.status = format!("Не удалось прочитать/выгрузить чанк: {error}");
         }
         self.sim.physics.stream_bodies(self.sim.camera);
         self.prepare_edit_region();
-        if let Some(warning) = self.renderer.as_mut().unwrap().environment_warning.take() {
+        if let Some(warning) = self.renderer.as_mut().unwrap().environment.warning.take() {
             self.status = format!("Повторяем чтение воды: {warning}");
         }
         self.accumulator = (self.accumulator + dt).min(8.0 / 60.0);
@@ -189,10 +192,11 @@ impl App {
                     .as_mut()
                     .unwrap()
                     .advance_environment(&mut self.sim)?;
+                synchronized = true;
             }
             self.accumulator -= 1.0 / 60.0;
         }
-        Ok(())
+        Ok(synchronized)
     }
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         if self.renderer.is_none() || self.occluded {
@@ -200,11 +204,11 @@ impl App {
         }
         if self.editor.waiting && !self.storage_blocks_input() {
             let r = self.renderer.as_mut().unwrap();
-            if let Err(error) = r.water.collect(&r.device, &mut self.sim.world) {
+            if let Err(error) = r.environment.water.collect(&r.device, &mut self.sim.world) {
                 self.status = format!("Повторяем чтение воды: {error}");
-                r.water.retry_failed();
+                r.environment.water.retry_failed();
             }
-            if r.water.checkpoint_ready() {
+            if r.environment.water.checkpoint_ready() {
                 self.editor.waiting = false;
                 self.start_pending_test();
             }
@@ -222,17 +226,23 @@ impl App {
         let dt = begin.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = begin;
         self.editor_update(dt);
-        if let Err(error) = self.advance_fixed_ticks(dt) {
-            self.error = Some(error.to_string());
-            event_loop.exit();
-            return;
-        }
+        let synchronized = match self.advance_fixed_ticks(dt) {
+            Ok(synchronized) => synchronized,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                event_loop.exit();
+                return;
+            }
+        };
         let aim = self.aim();
         self.editor_present();
         let renderer = self.renderer.as_mut().unwrap();
-        if let Err(e) = renderer
-            .synchronize_environment(&mut self.sim)
-            .and_then(|()| renderer.prepare(&self.sim, aim, self.start.elapsed().as_secs_f32()))
+        if let Err(e) = (if synchronized {
+            Ok(())
+        } else {
+            renderer.synchronize_environment(&mut self.sim)
+        })
+        .and_then(|()| renderer.prepare(&self.sim, aim, self.start.elapsed().as_secs_f32()))
         {
             self.error = Some(e.to_string());
             event_loop.exit();
@@ -834,6 +844,7 @@ fn smoke_test() -> Result<()> {
     let output = std::env::args()
         .skip_while(|a| a != "--smoke-test")
         .nth(1)
+        .filter(|arg| !arg.starts_with("--"))
         .unwrap_or_else(|| "/tmp/strata-native.ppm".into());
     capture::write_ppm(&output, 800, 600, &day)?;
     println!(
@@ -877,18 +888,20 @@ fn save_test() -> Result<()> {
         sim.tick = tick;
         gpu.prepare_with_environment(&mut sim, [120.0, 140.0], tick as f32 / 60.0)?;
         let mut e = gpu.device.create_command_encoder(&Default::default());
-        gpu.water.encode(&mut e);
-        gpu.gas.encode(&mut e);
+        gpu.environment.water.encode(&mut e);
+        gpu.environment.gas.encode(&mut e);
         gpu.submit(e.finish());
     }
-    gpu.water.begin_checkpoint(&gpu.device, &gpu.queue);
+    gpu.environment
+        .water
+        .begin_checkpoint(&gpu.device, &gpu.queue);
     gpu.device.poll(wgpu::PollType::Wait {
         submission_index: None,
         timeout: Some(Duration::from_secs(20)),
     })?;
-    gpu.water.collect(&gpu.device, &mut sim.world)?;
+    gpu.environment.water.collect(&gpu.device, &mut sim.world)?;
     anyhow::ensure!(
-        gpu.water.checkpoint_ready(),
+        gpu.environment.water.checkpoint_ready(),
         "asynchronous save checkpoint pending"
     );
     let volume = |s: &Simulation| {
@@ -913,10 +926,11 @@ fn save_test() -> Result<()> {
     restored.tick += 1;
     gpu.prepare_with_environment(&mut restored, [120.0, 140.0], 1.0)?;
     let mut e = gpu.device.create_command_encoder(&Default::default());
-    gpu.water.encode(&mut e);
-    gpu.gas.encode(&mut e);
+    gpu.environment.water.encode(&mut e);
+    gpu.environment.gas.encode(&mut e);
     gpu.submit(e.finish());
-    gpu.water
+    gpu.environment
+        .water
         .flush(&gpu.device, &gpu.queue, &mut restored.world)?;
     anyhow::ensure!(volume(&restored) == before, "reloaded GPU water changed");
     std::fs::remove_file(path)?;
@@ -1197,6 +1211,27 @@ fn light_test() -> Result<()> {
 mod ember_checks;
 mod object_checks;
 fn main() -> Result<()> {
+    let config_dir = strata_native::catalog::discover()?;
+    strata_native::catalog::initialize(config_dir.as_deref())?;
+    if std::env::args().any(|a| a == "--config-check") {
+        let catalog = strata_native::catalog::get();
+        println!(
+            "CATALOG PASS: {} materials, {} object presets; {}",
+            catalog.materials.len(),
+            catalog.presets.len(),
+            config_dir
+                .as_deref()
+                .map_or_else(|| "embedded defaults".into(), |p| p.display().to_string())
+        );
+        println!("stone density: {:.3}", catalog.material(2).density);
+        return Ok(());
+    }
+    if std::env::args().any(|a| a == "--catalog-bench") {
+        return frame_bench::catalog_bench();
+    }
+    if std::env::args().any(|a| a == "--frame-bench") {
+        return frame_bench::run();
+    }
     if std::env::args().any(|a| a == "--ember-test") {
         return ember_checks::run();
     }
@@ -1207,7 +1242,9 @@ fn main() -> Result<()> {
     }
     let mut args = std::env::args_os();
     if args.any(|arg| arg == "--editor-test") {
-        let legacy = args.next();
+        let legacy = args
+            .next()
+            .filter(|arg| !arg.to_string_lossy().starts_with("--"));
         return editor_checks::run(legacy.as_deref().map(std::path::Path::new));
     }
     if std::env::args().any(|a| a == "--rock-test") {

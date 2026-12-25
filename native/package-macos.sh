@@ -25,6 +25,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+mkdir -p "$bundle/Contents/Resources/config"
+cp config/materials.json config/objects.json "$bundle/Contents/Resources/config/"
 mkdir -p "$bundle/Contents/Resources/Licenses"
 cp assets/Cantarell-LICENSE.txt "$bundle/Contents/Resources/Licenses/Cantarell.txt"
 codesign --force --sign - "$bundle"

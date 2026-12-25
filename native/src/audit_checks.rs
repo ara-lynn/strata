@@ -7,7 +7,7 @@ use strata_native::{
     simulation::Simulation,
     world::World,
 };
-fn scene(tick: u64) -> Simulation {
+pub(crate) fn scene(tick: u64) -> Simulation {
     let mut s = Simulation::new(137);
     s.world.chunks.clear();
     s.camera = [0.0; 2];
@@ -64,8 +64,30 @@ pub fn run() -> Result<()> {
     let mut s = scene(101);
     let original = volume_state(&s);
     gpu.reset_world(s.tick);
+    let prepared = gpu.body_preparations;
     gpu.prepare_with_environment(&mut s, [200.0, 180.0], 0.0)?;
-    gpu.water.flush(&gpu.device, &gpu.queue, &mut s.world)?;
+    ensure!(
+        gpu.body_preparations == prepared + 1,
+        "body snapshot prepared more than once"
+    );
+    gpu.prepare(&s, [200.0, 180.0], 0.0)?;
+    ensure!(
+        gpu.body_preparations == prepared + 1,
+        "presentation rebuilt the body snapshot"
+    );
+    println!("PASS body snapshot: one synchronization, presentation reuses uploaded data");
+    let shared = s.world.chunks.shared(&(0, 0)).unwrap();
+    gpu.synchronize_environment(&mut s)?;
+    ensure!(
+        s.world.chunks.is_current(&(0, 0), &shared),
+        "clean terrain synchronization copied an immutable chunk"
+    );
+    println!(
+        "PASS clean terrain: synchronization retains shared chunk versions without copy-on-write"
+    );
+    gpu.environment
+        .water
+        .flush(&gpu.device, &gpu.queue, &mut s.world)?;
     ensure!(
         original == volume_state(&s),
         "paused restore advanced water without a CPU step"
@@ -75,15 +97,16 @@ pub fn run() -> Result<()> {
     gpu.prepare_with_environment(&mut s, [200.0, 180.0], 0.0)?;
     #[cfg(debug_assertions)]
     {
-        gpu.water.fail_next_checkpoint = true;
+        gpu.environment.water.fail_next_checkpoint = true;
         ensure!(
-            gpu.water
+            gpu.environment
+                .water
                 .flush(&gpu.device, &gpu.queue, &mut s.world)
                 .is_err(),
             "readback fault was not injected"
         );
         ensure!(
-            !gpu.water.checkpoint_ready(),
+            !gpu.environment.water.checkpoint_ready(),
             "failed readback was falsely marked ready"
         );
         let edits: Vec<_> = s
@@ -96,10 +119,17 @@ pub fn run() -> Result<()> {
             let key = World::location(x, y).0;
             s.world.chunks.get_mut(&key).unwrap().water[0] = 0.375;
         }
-        gpu.water.editor_upload(&gpu.queue, &s.world, &edits);
+        gpu.environment
+            .water
+            .editor_upload(&gpu.queue, &s.world, &edits);
         let edited = volume_state(&s);
-        gpu.water.flush(&gpu.device, &gpu.queue, &mut s.world)?;
-        ensure!(gpu.water.checkpoint_ready(), "retry remained stuck");
+        gpu.environment
+            .water
+            .flush(&gpu.device, &gpu.queue, &mut s.world)?;
+        ensure!(
+            gpu.environment.water.checkpoint_ready(),
+            "retry remained stuck"
+        );
         ensure!(
             edited == volume_state(&s),
             "retry lost edits made after the readback error"
@@ -111,16 +141,16 @@ pub fn run() -> Result<()> {
     gpu.reset_world(0);
     s = scene(0);
     s.physics.spawn(BodyKind::Crate, 120.0, 170.0).unwrap();
-    let before = gpu.water.feedback_requests;
+    let before = gpu.environment.water.feedback_requests;
     for tick in (101..125).step_by(2) {
         s.tick = tick;
         gpu.prepare_with_environment(&mut s, [200.0, 180.0], 0.0)?;
         wait(&gpu)?;
     }
     ensure!(
-        gpu.water.feedback_requests - before == 12,
+        gpu.environment.water.feedback_requests - before == 12,
         "odd ticks skipped buoyancy: {}",
-        gpu.water.feedback_requests - before
+        gpu.environment.water.feedback_requests - before
     );
     println!("PASS elapsed hydro schedule: 12 updates on 12 odd ticks");
     let mut results = Vec::new();
@@ -137,7 +167,9 @@ pub fn run() -> Result<()> {
         if !render_each {
             let _ = capture::read_frame(&mut gpu, &mut s, [200.0, 180.0])?;
         }
-        gpu.water.flush(&gpu.device, &gpu.queue, &mut s.world)?;
+        gpu.environment
+            .water
+            .flush(&gpu.device, &gpu.queue, &mut s.world)?;
         results.push(volume_state(&s));
     }
     ensure!(
@@ -180,7 +212,9 @@ pub fn run() -> Result<()> {
                 let _ = capture::read_frame(&mut gpu, &mut model, [200.0, 180.0])?;
             }
         }
-        gpu.water.flush(&gpu.device, &gpu.queue, &mut model.world)?;
+        gpu.environment
+            .water
+            .flush(&gpu.device, &gpu.queue, &mut model.world)?;
         coupled.push((model.physics.saved_prop(id).unwrap(), volume_state(&model)));
     }
     ensure!(
@@ -199,9 +233,9 @@ pub fn run() -> Result<()> {
 }
 fn hydro(gpu: &mut Renderer, serial: bool) -> Result<[f32; 2]> {
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    gpu.water.diagnostic_hydro(&mut encoder, serial);
+    gpu.environment.water.diagnostic_hydro(&mut encoder, serial);
     gpu.queue.submit([encoder.finish()]);
-    let bytes = capture::read_storage(&gpu.device, &gpu.queue, &gpu.water.hydro, 16)?;
+    let bytes = capture::read_storage(&gpu.device, &gpu.queue, &gpu.environment.water.hydro, 16)?;
     Ok([
         f32::from_le_bytes(bytes[0..4].try_into().unwrap()),
         f32::from_le_bytes(bytes[4..8].try_into().unwrap()),
@@ -263,7 +297,7 @@ pub fn bench() -> Result<()> {
             for _ in 0..7 {
                 let start = Instant::now();
                 let mut e = gpu.device.create_command_encoder(&Default::default());
-                gpu.water.diagnostic_hydro(&mut e, serial);
+                gpu.environment.water.diagnostic_hydro(&mut e, serial);
                 gpu.queue.submit([e.finish()]);
                 wait(&gpu)?;
                 times.push(start.elapsed().as_secs_f64() * 1000.0);

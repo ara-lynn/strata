@@ -566,13 +566,17 @@ impl FireSystem {
                     }
                 }
             }
-            let duration = if matches!(fuel,Fuel::Terrain(x,y)if world.get(x,y)==Some(12)) {
-                4.5
-            } else if leaf {
-                0.75
-            } else {
-                4.0
+            let material = match fuel {
+                Fuel::Terrain(x, y) => world.get(x, y).unwrap_or(8),
+                Fuel::Body(..) => {
+                    if leaf {
+                        14
+                    } else {
+                        8
+                    }
+                }
             };
+            let duration = crate::catalog::get().material(material).burn_seconds;
             // Stable local variation avoids simultaneous straight rows of fuel disappearing.
             let (seed, x, y) = match fuel {
                 Fuel::Terrain(x, y) => (137, x, y),

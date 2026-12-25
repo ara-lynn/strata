@@ -30,27 +30,13 @@ pub struct ReleasedPixel {
     pub mat: u8,
 }
 pub fn cohesive(mat: u8) -> bool {
-    matches!(mat, 1 | 2 | 6 | 10 | 12)
+    crate::catalog::get().material(mat).cohesive
 }
 pub fn debris(mat: u8) -> u8 {
-    match mat {
-        2 => 4,
-        1 | 10 | 12 => 5,
-        6 => 7,
-        15 => 8,
-        _ => mat,
-    }
+    crate::catalog::get().material(mat).debris
 }
 pub fn density(mat: u8) -> f32 {
-    match mat {
-        2 | 4 => 81.0,
-        6 | 7 => 63.0,
-        1 | 10 | 12 | 5 => 51.0,
-        8 | 15 => 18.0,
-        14 => 0.0,
-        17 => 12.0,
-        _ => 45.0,
-    }
+    crate::catalog::get().material(mat).density
 }
 impl Raster {
     /// Bits 5–6 cache the hidden canopy axis; bit 7 is the soft collision mask.
@@ -174,10 +160,11 @@ impl Raster {
         self.cells.iter().filter(|&&m| m != 0 && m != 14).count()
     }
     pub fn mass(&self) -> f32 {
+        let materials = crate::catalog::get().material_table();
         self.cells
             .iter()
             .filter(|&&m| m != 0)
-            .map(|&m| density(m) / 256.0)
+            .map(|&m| materials[m as usize].density / 256.0)
             .sum()
     }
     pub fn at(&self, x: f32, y: f32) -> u8 {

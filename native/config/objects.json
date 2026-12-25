@@ -1,0 +1,263 @@
+{
+  "version": 1,
+  "bodies": [
+    {
+      "kind": "Crate",
+      "size": [
+        16,
+        16
+      ],
+      "density": 18
+    },
+    {
+      "kind": "Rock",
+      "size": [
+        13,
+        13
+      ],
+      "density": 81
+    },
+    {
+      "kind": "Beam",
+      "size": [
+        48,
+        6
+      ],
+      "density": 18
+    },
+    {
+      "kind": "WoodFragment",
+      "size": [
+        8,
+        8
+      ],
+      "density": 18
+    },
+    {
+      "kind": "TerrainChunk",
+      "size": [
+        16,
+        16
+      ],
+      "density": 81
+    },
+    {
+      "kind": "Tree",
+      "size": [
+        32,
+        128
+      ],
+      "density": 18
+    },
+    {
+      "kind": "Stalactite",
+      "size": [
+        10,
+        24
+      ],
+      "density": 81
+    },
+    {
+      "kind": "Outcrop",
+      "size": [
+        40,
+        28
+      ],
+      "density": 81
+    },
+    {
+      "kind": "StoneFragment",
+      "size": [
+        12,
+        12
+      ],
+      "density": 81
+    }
+  ],
+  "presets": [
+    {
+      "id": "boulder",
+      "name": "Валун",
+      "generator": "Boulder",
+      "size": [
+        72,
+        52
+      ],
+      "width_range": [
+        16,
+        240
+      ],
+      "height_range": [
+        12,
+        220
+      ],
+      "plane": 0,
+      "physics_enabled": true,
+      "destructible": true,
+      "bare": false,
+      "moss": true,
+      "shape": 0
+    },
+    {
+      "id": "cliff",
+      "name": "Скала",
+      "generator": "Cliff",
+      "size": [
+        150,
+        115
+      ],
+      "width_range": [
+        16,
+        240
+      ],
+      "height_range": [
+        12,
+        220
+      ],
+      "plane": 0,
+      "physics_enabled": true,
+      "destructible": true,
+      "bare": false,
+      "moss": true,
+      "shape": 0
+    },
+    {
+      "id": "tree",
+      "name": "Дерево",
+      "generator": "Tree",
+      "size": [
+        140,
+        230
+      ],
+      "width_range": [
+        16,
+        300
+      ],
+      "height_range": [
+        40,
+        440
+      ],
+      "plane": -1,
+      "physics_enabled": true,
+      "destructible": true,
+      "bare": false,
+      "moss": true,
+      "shape": 0
+    },
+    {
+      "id": "spruce",
+      "name": "Ель",
+      "generator": "Spruce",
+      "size": [
+        140,
+        230
+      ],
+      "width_range": [
+        16,
+        300
+      ],
+      "height_range": [
+        40,
+        440
+      ],
+      "plane": -1,
+      "physics_enabled": true,
+      "destructible": true,
+      "bare": false,
+      "moss": true,
+      "shape": 0
+    },
+    {
+      "id": "shrub",
+      "name": "Кустарник",
+      "generator": "Shrub",
+      "size": [
+        140,
+        60
+      ],
+      "width_range": [
+        16,
+        300
+      ],
+      "height_range": [
+        16,
+        120
+      ],
+      "plane": -1,
+      "physics_enabled": true,
+      "destructible": true,
+      "bare": false,
+      "moss": true,
+      "shape": 0
+    },
+    {
+      "id": "crate",
+      "name": "Ящик",
+      "generator": "Crate",
+      "size": [
+        16,
+        16
+      ],
+      "width_range": [
+        8,
+        96
+      ],
+      "height_range": [
+        8,
+        96
+      ],
+      "plane": 0,
+      "physics_enabled": true,
+      "destructible": true,
+      "bare": false,
+      "moss": true,
+      "shape": 0
+    },
+    {
+      "id": "beam",
+      "name": "Балка",
+      "generator": "Beam",
+      "size": [
+        64,
+        8
+      ],
+      "width_range": [
+        16,
+        192
+      ],
+      "height_range": [
+        4,
+        32
+      ],
+      "plane": 0,
+      "physics_enabled": true,
+      "destructible": true,
+      "bare": false,
+      "moss": true,
+      "shape": 0
+    },
+    {
+      "id": "lamp",
+      "name": "Фонарь",
+      "generator": "Lamp",
+      "size": [
+        3,
+        7
+      ],
+      "width_range": [
+        3,
+        3
+      ],
+      "height_range": [
+        7,
+        7
+      ],
+      "plane": 0,
+      "physics_enabled": true,
+      "destructible": true,
+      "bare": false,
+      "moss": true,
+      "shape": 0
+    }
+  ]
+}

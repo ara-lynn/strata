@@ -59,7 +59,7 @@ fn waves(gpu: &Renderer) -> Result<Vec<f32>> {
     let raw = capture::read_storage(
         &gpu.device,
         &gpu.queue,
-        &gpu.water.buffer,
+        &gpu.environment.water.buffer,
         (FIELD * 5 * 4) as u64,
     )?;
     let out: Vec<_> = raw[FIELD * 3 * 4..FIELD * 4 * 4]
@@ -182,7 +182,9 @@ pub fn run() -> Result<()> {
             peak(&waves(&gpu)?, 33, 239) < initial_peak * 0.2,
             "submerged motion restarted a surface impact"
         );
-        gpu.water.flush(&gpu.device, &gpu.queue, &mut s.world)?;
+        gpu.environment
+            .water
+            .flush(&gpu.device, &gpu.queue, &mut s.world)?;
         ensure!(
             total(&s) == initial,
             "surface waves changed integer water volume"

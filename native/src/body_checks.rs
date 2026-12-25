@@ -69,7 +69,7 @@ pub fn run() -> Result<()> {
             let bytes = crate::capture::read_storage(
                 &gpu.device,
                 &gpu.queue,
-                &gpu.water.buffer,
+                &gpu.environment.water.buffer,
                 64 * 16384 * 4,
             )?;
             for y in 135..165 {
@@ -101,7 +101,9 @@ pub fn run() -> Result<()> {
         ry > 250.0 && ry < 265.0,
         "heavy stone failed to sink: centre y={ry}"
     );
-    gpu.water.flush(&gpu.device, &gpu.queue, &mut sim.world)?;
+    gpu.environment
+        .water
+        .flush(&gpu.device, &gpu.queue, &mut sim.world)?;
     ensure!(
         volume(&sim.world) == mass,
         "moving bodies changed water volume"
@@ -122,7 +124,13 @@ pub fn run() -> Result<()> {
         mapped_at_creation: false,
     });
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(&gpu.water.dynamic_mask, 2 * bytes, &read, 0, bytes);
+    encoder.copy_buffer_to_buffer(
+        &gpu.environment.water.dynamic_mask,
+        2 * bytes,
+        &read,
+        0,
+        bytes,
+    );
     gpu.queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     read.slice(..).map_async(wgpu::MapMode::Read, move |r| {

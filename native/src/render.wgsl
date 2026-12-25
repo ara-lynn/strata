@@ -27,7 +27,7 @@ fn display_to_linear(color:vec3<f32>)->vec3<f32>{
     let c=clamp(color,vec3<f32>(0),vec3<f32>(1));
     return select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));
 }
-fn opacity(m:u32)->f32{if m==0u{return 0.0;}if m==3u||m==4u||m==5u||m==7u||m==11u||m==17u{return 0.18;}return 1.0;}
+fn opacity(m:u32)->f32{if m<18u{return catalog_shadow[m];}return 1.0;}
 struct House {position:vec4<f32>,state:vec4<f32>};
 @group(0) @binding(7) var buildings:texture_2d_array<u32>;
 @group(0) @binding(8) var<uniform> houses:array<House,8>;
@@ -115,22 +115,8 @@ fn cell(pos:vec2<i32>)->vec4<u32> {
     return data;
 }
 fn palette(m:u32)->vec3<f32> {
-    switch m {
-        case 1u:{return vec3<f32>(116,118,106)/255.0;}
-        case 2u:{return vec3<f32>(72,85,85)/255.0;}
-        case 3u:{return vec3<f32>(205,177,105)/255.0;}
-        case 4u:{return vec3<f32>(127,142,140)/255.0;}
-        case 5u:{return vec3<f32>(146,117,73)/255.0;}
-        case 6u:{return vec3<f32>(152,91,69)/255.0;}
-        case 7u:{return vec3<f32>(160,97,72)/255.0;}
-        case 8u:{return vec3<f32>(166,119,66)/255.0;}
-        case 11u:{return vec3<f32>(98,101,97)/255.0;}
-        case 17u:{return vec3<f32>(43,37,34)/255.0;}
-        case 12u:{return vec3<f32>(83,126,56)/255.0;}
-        case 13u:{return vec3<f32>(124,185,210)/255.0;}
-        case 14u,15u:{return vec3<f32>(64,132,51)/255.0;}
-        default:{return vec3<f32>(133,106,68)/255.0;}
-    }
+    if m<18u{return catalog_visual[m].xyz/255.0;}
+    return vec3<f32>(133,106,68)/255.0;
 }
 fn hash(pos:vec2<i32>)->f32 {
     var h=u32(pos.x)*374761393u^u32(pos.y)*668265263u^137u;
@@ -160,13 +146,8 @@ fn rock_face(ip:vec2<i32>)->RockFace {
 // Optical coefficients from lighting.js, integrated in world-pixel distance.
 // Using a minimum attenuation per sample made nearby light stop after one pixel.
 fn material_absorption(m:u32)->f32 {
-    switch m {
-        case 0u:{return 0.0;} case 1u:{return 0.20;} case 2u:{return 0.34;}
-        case 3u:{return 0.14;} case 4u:{return 0.29;} case 5u:{return 0.19;}
-        case 6u:{return 0.26;} case 7u:{return 0.23;} case 8u,15u:{return 0.22;}
-        case 9u:{return 0.8;} case 10u:{return 0.17;} case 11u:{return 0.12;}
-        case 12u:{return 0.16;} default:{return 0.18;}
-    }
+    if m<18u{return catalog_visual[m].w;}
+    return 0.18;
 }
 fn optical_density(ip:vec2<i32>)->f32 {
     let m=cell(ip).r;var density=material_absorption(m)*opacity(m);

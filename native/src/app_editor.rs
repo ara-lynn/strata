@@ -31,7 +31,8 @@ impl App {
     pub(super) fn upload_water_edits(&mut self) {
         if !self.editor.water_edits.is_empty() {
             let r = self.renderer.as_mut().unwrap();
-            r.water
+            r.environment
+                .water
                 .editor_upload(&r.queue, &self.sim.world, &self.editor.water_edits);
             self.editor.water_edits.clear();
         }
@@ -40,7 +41,7 @@ impl App {
         self.editor.waiting = true;
         self.upload_water_edits();
         let r = self.renderer.as_mut().unwrap();
-        r.water.begin_checkpoint(&r.device, &r.queue);
+        r.environment.water.begin_checkpoint(&r.device, &r.queue);
     }
     fn commit_seed(&mut self) {
         if let Some(text) = self.seed_input.take()
@@ -160,9 +161,19 @@ impl App {
             Action::Background(back) => self.editor.background = back,
             Action::Grid => self.editor.grid = !self.editor.grid,
             Action::Snap => self.editor.snap = !self.editor.snap,
-            Action::Asset(asset) => {
-                self.editor.selected = None;
-                self.editor.choose_asset(asset);
+            Action::Preset(index) => {
+                if let Some(preset) = strata_native::catalog::get().presets.get(index as usize) {
+                    self.editor.selected = None;
+                    self.editor.choose_preset(preset);
+                }
+            }
+            Action::LibraryPage(direction) => {
+                let last = (strata_native::catalog::get().presets.len() - 1) / 8;
+                self.editor.library_page = self
+                    .editor
+                    .library_page
+                    .saturating_add_signed(direction as isize)
+                    .min(last);
             }
             Action::Radius | Action::Width | Action::Height => {
                 if let Some(point) = point

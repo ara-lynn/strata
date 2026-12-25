@@ -1,5 +1,3 @@
-use crate::gas::GpuGas;
-use crate::water::GpuWater;
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use std::{collections::HashMap, sync::Arc};
@@ -32,11 +30,7 @@ pub struct Renderer {
     pub surface: Option<wgpu::Surface<'static>>,
     pub config: wgpu::SurfaceConfiguration,
     pub adapter_name: String,
-    pub(crate) environment_warning: Option<String>,
-    pending_heat: std::collections::BTreeMap<u64, Vec<crate::gas::HeatFeedback>>,
-    pending_hydro: std::collections::BTreeMap<u64, Vec<strata_native::physics::FluidSample>>,
-    pub water: GpuWater,
-    pub gas: GpuGas,
+    pub environment: crate::environment::GpuEnvironment,
     pub far_layer: crate::far_layer::FarLayer,
     sky: crate::skylight::GpuSky,
     pub surface_relief: crate::surface::GpuSurface,
@@ -47,6 +41,8 @@ pub struct Renderer {
     body_buffer: wgpu::Buffer,
     body_pixels: wgpu::Buffer,
     body_cache: strata_native::body_cache::BodyPixelCache,
+    bodies: Vec<strata_native::physics::BodyInstance>,
+    pub(crate) body_preparations: u64,
     body_tiles: strata_native::body_tiles::BodyTiles,
     pipeline: wgpu::RenderPipeline,
     particles: wgpu::RenderPipeline,
@@ -162,8 +158,10 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let water = GpuWater::new(&device, &atlas, &body_buffer, &body_pixels);
-        let gas = GpuGas::new(&device, &atlas, &water);
+        let environment =
+            crate::environment::GpuEnvironment::new(&device, &atlas, &body_buffer, &body_pixels);
+        let water = &environment.water;
+        let gas = &environment.gas;
         let sky = crate::skylight::GpuSky::new(&device, &atlas, &water.tags);
         let surface_relief = crate::surface::GpuSurface::new(&device, &atlas, &water.tags);
         let grain_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -508,7 +506,8 @@ impl Renderer {
             label: Some("native pixel world"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}",
+                    strata_native::catalog::get().shader_constants(),
                     include_str!("body-common.wgsl"),
                     include_str!("rock.wgsl"),
                     include_str!("cloud.wgsl"),
@@ -639,11 +638,7 @@ impl Renderer {
             surface,
             config,
             adapter_name,
-            environment_warning: None,
-            pending_heat: Default::default(),
-            pending_hydro: Default::default(),
-            water,
-            gas,
+            environment,
             sky,
             surface_relief,
             actor_animation: Default::default(),
@@ -654,6 +649,8 @@ impl Renderer {
             body_buffer,
             body_pixels,
             body_cache: Default::default(),
+            bodies: Vec::new(),
+            body_preparations: 0,
             far_layer,
             body_tiles: Default::default(),
             pipeline,
@@ -706,72 +703,24 @@ impl Renderer {
     }
     pub fn reset_world(&mut self, tick: u64) {
         self.slots.clear();
-        self.environment_warning = None;
-        self.pending_heat.clear();
-        self.pending_hydro.clear();
+        self.environment.reset(&self.device, &self.queue, tick);
+        self.bodies.clear();
         self.atlas_cache.clear();
         self.far_layer.reset();
         self.body_cache.clear();
         self.house_revisions.clear();
-        self.water.reset(&self.device, &self.queue, tick);
-        self.gas.reset(&self.device, &self.queue, tick);
         self.sky.reset();
         self.surface_relief.reset();
         self.actor_animation = Default::default();
     }
-    /// Explicit fixed-tick environment update, independent of presentation.
     pub fn collect_environment(&mut self, sim: &mut Simulation) -> Result<()> {
-        if let Err(error) = self.water.collect(&self.device, &mut sim.world) {
-            if error
-                .downcast_ref::<crate::water::CheckpointReadError>()
-                .is_none()
-            {
-                return Err(error);
-            }
-            self.environment_warning = Some(error.to_string());
-        }
-        self.water.retry_failed();
-        for sample in self.gas.collect()? {
-            self.pending_heat
-                .entry(sample.tick)
-                .or_default()
-                .push(sample);
-        }
-        for sample in self.water.collect_feedback()? {
-            self.pending_hydro
-                .entry(sample.tick)
-                .or_default()
-                .push(sample);
-        }
-        let target = sim.tick.saturating_add(1);
-        let delay = strata_native::simulation::ENVIRONMENT_FEEDBACK_DELAY;
-        while self
-            .pending_heat
-            .first_key_value()
-            .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
-        {
-            for sample in self.pending_heat.pop_first().unwrap().1 {
-                sim.fire
-                    .feedback(sample.id, sample.heat, sample.water, sample.smoke);
-            }
-        }
-        while self
-            .pending_hydro
-            .first_key_value()
-            .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
-        {
-            for sample in self.pending_hydro.pop_first().unwrap().1 {
-                sim.physics.accept_fluid(sample);
-            }
-        }
-        Ok(())
+        self.environment.collect(&self.device, sim)
     }
     pub fn environment_ready(&mut self, sim: &mut Simulation) -> Result<bool> {
-        self.collect_environment(sim)?;
-        let target = sim.tick.saturating_add(1);
-        Ok(!self.water.feedback_due(target) && !self.gas.feedback_due(target))
+        self.environment.ready(&self.device, sim)
     }
-    fn upload_bodies(&mut self, sim: &Simulation) -> Vec<strata_native::physics::BodyInstance> {
+    fn upload_bodies(&mut self, sim: &Simulation) {
+        self.body_preparations += 1;
         let camera = strata_native::camera::origin(sim.camera);
         let bodies = sim.physics.render_data_cached(camera, &mut self.body_cache);
         for (offset, pixels) in &self.body_cache.uploads {
@@ -806,24 +755,22 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.body_buffer, 0, bytemuck::cast_slice(&bodies));
         }
-        bodies
+        self.bodies = bodies;
     }
     pub fn synchronize_environment(&mut self, sim: &mut Simulation) -> Result<()> {
         self.terrain_upload_bytes = 0;
         sim.map_metadata.far_plan.ensure(sim.world.terrain);
         sim.grass.refresh(&sim.world, sim.camera, sim.tick);
         self.collect_environment(sim)?;
-        let bodies = self.upload_bodies(sim);
+        self.upload_bodies(sim);
         let cx = (sim.camera[0] as i32).div_euclid(CHUNK);
         let cy = (sim.camera[1] as i32).div_euclid(CHUNK);
         for y in cy - 1..=cy + 3 {
             for x in cx - 1..=cx + 4 {
                 let key = (x, y);
-                self.water
-                    .sync_slot(&self.device, &self.queue, &mut sim.world, key);
                 let slot = (x.rem_euclid(8), y.rem_euclid(8));
                 let changed = self.slots.get(&slot) != Some(&key);
-                if let Some(chunk) = sim.world.chunks.get_mut(&key) {
+                if let Some(chunk) = sim.world.chunks.get(&key) {
                     if !changed && !chunk.dirty {
                         continue;
                     }
@@ -833,7 +780,9 @@ impl Renderer {
                         self.upload[i * 4 + 2] = sim.world.colors.get(&key).map_or(0, |c| c[i]);
                         self.upload[i * 4 + 3] = chunk.anchors[i] as u32;
                     }
-                    chunk.dirty = false;
+                    if chunk.dirty {
+                        sim.world.chunks.get_mut(&key).unwrap().dirty = false;
+                    }
                 } else {
                     if !changed {
                         continue;
@@ -888,35 +837,13 @@ impl Renderer {
                 self.slots.insert(slot, key);
             }
         }
-        self.water.prepare(
-            &self.queue,
-            sim.camera,
-            sim.tick,
-            &mut sim.water_pours,
-            &bodies,
-            (!sim.free_camera).then_some([
-                sim.player.x,
-                sim.player.y + 9.5,
-                sim.player.vx,
-                sim.player.vy,
-            ]),
-        );
-        self.gas.prepare(
-            &self.queue,
-            sim.camera,
-            sim.tick,
-            &sim.fire.sources,
-            &sim.fire.probes,
-            [sim.wind, 0.0],
-        );
+        self.environment
+            .synchronize(&self.device, &self.queue, sim, &self.bodies);
         Ok(())
     }
     pub fn advance_environment(&mut self, sim: &mut Simulation) -> Result<()> {
         self.synchronize_environment(sim)?;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.water.encode(&mut encoder);
-        self.gas.encode(&mut encoder);
-        self.submit(encoder.finish());
+        self.environment.advance(&self.device, &self.queue);
         Ok(())
     }
     /// Diagnostic convenience; the application advances each CPU tick explicitly.
@@ -933,7 +860,7 @@ impl Renderer {
     pub fn prepare(&mut self, sim: &Simulation, aim: [f32; 2], seconds: f32) -> Result<()> {
         let camera = strata_native::camera::origin(sim.camera);
         self.far_layer.prepare(&self.queue, sim);
-        let bodies = self.upload_bodies(sim);
+        let bodies = &self.bodies;
         let mut sources = sim.effects.lights(camera);
         let budget = 16 - sources.len();
         sources.extend(
@@ -1229,7 +1156,5 @@ impl Renderer {
     }
     pub fn submit(&mut self, command: wgpu::CommandBuffer) {
         self.queue.submit([command]);
-        self.water.request_feedback(&self.device, &self.queue);
-        self.gas.request_feedback(&self.device, &self.queue);
     }
 }

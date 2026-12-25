@@ -208,9 +208,9 @@ fn fixed_rock_benchmark(gpu: &mut Renderer, sim: &mut Simulation) -> Result<()> 
             .unwrap();
     }
     sim.tick = 2;
-    gpu.water.reference_fixed_buoyancy = false;
+    gpu.environment.water.reference_fixed_buoyancy = false;
     let optimized = capture::read_frame(gpu, sim, [180.0, 1180.0])?;
-    gpu.water.reference_fixed_buoyancy = true;
+    gpu.environment.water.reference_fixed_buoyancy = true;
     sim.tick += 2;
     let reference = capture::read_frame(gpu, sim, [180.0, 1180.0])?;
     ensure!(
@@ -238,7 +238,7 @@ fn fixed_rock_benchmark(gpu: &mut Renderer, sim: &mut Simulation) -> Result<()> 
         gpu.adapter_name
     );
     for reference in [true, false, true, false] {
-        gpu.water.reference_fixed_buoyancy = reference;
+        gpu.environment.water.reference_fixed_buoyancy = reference;
         let mut samples = Vec::new();
         for frame in 0..14 {
             sim.tick += 2;

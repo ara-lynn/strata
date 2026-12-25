@@ -30,7 +30,9 @@ fn advance(gpu: &mut Renderer, sim: &mut Simulation, frames: u64) -> Result<()> 
     Ok(())
 }
 fn checkpoint(gpu: &mut Renderer, sim: &mut Simulation) -> Result<()> {
-    gpu.water.flush(&gpu.device, &gpu.queue, &mut sim.world)
+    gpu.environment
+        .water
+        .flush(&gpu.device, &gpu.queue, &mut sim.world)
 }
 
 pub fn run() -> Result<()> {

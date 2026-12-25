@@ -112,7 +112,14 @@ impl GpuSky {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cached atmospheric sunlight"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("skylight.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "{}\n{}",
+                    strata_native::catalog::get().shader_constants(),
+                    include_str!("skylight.wgsl")
+                )
+                .into(),
+            ),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("skylight pipeline"),

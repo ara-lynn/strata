@@ -19,7 +19,8 @@ fn water_shader_is_valid() {
 #[test]
 fn render_shader_is_valid() {
     validate(format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}",
+        strata_native::catalog::get().shader_constants(),
         include_str!("../src/body-common.wgsl"),
         include_str!("../src/rock.wgsl"),
         include_str!("../src/cloud.wgsl"),
@@ -38,7 +39,11 @@ fn gas_shader_is_valid() {
 
 #[test]
 fn skylight_shader_is_valid() {
-    validate(include_str!("../src/skylight.wgsl").into());
+    validate(format!(
+        "{}\n{}",
+        strata_native::catalog::get().shader_constants(),
+        include_str!("../src/skylight.wgsl")
+    ));
 }
 
 #[test]

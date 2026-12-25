@@ -100,20 +100,15 @@ pub fn downhill(
     touched: bool,
     parity: i32,
 ) -> Option<i32> {
+    let material = crate::catalog::get().material(mat);
+    if !material.loose {
+        return None;
+    }
     let limit = if touched {
         1
     } else {
-        match mat {
-            3 | 11 => 1,
-            4 => 2,
-            5 | 8 | 17 => 2,
-            7 => 3,
-            _ => return None,
-        }
+        material.slump_depth as i32
     };
-    if !matches!(mat, 3 | 4 | 5 | 7 | 8 | 11 | 17) {
-        return None;
-    }
     for side in [parity, -parity] {
         if (0..=limit).all(|d| {
             world.get(x + side, y + d) == Some(0)

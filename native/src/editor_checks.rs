@@ -47,6 +47,7 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     editor.enabled = true;
     editor.radius = 14;
     let layout = Layout::new([1600, 1000], 1.0, true);
+    check_catalog_pages(&mut gpu, &sim, &layout)?;
     let mouse = [layout.viewport.x + 480.0, layout.viewport.y + 390.0];
     for dpi in [1.0, 2.0] {
         let l = Layout::new([(1280.0 * dpi) as u32, (860.0 * dpi) as u32], dpi, true);
@@ -241,7 +242,9 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     app.ui_action(Action::Run, None);
     {
         let r = app.renderer.as_mut().unwrap();
-        r.water.flush(&r.device, &r.queue, &mut app.sim.world)?;
+        r.environment
+            .water
+            .flush(&r.device, &r.queue, &mut app.sim.world)?;
     }
     app.editor.waiting = false;
     app.start_pending_test();
@@ -261,7 +264,9 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     {
         let r = app.renderer.as_mut().unwrap();
         capture::read_frame(r, &mut app.sim, [370.0, 1100.0])?;
-        r.water.flush(&r.device, &r.queue, &mut app.sim.world)?;
+        r.environment
+            .water
+            .flush(&r.device, &r.queue, &mut app.sim.world)?;
     }
     let (key, i) = strata_native::world::World::location(370, 1100);
     ensure!(
@@ -273,7 +278,9 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     {
         let r = app.renderer.as_mut().unwrap();
         capture::read_frame(r, &mut app.sim, [370.0, 1100.0])?;
-        r.water.flush(&r.device, &r.queue, &mut app.sim.world)?;
+        r.environment
+            .water
+            .flush(&r.device, &r.queue, &mut app.sim.world)?;
     }
     ensure!(
         app.sim.world.chunks[&key].water[i] == 0.0,
@@ -448,5 +455,42 @@ fn check_file_selection(app: &mut App, dir: &Path, legacy_map: Option<&Path>) ->
     if let Some(path) = legacy_map {
         println!("Legacy map opened: {}", path.display());
     }
+    Ok(())
+}
+
+fn check_catalog_pages(gpu: &mut Renderer, sim: &Simulation, layout: &Layout) -> Result<()> {
+    let catalog = strata_native::catalog::get();
+    let mut editor = Editor::default();
+    editor.enabled = true;
+    editor.tab = 1;
+    let mut seen = std::collections::BTreeSet::new();
+    for page in 0..catalog.presets.len().div_ceil(8) {
+        editor.library_page = page;
+        let mut frame = editor_ui::build(&editor, sim, layout, [0.0, 0.0], "Catalog", "", None);
+        for hit in &frame.hits {
+            if let Action::Preset(index) = hit.action {
+                let index = index as usize;
+                ensure!(
+                    index / 8 == page && index < catalog.presets.len(),
+                    "wrong catalog page binding"
+                );
+                ensure!(
+                    frame.has_text(&catalog.presets[index].name),
+                    "missing configured preset label"
+                );
+                seen.insert(index);
+            }
+        }
+        gpu.ui
+            .prepare(&gpu.queue, &mut frame, [1600, 1000], None, 0);
+    }
+    ensure!(
+        seen.len() == catalog.presets.len(),
+        "catalog entries are unreachable in the editor"
+    );
+    println!(
+        "PASS catalog UI: {} presets, all page bindings and configured labels",
+        seen.len()
+    );
     Ok(())
 }

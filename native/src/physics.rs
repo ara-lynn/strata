@@ -40,31 +40,10 @@ pub enum BodyKind {
 }
 impl BodyKind {
     fn density(self) -> f32 {
-        if matches!(
-            self,
-            Self::Rock
-                | Self::TerrainChunk
-                | Self::Stalactite
-                | Self::Outcrop
-                | Self::StoneFragment
-        ) {
-            81.0
-        } else {
-            18.0
-        }
+        crate::catalog::get().body(self).density
     }
     pub fn size(self) -> [f32; 2] {
-        match self {
-            Self::Crate => [16.0, 16.0],
-            Self::Rock => [13.0, 13.0],
-            Self::Beam => [48.0, 6.0],
-            Self::WoodFragment => [8.0, 8.0],
-            Self::TerrainChunk => [16.0, 16.0],
-            Self::Tree => [32.0, 128.0],
-            Self::Stalactite => [10.0, 24.0],
-            Self::Outcrop => [40.0, 28.0],
-            Self::StoneFragment => [12.0, 12.0],
-        }
+        crate::catalog::get().body(self).size
     }
     pub fn code(self) -> f32 {
         match self {

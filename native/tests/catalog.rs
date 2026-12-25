@@ -1,0 +1,137 @@
+use strata_native::{
+    catalog::{Catalog, MATERIALS_JSON, MaterialFile, OBJECTS_JSON, ObjectFile},
+    editor::{Asset, Editor, ObjectSpec},
+    physics::BodyKind,
+};
+fn parse(m: &MaterialFile, o: &ObjectFile) -> anyhow::Result<Catalog> {
+    Catalog::parse(&serde_json::to_string(m)?, &serde_json::to_string(o)?)
+}
+fn files() -> (MaterialFile, ObjectFile) {
+    (
+        serde_json::from_str(MATERIALS_JSON).unwrap(),
+        serde_json::from_str(OBJECTS_JSON).unwrap(),
+    )
+}
+#[test]
+fn catalog_reordering_keeps_ids_and_simulation_tables_stable() {
+    let (mut m, mut o) = files();
+    m.materials.reverse();
+    o.bodies.reverse();
+    let c = parse(&m, &o).unwrap();
+    assert_eq!(c.material(2).density, 81.0);
+    assert_eq!(c.material(2).debris, 4);
+    assert_eq!(c.body(BodyKind::Crate).size, [16.0, 16.0]);
+    assert_eq!(c.material(200).debris, 200);
+}
+#[test]
+fn edited_parameters_and_additional_presets_are_loaded() {
+    let (mut m, mut o) = files();
+    m.materials.iter_mut().find(|m| m.id == 2).unwrap().density = 99.0;
+    let mut variant = o
+        .presets
+        .iter()
+        .find(|p| p.generator == Asset::Tree)
+        .unwrap()
+        .clone();
+    variant.id = "dry_giant".into();
+    variant.name = "Сухое большое дерево".into();
+    variant.bare = true;
+    variant.size = [200, 400];
+    o.presets.push(variant);
+    let c = parse(&m, &o).unwrap();
+    assert_eq!(c.material(2).density, 99.0);
+    let preset = c.preset(Asset::Tree, Some("dry_giant"));
+    let mut editor = Editor::default();
+    editor.choose_preset(preset);
+    assert_eq!(editor.spec.height, 400);
+    assert!(editor.spec.bare);
+    let saved = serde_json::to_string(&editor.spec).unwrap();
+    let restored: ObjectSpec = serde_json::from_str(&saved).unwrap();
+    assert_eq!(restored.preset_id.as_deref(), Some("dry_giant"));
+    assert_eq!(restored.height, 400);
+}
+#[test]
+fn invalid_identity_dimensions_references_and_unknown_fields_are_rejected() {
+    let (m, o) = files();
+    let (mut bad, _) = files();
+    bad.materials[2].id = 1;
+    assert!(parse(&bad, &o).is_err());
+    let (mut bad, _) = files();
+    bad.materials[2].key = "sand".into();
+    assert!(parse(&bad, &o).is_err());
+    let (mut bad, _) = files();
+    bad.materials[2].debris = 200;
+    assert!(parse(&bad, &o).is_err());
+    let (mut bad, _) = files();
+    bad.materials[2].density = -1.0;
+    assert!(parse(&bad, &o).is_err());
+    let (_, mut bad) = files();
+    bad.presets[0].size[0] = 500;
+    assert!(parse(&m, &bad).is_err());
+    let (_, mut bad) = files();
+    bad.presets[0].width_range = [100.0, 10.0];
+    assert!(parse(&m, &bad).is_err());
+    let mut unknown: serde_json::Value = serde_json::from_str(MATERIALS_JSON).unwrap();
+    unknown["materials"][0]["densitty"] = 1.into();
+    assert!(Catalog::parse(&unknown.to_string(), OBJECTS_JSON).is_err());
+}
+#[test]
+fn external_directory_is_validated_by_real_startup_without_a_gpu() {
+    let (mut m, o) = files();
+    m.materials.iter_mut().find(|m| m.id == 2).unwrap().density = 97.0;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("materials.json"),
+        serde_json::to_vec(&m).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("objects.json"),
+        serde_json::to_vec(&o).unwrap(),
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_strata-native"))
+        .args(["--config-check", "--config-dir"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("stone density: 97.000"));
+    std::fs::remove_file(dir.path().join("objects.json")).unwrap();
+    let bad = std::process::Command::new(env!("CARGO_BIN_EXE_strata-native"))
+        .args(["--config-check", "--config-dir"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+}
+
+#[test]
+fn default_material_tables_preserve_previous_physics() {
+    let c = Catalog::parse(MATERIALS_JSON, OBJECTS_JSON).unwrap();
+    for id in 0..=255u8 {
+        let old_density = match id {
+            2 | 4 => 81.0,
+            6 | 7 => 63.0,
+            1 | 10 | 12 | 5 => 51.0,
+            8 | 15 => 18.0,
+            14 => 0.0,
+            17 => 12.0,
+            _ => 45.0,
+        };
+        let old_debris = match id {
+            2 => 4,
+            1 | 10 | 12 => 5,
+            6 => 7,
+            15 => 8,
+            _ => id,
+        };
+        assert_eq!(c.material(id).density, old_density, "density for {id}");
+        assert_eq!(c.material(id).debris, old_debris, "debris for {id}");
+        assert_eq!(c.material(id).cohesive, matches!(id, 1 | 2 | 6 | 10 | 12));
+    }
+}

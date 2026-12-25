@@ -30,23 +30,17 @@ pub enum Asset {
 }
 impl Asset {
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Boulder => "Валун",
-            Self::Cliff => "Скала",
-            Self::Tree => "Дерево",
-            Self::Spruce => "Ель",
-            Self::Shrub => "Кустарник",
-            Self::Crate => "Ящик",
-            Self::Beam => "Балка",
-            Self::Lamp => "Фонарь",
-        }
+        &crate::catalog::get().preset(self, None).name
     }
+
     pub fn plant(self) -> bool {
         matches!(self, Self::Tree | Self::Spruce | Self::Shrub)
     }
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObjectSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
     #[serde(default = "crate::physics::enabled_by_default")]
     pub physics_enabled: bool,
     #[serde(default = "crate::physics::enabled_by_default")]
@@ -62,17 +56,19 @@ pub struct ObjectSpec {
 }
 impl Default for ObjectSpec {
     fn default() -> Self {
+        let preset = crate::catalog::get().preset(Asset::Boulder, None);
         Self {
-            physics_enabled: true,
-            destructible: true,
+            preset_id: None,
+            physics_enabled: preset.physics_enabled,
+            destructible: preset.destructible,
             asset: Asset::Boulder,
-            width: 72,
-            height: 52,
+            width: preset.size[0],
+            height: preset.size[1],
             seed: 137,
-            shape: 0,
-            bare: false,
-            moss: true,
-            plane: 0,
+            shape: preset.shape,
+            bare: preset.bare,
+            moss: preset.moss,
+            plane: preset.plane,
         }
     }
 }
@@ -86,23 +82,14 @@ pub struct MapMetadata {
 }
 impl ObjectSpec {
     pub fn width_range(&self) -> [f32; 2] {
-        match self.asset {
-            Asset::Lamp => [3.0, 3.0],
-            Asset::Crate => [8.0, 96.0],
-            Asset::Beam => [16.0, 192.0],
-            a if a.plant() => [16.0, 300.0],
-            _ => [16.0, 240.0],
-        }
+        crate::catalog::get()
+            .preset(self.asset, self.preset_id.as_deref())
+            .width_range
     }
     pub fn height_range(&self) -> [f32; 2] {
-        match self.asset {
-            Asset::Lamp => [7.0, 7.0],
-            Asset::Crate => [8.0, 96.0],
-            Asset::Beam => [4.0, 32.0],
-            Asset::Shrub => [16.0, 120.0],
-            a if a.plant() => [40.0, 440.0],
-            _ => [12.0, 220.0],
-        }
+        crate::catalog::get()
+            .preset(self.asset, self.preset_id.as_deref())
+            .height_range
     }
     pub fn raster(&self, base: [i32; 2]) -> Option<Raster> {
         let mut r = match self.asset {
@@ -264,6 +251,7 @@ struct HistoryEntry {
     after: u64,
 }
 pub struct Editor {
+    pub library_page: usize,
     pub enabled: bool,
     pub paused: bool,
     pub waiting: bool,
@@ -303,6 +291,7 @@ impl Default for Editor {
             paused: true,
             waiting: false,
             tool: MapTool::Brush,
+            library_page: 0,
             material: 2,
             radius: 10,
             square: false,
@@ -366,41 +355,22 @@ impl Editor {
         self.revision += 1;
     }
     pub fn choose_asset(&mut self, asset: Asset) {
-        self.spec.asset = asset;
-        self.spec.width = if asset.plant() {
-            140
-        } else if asset == Asset::Cliff {
-            150
-        } else {
-            72
+        self.choose_preset(crate::catalog::get().preset(asset, None));
+    }
+    pub fn choose_preset(&mut self, preset: &crate::catalog::ObjectPreset) {
+        self.spec = ObjectSpec {
+            preset_id: Some(preset.id.clone()),
+            asset: preset.generator,
+            width: preset.size[0],
+            height: preset.size[1],
+            seed: self.spec.seed,
+            shape: preset.shape,
+            bare: preset.bare,
+            moss: preset.moss,
+            plane: preset.plane,
+            physics_enabled: preset.physics_enabled,
+            destructible: preset.destructible,
         };
-        self.spec.height = if asset == Asset::Shrub {
-            60
-        } else if asset.plant() {
-            230
-        } else if asset == Asset::Cliff {
-            115
-        } else {
-            52
-        };
-        if asset.plant() && self.spec.plane == 0 {
-            self.spec.plane = -1;
-        }
-        match asset {
-            Asset::Crate => {
-                self.spec.width = 16;
-                self.spec.height = 16;
-            }
-            Asset::Beam => {
-                self.spec.width = 64;
-                self.spec.height = 8;
-            }
-            Asset::Lamp => {
-                self.spec.width = 3;
-                self.spec.height = 7;
-            }
-            _ => {}
-        }
         self.tool = MapTool::Place;
         self.tab = 1;
         self.refresh();
