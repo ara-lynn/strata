@@ -23,6 +23,7 @@ mod layer_checks;
 mod light_pass_checks;
 #[cfg(target_os = "macos")]
 mod macos_quit;
+mod motion_checks;
 mod outcrop_checks;
 mod renderer;
 mod skylight;
@@ -1286,6 +1287,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--atmosphere-test") {
         return atmosphere_test();
+    }
+    if std::env::args().any(|a| a == "--motion-test") {
+        return motion_checks::run();
     }
     if std::env::args().any(|a| a == "--glow-test") {
         return glow_checks::run();

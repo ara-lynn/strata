@@ -9,6 +9,7 @@ struct Params {
     fog_forest:vec4<f32>,
     fog_caves:vec4<f32>,
     fog_front:vec4<f32>,
+    fx:vec4<f32>,
     far_tags:array<vec4<i32>,64>,
 };
 @group(0) @binding(12) var<storage,read> actor_atlas:array<u32>;
@@ -34,7 +35,7 @@ struct House {position:vec4<f32>,state:vec4<f32>};
 fn construction_color(m:u32,source:vec2<i32>,back:bool)->vec3<f32>{let row=source.y/7;let mortar=source.y%7==0||(source.x+(row%2)*6)%13==0;let joint=source.y%5==0||source.x%23==0;var base=select(vec3<f32>(128,137,132),vec3<f32>(157,109,65),m==8u)/255.0;let line=select(mortar,joint,m==8u);base*=select(0.94,0.7,line);return base*select(1.0,0.67,back);}
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var terrain: texture_2d<u32>;
-struct Grain { data:vec4<f32> };
+struct Grain { data:vec4<f32>,motion:vec4<f32> };
 @group(0) @binding(2) var<storage,read> grains:array<Grain>;
 @group(0) @binding(3) var<storage,read> water:array<u32>;
 @group(0) @binding(4) var<storage,read> water_tags:array<vec4<i32>>;
@@ -330,7 +331,7 @@ fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->Scen
     var emission=vec3<f32>(0);var emit_radius=0.0;
     var blocked=terrain_material(ip)!=0u;
     let depth=cave_depth(world);
-    var color=vec3<f32>(0.018,0.023,0.032);
+    var color=vec3<f32>(0.028,0.023,0.032);
     if depth<1.0 {color=mix(sky_color(screen),color,depth);}
     color=far_objects(screen,color,depth);
     let face=rock_face(ip);
@@ -391,6 +392,7 @@ fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->Scen
     // CPU orders rear trees (-1), actor-plane props (0), front trees (+1).
     // Opaque texels: the final matching object is the only visible contributor.
     // Traverse front to back and skip lighting for everything behind it.
+    if p.fx.x>0.5&&p.fx.y>0.0 {for(var j=0u;j<tile_count;j++){let b=rigids[body_pixels[tile_start+j]];if b.texture_origin.w<0.5{color=body_trail(b,world,ip,color);}}}
     for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w<0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_color(b,world,ip);emission=vec3<f32>(0);emit_radius=0.0;
 if b.texture_origin.w>=-0.5{blocked=true;}
 if b.glow.w>0.0&&b.glow_shape.y<0.5&&(terrain_material(ip)==0u||b.texture_origin.w>0.5){emission=display_to_linear(b.glow.rgb)*b.glow.w;emit_radius=b.glow_shape.x;color=max(color,b.glow.rgb*min(1.0,b.glow.w));}
@@ -424,6 +426,7 @@ if !tile_reference{break;}}}
     if p.grab.z<0.5&&(p.hud.y==4.0||p.hud.y==5.0)&&along>11.0&&along<15.0&&abs(across)<select(3.0,5.0,p.hud.y==5.0){color=vec3<f32>(0.62,0.67,0.69)*max(vec3<f32>(0.5),lamp(world,false));}
     // Opaque texels: the final matching object is the only visible contributor.
     // Traverse front to back and skip lighting for everything behind it.
+    if p.fx.x>0.5&&p.fx.y>0.0 {for(var j=0u;j<tile_count;j++){let b=rigids[body_pixels[tile_start+j]];if b.texture_origin.w>0.5{color=body_trail(b,world,ip,color);}}}
     for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w>0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_color(b,world,ip);emission=vec3<f32>(0);emit_radius=0.0;
 if b.texture_origin.w>=-0.5{blocked=true;}
 if b.glow.w>0.0&&b.glow_shape.y<0.5&&(terrain_material(ip)==0u||b.texture_origin.w>0.5){emission=display_to_linear(b.glow.rgb)*b.glow.w;emit_radius=b.glow_shape.x;color=max(color,b.glow.rgb*min(1.0,b.glow.w));}
@@ -474,11 +477,15 @@ if !tile_reference{break;}}}
     // Palette values above are display colors. Surface sRGB performs the final encoding.
     return scene_pixel(color,emission,emit_radius,blocked);
 }
-struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) @interpolate(flat) leaf:u32, @location(3) emission:vec4<f32> };
+struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) @interpolate(flat) leaf:u32, @location(3) emission:vec4<f32>, @location(4) local:vec2<f32>, @location(5) @interpolate(flat) trail:vec2<f32> };
 @vertex fn particle_vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->ParticleOut {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
     let world=grains[ii].data.xy;let is_leaf=u32(grains[ii].data.z)==14u;
-    let pixel=floor(world)-floor(p.camera.xy)+select(corners[vi],corners[vi]*3.0-vec2<f32>(1,2),is_leaf);
+    let velocity=grains[ii].motion.xy;let speed=length(velocity);var trail=vec2<f32>(0);
+    if p.fx.x>0.5&&speed>90.0 {trail=velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);}
+    let size=select(vec2<f32>(1),vec2<f32>(3),is_leaf);
+    let local=min(vec2<f32>(0),-trail)+corners[vi]*(size+abs(trail));
+    let pixel=floor(world)-floor(p.camera.xy)+select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf)+local;
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
     let ndc=(pixel*scale+offset)/p.camera.zw*2.0-1.0;
@@ -495,10 +502,23 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     var glow=vec4<f32>(0,0,0,-1);
     if material<18u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
     if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
-    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow);
+    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow,local,trail);
 }
 // Actor-plane particles are hidden by actual opaque texels, not by the
 // rectangular bounds of a foreground canopy. Reuse the existing screen bins.
+fn body_trail(b:Rigid,world:vec2<f32>,ip:vec2<i32>,base:vec3<f32>)->vec3<f32>{
+    let speed=length(b.motion.xy)+abs(b.motion.z)*length(b.shape.xy)*0.5;
+    if b.motion.w<=0.0||speed<=90.0||terrain_material(ip)!=0u||rigid_visible(b,world+vec2<f32>(0.5)){return base;}
+    let shutter=0.028*min(1.0,14.0/max(0.001,speed*0.028));
+    var weight=0.0;var sampled=b;
+    for(var n=1;n<=5;n++){
+        let t=f32(n)/5.0;let dt=shutter*t;let a=b.motion.z*dt;
+        var past=b;past.details.y+=14.0;past.details.z+=14.0;past.pose=vec4<f32>(b.pose.xy-b.motion.xy*dt,b.pose.z*cos(a)+b.pose.w*sin(a),b.pose.w*cos(a)-b.pose.z*sin(a));
+        if rigid_visible(past,world+vec2<f32>(0.5)){weight+=(1.0-t*0.7)/5.0;sampled=past;}
+    }
+    if weight<=0.0{return base;}
+    return mix(base,body_color(sampled,world,ip),weight*0.5*smoothstep(90.0,260.0,speed));
+}
 fn foreground_covers(position:vec2<f32>)->bool {
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
@@ -517,13 +537,24 @@ fn foreground_covers(position:vec2<f32>)->bool {
     return false;
 }
 @fragment fn particle_fragment(in:ParticleOut)->ScenePixel {
-    var color=in.color;
+    var color=in.color;var alpha=1.0;
+    let size=select(vec2<f32>(1),vec2<f32>(3),in.leaf>0u);
+    var local=in.local;
+    let core=all(local>=vec2<f32>(0))&&all(local<size);
+    if !core {
+        let t=clamp(dot(size*0.5-local,in.trail)/max(0.001,dot(in.trail,in.trail)),0.0,1.0);
+        local+=in.trail*t;
+        if any(local<vec2<f32>(0))||any(local>=size){discard;}
+        alpha=(1.0-t)*0.45;if alpha<0.015{discard;}
+        let world=vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy));
+        if terrain_material(world)!=0u{discard;}
+    }
     if in.leaf>0u {
-        let q=vec2<u32>(clamp(floor(in.uv*3.0),vec2<f32>(0),vec2<f32>(2)));
+        let q=vec2<u32>(clamp(floor(local),vec2<f32>(0),vec2<f32>(2)));
         let masks=array<u32,8>(154u,178u,184u,58u,146u,273u,56u,84u);
         if (masks[(in.leaf-1u)%8u]&(1u<<(q.y*3u+q.x)))==0u {discard;}
         color*=select(0.8,1.2,q.y==0u);
     }
     if foreground_covers(in.pos.xy){discard;}
-    return ScenePixel(vec4<f32>(color,1),in.emission);
+    return ScenePixel(vec4<f32>(color,alpha),vec4<f32>(in.emission.rgb*alpha,in.emission.a));
 }

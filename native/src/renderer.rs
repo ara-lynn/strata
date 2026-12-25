@@ -22,7 +22,22 @@ struct Params {
     fog_forest: [f32; 4],
     fog_caves: [f32; 4],
     fog_front: [f32; 4],
+    fx: [f32; 4],
     far_tags: [[i32; 4]; 64],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct RenderParticle {
+    data: [f32; 4],
+    motion: [f32; 4],
+}
+impl RenderParticle {
+    fn new(data: [f32; 4], velocity: [f32; 2]) -> Self {
+        Self {
+            data,
+            motion: [velocity[0], velocity[1], 0.0, 0.0],
+        }
+    }
 }
 pub struct Renderer {
     pub device: wgpu::Device,
@@ -52,6 +67,9 @@ pub struct Renderer {
     upscale: wgpu::RenderPipeline,
     upscale_bind: wgpu::BindGroup,
     output_size: wgpu::Buffer,
+    post_params: wgpu::Buffer,
+    pub(crate) disable_motion_blur: bool,
+    pub(crate) disable_shockwaves: bool,
     pub ui: crate::editor_ui::UiRenderer,
     pub ui_visible: bool,
     pub editor_light: bool,
@@ -68,6 +86,7 @@ pub struct Renderer {
     atlas_cache: HashMap<Key, Vec<u32>>,
     pub(crate) terrain_upload_bytes: u64,
     visible: Vec<[f32; 4]>,
+    particle_upload: Vec<RenderParticle>,
     actor_animation: strata_native::actor::Animation,
 }
 impl Renderer {
@@ -170,7 +189,7 @@ impl Renderer {
         let surface_relief = crate::surface::GpuSurface::new(&device, &atlas, &water.tags);
         let grain_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("visible debris instances"),
-            size: 65536 * 16,
+            size: 65536 * 32,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -541,7 +560,11 @@ impl Renderer {
                     targets: &[
                         Some(wgpu::ColorTargetState {
                             format: config.format,
-                            blend: None,
+                            blend: if fragment == "particle_fragment" {
+                                Some(wgpu::BlendState::ALPHA_BLENDING)
+                            } else {
+                                None
+                            },
                             write_mask: wgpu::ColorWrites::ALL,
                         }),
                         Some(wgpu::ColorTargetState {
@@ -621,6 +644,12 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let post_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shockwaves and protected HUD"),
+            size: 288,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let upscale_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("presentation"),
             layout: &upscale.get_bind_group_layout(0),
@@ -636,6 +665,10 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&bloom.result),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: post_params.as_entire_binding(),
                 },
             ],
         });
@@ -655,6 +688,7 @@ impl Renderer {
         );
         let ui = crate::editor_ui::UiRenderer::new(&device, &queue, config.format);
         Ok(Self {
+            particle_upload: Vec::with_capacity(65536),
             ui,
             ui_visible: false,
             editor_light: false,
@@ -689,6 +723,9 @@ impl Renderer {
             upscale,
             upscale_bind,
             output_size,
+            post_params,
+            disable_motion_blur: false,
+            disable_shockwaves: false,
             virtual_view,
             bind,
             uniform,
@@ -1030,7 +1067,57 @@ impl Renderer {
         self.queue
             .write_buffer(&self.house_uniform, 0, bytemuck::cast_slice(&houses));
         let fog = &sim.map_metadata.fog;
+        let mut post = [0.0f32; 72];
+        post[2] = f32::from(u8::from(!self.ui_visible && !self.editor_light));
+        post[4] = aim[0] - camera[0];
+        post[5] = aim[1] - camera[1];
+        if !self.disable_shockwaves && !self.editor_light {
+            for w in &sim.effects.shockwaves {
+                let t = (w.age / w.duration).clamp(0.0, 1.0);
+                let radius = w.radius * t;
+                let x = w.position[0] - camera[0];
+                let y = w.position[1] - camera[1];
+                if x + radius + 16.0 < 0.0
+                    || y + radius + 16.0 < 0.0
+                    || x - radius - 16.0 > 400.0
+                    || y - radius - 16.0 > 300.0
+                {
+                    continue;
+                }
+                let i = 8 + post[0] as usize * 8;
+                post[i..i + 8].copy_from_slice(&[
+                    x,
+                    y,
+                    radius,
+                    w.strength * (1.0 - t).powi(2),
+                    4.0 + radius * 0.04,
+                    0.0,
+                    0.0,
+                    0.0,
+                ]);
+                post[0] += 1.0;
+                if post[0] >= 8.0 {
+                    break;
+                }
+            }
+        }
+        self.queue
+            .write_buffer(&self.post_params, 0, bytemuck::cast_slice(&post));
         let p = Params {
+            fx: [
+                f32::from(u8::from(!self.disable_motion_blur && !self.editor_light)),
+                self.bodies
+                    .iter()
+                    .filter(|b| {
+                        b.motion[3] > 0.0
+                            && b.motion[0].hypot(b.motion[1])
+                                + b.motion[2].abs() * b.shape[0].hypot(b.shape[1]) * 0.5
+                                > 90.0
+                    })
+                    .count() as f32,
+                0.0,
+                0.0,
+            ],
             far_tags: self.far_layer.tags,
             fog_forest: fog.forest.color_gpu(),
             fog_caves: fog.caves.color_gpu(),
@@ -1099,40 +1186,52 @@ impl Renderer {
         sim.weather.write_pixels(camera, &mut self.visible);
         self.visible
             .extend(sim.grass.render_pixels(&sim.world, &sim.physics, camera));
+        self.particle_upload.clear();
+        self.particle_upload.extend(
+            self.visible
+                .drain(..)
+                .map(|data| RenderParticle::new(data, [0.0; 2])),
+        );
         let glow_catalog = strata_native::catalog::get();
         for g in &sim.grains {
-            if g.x >= camera[0]
-                && g.x < camera[0] + 400.0
-                && g.y >= camera[1]
-                && g.y < camera[1] + 300.0
+            if g.x >= camera[0] - 14.0
+                && g.x < camera[0] + 414.0
+                && g.y >= camera[1] - 14.0
+                && g.y < camera[1] + 314.0
             {
                 self.bloom.active |= !self.disable_bloom
                     && g.mat < 18
                     && (g.mat != 17 || g.burning > 0.01)
                     && glow_catalog.definition(g.mat).glow.intensity > 0.0;
-                self.visible.push([
-                    g.x,
-                    g.y,
-                    g.mat as f32,
-                    if g.mat == 17 {
-                        g.burning
-                    } else if g.color != 0 {
-                        g.color as f32
-                    } else {
-                        (g.seed % 4) as f32
-                    },
-                ]);
+                self.particle_upload.push(RenderParticle::new(
+                    [
+                        g.x,
+                        g.y,
+                        g.mat as f32,
+                        if g.mat == 17 {
+                            g.burning
+                        } else if g.color != 0 {
+                            g.color as f32
+                        } else {
+                            (g.seed % 4) as f32
+                        },
+                    ],
+                    [g.vx, g.vy],
+                ));
             }
         }
         for s in &sim.sparks {
-            if s.x >= camera[0]
-                && s.x < camera[0] + 400.0
-                && s.y >= camera[1]
-                && s.y < camera[1] + 300.0
+            if s.x >= camera[0] - 14.0
+                && s.x < camera[0] + 414.0
+                && s.y >= camera[1] - 14.0
+                && s.y < camera[1] + 314.0
             {
                 self.bloom.active |=
                     !self.disable_bloom && s.kind == 49 && fire_config.intensity > 0.0;
-                self.visible.push([s.x, s.y, s.kind as f32, s.life]);
+                self.particle_upload.push(RenderParticle::new(
+                    [s.x, s.y, s.kind as f32, s.life],
+                    [s.vx, s.vy],
+                ));
                 if s.kind == 49 {
                     for n in 1..=2 {
                         let t = n as f32 * 0.009;
@@ -1143,37 +1242,46 @@ impl Renderer {
                             && y >= camera[1]
                             && y < camera[1] + 300.0
                         {
-                            self.visible
-                                .push([x, y, 49.0, s.life * (1.0 - n as f32 * 0.28)]);
+                            self.particle_upload.push(RenderParticle::new(
+                                [x, y, 49.0, s.life * (1.0 - n as f32 * 0.28)],
+                                [s.vx, s.vy],
+                            ));
                         }
                     }
                 }
             }
         }
         for s in &sim.shots {
-            self.visible.push([
-                s.x,
-                s.y,
-                if s.kind == strata_native::weapons::Weapon::MachineGun {
-                    50.0
-                } else {
-                    51.0
-                },
-                1.0,
-            ]);
+            self.particle_upload.push(RenderParticle::new(
+                [
+                    s.x,
+                    s.y,
+                    if s.kind == strata_native::weapons::Weapon::MachineGun {
+                        50.0
+                    } else {
+                        51.0
+                    },
+                    1.0,
+                ],
+                [s.vx, s.vy],
+            ));
         }
         for c in &sim.charges {
-            self.visible.push([c.x, c.y, 52.0, 1.0]);
+            self.particle_upload
+                .push(RenderParticle::new([c.x, c.y, 52.0, 1.0], [0.0; 2]));
         }
         self.queue.write_buffer(
             &self.output_size,
             8,
             bytemuck::bytes_of(&f32::from(u8::from(self.bloom.active))),
         );
-        self.visible.truncate(65536);
-        if !self.visible.is_empty() {
-            self.queue
-                .write_buffer(&self.grain_buffer, 0, bytemuck::cast_slice(&self.visible));
+        self.particle_upload.truncate(65536);
+        if !self.particle_upload.is_empty() {
+            self.queue.write_buffer(
+                &self.grain_buffer,
+                0,
+                bytemuck::cast_slice(&self.particle_upload),
+            );
         }
         Ok(())
     }
@@ -1212,9 +1320,9 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_pipeline(&self.pipeline);
             pass.draw(0..3, 0..1);
-            if !self.visible.is_empty() {
+            if !self.particle_upload.is_empty() {
                 pass.set_pipeline(&self.particles);
-                pass.draw(0..6, 0..self.visible.len() as u32);
+                pass.draw(0..6, 0..self.particle_upload.len() as u32);
             }
         }
         self.bloom.encode(&mut encoder);

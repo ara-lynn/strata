@@ -9,9 +9,18 @@ pub struct Flash {
     pub life: f32,
     duration: f32,
 }
+#[derive(Clone, Debug)]
+pub struct Shockwave {
+    pub position: [f32; 2],
+    pub radius: f32,
+    pub age: f32,
+    pub duration: f32,
+    pub strength: f32,
+}
 #[derive(Default)]
 pub struct Effects {
     pub flashes: Vec<Flash>,
+    pub shockwaves: Vec<Shockwave>,
     smoke: Vec<([f32; 2], f32, f32)>,
 }
 impl Effects {
@@ -47,11 +56,27 @@ impl Effects {
             if large { 6.0 } else { 1.6 },
             if large { 0.28 } else { 0.075 },
         );
+        if large {
+            if self.shockwaves.len() >= 8 {
+                self.shockwaves.remove(0);
+            }
+            self.shockwaves.push(Shockwave {
+                position: p,
+                radius: (radius * 7.0).clamp(40.0, 256.0),
+                age: 0.0,
+                duration: 0.42,
+                strength: (radius * 0.18).clamp(1.5, 5.0),
+            });
+        }
         if large && self.smoke.len() < 32 {
             self.smoke.push((p, radius * 0.45, 0.32));
         }
     }
     pub fn step(&mut self, dt: f32) {
+        self.shockwaves.retain_mut(|w| {
+            w.age += dt;
+            w.age < w.duration
+        });
         self.flashes.retain_mut(|f| {
             f.life -= dt;
             f.life > 0.0
