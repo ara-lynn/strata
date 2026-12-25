@@ -51,6 +51,12 @@ impl Scenery {
             .collect::<Vec<_>>();
         let id = physics.spawn_raster(Raster::from_full_voxels(&v)?)?;
         self.lamps.push(id);
+        physics.configure_glow(
+            id,
+            crate::catalog::get()
+                .preset(crate::editor::Asset::Lamp, None)
+                .glow,
+        );
         Some(id)
     }
     pub fn light_data(&self, physics: &Physics, camera: [f32; 2]) -> Vec<[f32; 8]> {
@@ -59,14 +65,19 @@ impl Scenery {
             .filter_map(|id| {
                 let p = physics.props.iter().find(|p| p.id == *id)?;
                 let t = physics.scene.bodies[p.handle].translation() * PX;
+                let color = if p.glow.intensity > 0.0 {
+                    p.glow.gpu()
+                } else {
+                    [1.0, 0.64, 0.23, 0.0]
+                };
                 ((t.x - camera[0]).abs() < 560.0 && (t.y - camera[1]).abs() < 460.0).then_some([
                     t.x,
                     t.y - 5.0,
                     78.0,
                     2.8,
-                    1.0,
-                    0.64,
-                    0.23,
+                    color[0],
+                    color[1],
+                    color[2],
                     1.0,
                 ])
             })

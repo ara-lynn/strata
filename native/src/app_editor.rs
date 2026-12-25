@@ -202,6 +202,27 @@ impl App {
                     }
                 }
             }
+            Action::GlowPanel => self.editor.glow_panel = !self.editor.glow_panel,
+            Action::ApplyGlow => self.editor.apply_glow(&mut self.sim),
+            Action::GlowIntensity | Action::GlowRadius | Action::GlowColor(_) => {
+                if let Some(point) = point
+                    && let Some(hit) = self
+                        .ui_frame
+                        .as_ref()
+                        .and_then(|f| f.hits.iter().find(|h| h.action == action))
+                {
+                    let t = ((point[0] - hit.rect.x) / hit.rect.w).clamp(0.0, 1.0);
+                    match action {
+                        Action::GlowIntensity => self.editor.spec.glow.intensity = t * 8.0,
+                        Action::GlowRadius => self.editor.spec.glow.radius = 1.0 + t * 15.0,
+                        Action::GlowColor(i) => {
+                            self.editor.spec.glow.color[i as usize] = (t * 255.0).round() as u8
+                        }
+                        _ => {}
+                    }
+                    self.editor.glow_dirty = true;
+                }
+            }
             Action::Seed => self.seed_input = Some(self.editor.spec.seed.to_string()),
             Action::SeedPrev => {
                 self.editor.spec.seed = self.editor.spec.seed.wrapping_sub(1);
@@ -390,6 +411,9 @@ impl App {
                         | Action::Height
                         | Action::FogColor(_)
                         | Action::FogDensity(_)
+                        | Action::GlowIntensity
+                        | Action::GlowRadius
+                        | Action::GlowColor(_)
                 ) {
                     self.ui_drag = Some(action);
                 }

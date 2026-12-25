@@ -38,7 +38,7 @@ fn inverse_elastic_mapping_has_no_folds_and_keeps_trunk_fixed() {
     }
     assert_eq!(
         std::mem::size_of::<strata_native::physics::BodyInstance>(),
-        192
+        224
     );
 }
 #[test]

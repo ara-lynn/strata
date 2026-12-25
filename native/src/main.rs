@@ -2,6 +2,7 @@ mod actor_checks;
 mod app_editor;
 mod app_storage;
 mod audit_checks;
+mod bloom;
 mod body_checks;
 mod canopy_checks;
 mod capture;
@@ -17,6 +18,7 @@ mod fracture_checks;
 mod frame_bench;
 mod gas;
 mod gas_checks;
+mod glow_checks;
 mod layer_checks;
 #[cfg(target_os = "macos")]
 mod macos_quit;
@@ -1282,6 +1284,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--atmosphere-test") {
         return atmosphere_test();
+    }
+    if std::env::args().any(|a| a == "--glow-test") {
+        return glow_checks::run();
     }
     if std::env::args().any(|a| a == "--light-test") {
         return light_test();

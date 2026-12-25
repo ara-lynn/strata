@@ -1,4 +1,4 @@
-struct Rigid {pose:vec4<f32>,shape:vec4<f32>,details:vec4<f32>,art:vec4<f32>,motion:vec4<f32>,construction:vec4<f32>,texture_origin:vec4<f32>,flex_left:vec4<f32>,flex_right:vec4<f32>,foliage_area:vec4<f32>,foliage_motion:vec4<f32>,skeleton:vec4<f32>};
+struct Rigid {pose:vec4<f32>,shape:vec4<f32>,details:vec4<f32>,art:vec4<f32>,motion:vec4<f32>,construction:vec4<f32>,texture_origin:vec4<f32>,flex_left:vec4<f32>,flex_right:vec4<f32>,foliage_area:vec4<f32>,foliage_motion:vec4<f32>,skeleton:vec4<f32>,glow:vec4<f32>,glow_shape:vec4<f32>};
 @group(0) @binding(9) var<storage,read> body_pixels:array<u32>;
 fn branch_offset(b:Rigid,q:vec2<f32>)->f32 {
     if b.flex_right.w==0.0{return 0.0;}

@@ -12,7 +12,7 @@ struct Params {
     far_tags:array<vec4<i32>,64>,
 };
 @group(0) @binding(12) var<storage,read> actor_atlas:array<u32>;
-struct PointLight {position:vec4<f32>,color:vec4<f32>};
+struct PointLight {position:vec4<f32>,color:vec4<f32>,glow:vec4<f32>};
 struct Lighting {info:vec4<f32>,sources:array<PointLight,16>};
 @group(0) @binding(13) var<uniform> lighting:Lighting;
 struct SkyParams {origin:vec4<i32>,sun:vec4<f32>};
@@ -200,7 +200,9 @@ fn relief_light(world:vec2<f32>,normal:vec3<f32>,back:bool,contour:f32,shoulder:
         let l=lighting.sources[n];let diff=world-l.position.xy;let d=length(diff);
         if d>=l.position.z||liquid(vec2<i32>(l.position.xy))>0.15&&l.color.w<1.5{continue;}
         var shadow=0.0;
-        for(var k=1;k<19;k++){shadow+=optical_density(vec2<i32>(l.position.xy+diff*f32(k)/19.0))*d/19.0;}
+        for(var k=1;k<19;k++){let probe=vec2<i32>(l.position.xy+diff*f32(k)/19.0);var density=optical_density(probe);
+            if l.glow.z>0.0&&terrain_material(probe)==0u&&rigid_inside(rigids[u32(l.glow.z)-1u],vec2<f32>(probe)+vec2<f32>(0.5)){density=0.0;}
+            shadow+=density*d/19.0;}
         let fade=pow(1.0-d/l.position.z,2.0)*l.position.w;
         let visibility=exp(-shadow);
         let axis=normalize(vec3<f32>(-diff,20.0));
@@ -302,12 +304,17 @@ fn far_objects(screen:vec2<f32>,color:vec3<f32>,depth:f32)->vec3<f32>{
     let tinted=mix(toned,fog*(0.44+luminance*0.24),0.72)*ambient;
     return tinted;
 }
-@fragment fn fragment(in:VertexOut)->@location(0) vec4<f32> {
+struct ScenePixel { @location(0) color:vec4<f32>, @location(1) emission:vec4<f32> };
+fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->ScenePixel {
+ let a=select(select(0.0,-1.0,blocked),radius,any(emission>vec3<f32>(0)));
+ return ScenePixel(vec4<f32>(display_to_linear(color),1),vec4<f32>(emission,a));
+}
+@fragment fn fragment(in:VertexOut)->ScenePixel {
     // Integer-sized virtual pixels with letterboxing; never stretch to a fractional scale.
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
     let screen=floor((in.pos.xy-offset)/scale);
-    if any(screen<vec2<f32>(0))||any(screen>=vec2<f32>(400,300)) {return vec4<f32>(0.015,0.022,0.027,1);}
+    if any(screen<vec2<f32>(0))||any(screen>=vec2<f32>(400,300)) {return scene_pixel(vec3<f32>(0.015,0.022,0.027),vec3<f32>(0),0.0,true);}
     let tile=vec2<u32>(screen)/16u;
     let tile_header=16777216u+(tile.y*25u+tile.x)*2u;
     let tile_start=16777216u+body_pixels[tile_header];
@@ -316,6 +323,8 @@ fn far_objects(screen:vec2<f32>,color:vec3<f32>,depth:f32)->vec3<f32>{
     let tile_count=tile_flags&0x7fffffffu;
     let world=floor(p.camera.xy)+screen;
     let ip=vec2<i32>(world);let data=cell(ip);
+    var emission=vec3<f32>(0);var emit_radius=0.0;
+    var blocked=terrain_material(ip)!=0u;
     let depth=cave_depth(world);
     var color=vec3<f32>(0.018,0.023,0.032);
     if depth<1.0 {color=mix(sky_color(screen),color,depth);}
@@ -362,7 +371,7 @@ fn far_objects(screen:vec2<f32>,color:vec3<f32>,depth:f32)->vec3<f32>{
         color*=illumination;
         if depth<0.1 {color=max(color,palette(data.r)*mix(0.55,0.12,p.player.z));}
     }
-    for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let data=textureLoad(buildings,q,i32(n),0);if data.g!=0u{color=construction_color(data.g,ip,true)*lamp(world,true);}if data.r!=0u{color=construction_color(data.r,ip,false)*lamp(world,false);}if data.a!=0u{color=construction_color(8u,ip,false)*lamp(world,false);}}}
+    for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let data=textureLoad(buildings,q,i32(n),0);if data.g!=0u{color=construction_color(data.g,ip,true)*lamp(world,true);}if data.r!=0u{color=construction_color(data.r,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}if data.a!=0u{color=construction_color(8u,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}}}
     if data.r==0u&&depth>0.5 {
         let sky_light=sky_at(world);let shaft=max(0.0,sky_light.x-sky_light.y*0.25);
         let dust=0.75+hash(vec2<i32>(floor(world/4.0)))*0.25;
@@ -378,7 +387,10 @@ fn far_objects(screen:vec2<f32>,color:vec3<f32>,depth:f32)->vec3<f32>{
     // CPU orders rear trees (-1), actor-plane props (0), front trees (+1).
     // Opaque texels: the final matching object is the only visible contributor.
     // Traverse front to back and skip lighting for everything behind it.
-    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w<0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_color(b,world,ip);if !tile_reference{break;}}}
+    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w<0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_color(b,world,ip);emission=vec3<f32>(0);emit_radius=0.0;
+if b.texture_origin.w>=-0.5{blocked=true;}
+if b.glow.w>0.0&&b.glow_shape.y<0.5&&(terrain_material(ip)==0u||b.texture_origin.w>0.5){emission=display_to_linear(b.glow.rgb)*b.glow.w;emit_radius=b.glow_shape.x;color=max(color,b.glow.rgb*min(1.0,b.glow.w));}
+if !tile_reference{break;}}}
     if amount>0.025&&data.r==0u {
         let illumination=lamp(world,false);
         color=mix(color,vec3<f32>(0.12,0.42,0.57)*illumination,smoothstep(0.025,0.75,amount)*0.72);
@@ -401,58 +413,64 @@ fn far_objects(screen:vec2<f32>,color:vec3<f32>,depth:f32)->vec3<f32>{
     if all(actor_pixel>=vec2<i32>(0))&&all(actor_pixel<vec2<i32>(20,28)){
       let frame=u32(p.actor.x);let row=select(0u,1u,p.actor.w<0.0);
       let rgba=actor_atlas[(u32(actor_pixel.y)+row*28u)*u32(p.actor.y)+frame*20u+u32(actor_pixel.x)];
-      if rgba!=0u{let body=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;color=body*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15));}
+      if rgba!=0u{emission=vec3<f32>(0);blocked=true;let body=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;color=body*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15));}
     }
     let hand=p.player.xy+vec2<f32>(0,9);let direction=select(vec2<f32>(sign(p.actor.w),0),normalize(p.aim.xy-hand+vec2<f32>(0.001)),abs(p.actor.w)>1.5);let swing=select(0.0,sin(p.hud.z/0.2*3.14159)*1.2,p.hud.y==4.0||p.hud.y==5.0);let axis=vec2<f32>(direction.x*cos(swing)-direction.y*sin(swing),direction.x*sin(swing)+direction.y*cos(swing));let weapon_delta=world-hand;let along=dot(weapon_delta,axis);let across=dot(weapon_delta,vec2<f32>(-axis.y,axis.x));
     if p.grab.z<0.5&&along>2.0&&along<13.0&&abs(across)<1.1{color=select(vec3<f32>(0.42,0.46,0.47),vec3<f32>(0.5,0.32,0.14),p.hud.y==4.0||p.hud.y==5.0)*max(vec3<f32>(0.5),lamp(world,false));}
     if p.grab.z<0.5&&(p.hud.y==4.0||p.hud.y==5.0)&&along>11.0&&along<15.0&&abs(across)<select(3.0,5.0,p.hud.y==5.0){color=vec3<f32>(0.62,0.67,0.69)*max(vec3<f32>(0.5),lamp(world,false));}
     // Opaque texels: the final matching object is the only visible contributor.
     // Traverse front to back and skip lighting for everything behind it.
-    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w>0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_color(b,world,ip);if !tile_reference{break;}}}
-    for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let d=textureLoad(buildings,q,i32(n),0);if h.state.y<0.5&&h.state.z<0.5&&d.b!=0u{color=construction_color(d.b,ip,false)*lamp(world,false);let window=(abs(f32(q.x)-h.position.z*0.25)<6.0||abs(f32(q.x)-h.position.z*0.75)<6.0)&&q.y>=23&&q.y<35;if window{color=select(vec3<f32>(0.23,0.36,0.37),vec3<f32>(0.57,0.42,0.26),q.y==23||q.y==34||q.x%6==0)*lamp(world,false);}}
- if d.a!=0u&&h.state.y<0.5{color=construction_color(8u,ip,false)*lamp(world,false);}
+    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w>0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_color(b,world,ip);emission=vec3<f32>(0);emit_radius=0.0;
+if b.texture_origin.w>=-0.5{blocked=true;}
+if b.glow.w>0.0&&b.glow_shape.y<0.5&&(terrain_material(ip)==0u||b.texture_origin.w>0.5){emission=display_to_linear(b.glow.rgb)*b.glow.w;emit_radius=b.glow_shape.x;color=max(color,b.glow.rgb*min(1.0,b.glow.w));}
+if !tile_reference{break;}}}
+    for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let d=textureLoad(buildings,q,i32(n),0);if h.state.y<0.5&&h.state.z<0.5&&d.b!=0u{emission=vec3<f32>(0);blocked=true;color=construction_color(d.b,ip,false)*lamp(world,false);let window=(abs(f32(q.x)-h.position.z*0.25)<6.0||abs(f32(q.x)-h.position.z*0.75)<6.0)&&q.y>=23&&q.y<35;if window{color=select(vec3<f32>(0.23,0.36,0.37),vec3<f32>(0.57,0.42,0.26),q.y==23||q.y==34||q.x%6==0)*lamp(world,false);}}
+ if d.a!=0u&&h.state.y<0.5{emission=vec3<f32>(0);blocked=true;color=construction_color(8u,ip,false)*lamp(world,false);}
  }}
-    for(var n=0u;n<u32(lighting.info.x);n++){let light=lighting.sources[n];let q=world-floor(light.position.xy);if light.color.w<1.5&&abs(q.x)<=1.0&&q.y>=-2.0&&q.y<=1.0&&liquid(vec2<i32>(light.position.xy))<0.15{color=vec3<f32>(1.0,0.82,0.35);}}
+    // Flames use the body bins, independently of the point-light budget.
+    if !blocked {for(var j=0u;j<tile_count;j++){let b=rigids[body_pixels[tile_start+j]];if b.glow_shape.y<0.5{continue;}let pos=b.pose.xy-vec2<f32>(0,5);let q=world-floor(pos);if abs(q.x)<=1.0&&q.y>=-2.0&&q.y<=1.0&&liquid(vec2<i32>(pos))<0.15{let tint=select(vec3<f32>(1,0.64,0.23),b.glow.rgb,b.glow.w>0.0);color=mix(tint,vec3<f32>(1),0.25);emission=display_to_linear(tint)*b.glow.w;emit_radius=b.glow_shape.x;}}}
     for(var n=0u;n<u32(lighting.info.x);n++){
-        let light=lighting.sources[n];if light.color.w<1.5{continue;}
+        let light=lighting.sources[n];if light.color.w<1.5||light.color.w>3.5{continue;}
         let d=world-light.position.xy;let distance=length(d);
-        if light.color.w>2.5&&data.r==0u {
+        if !blocked&&light.color.w>2.5&&data.r==0u {
             let remaining=clamp(light.position.w/6.0,0.0,1.0);
             let radius=(1.0-pow(remaining,0.625))*light.position.z*0.5;
             let wave=exp(-abs(distance-radius)/1.6)*sqrt(remaining)*0.13;
             color+=mix(light.color.rgb,vec3<f32>(0.75,0.81,0.85),0.7)*wave;
         }
-        if data.r==0u&&distance<light.position.z*0.24 {
+        if !blocked&&data.r==0u&&distance<light.position.z*0.24 {
             color+=light.color.rgb*light.position.w*exp(-distance/5.0)*0.16;
             if abs(d.x)+abs(d.y)<1.5&&light.position.w>1.5 {color=vec3<f32>(1,0.95,0.73);}
         }
     }
     let cross=abs(world-floor(p.aim.xy));
     let gas=gas_at(ip);
-    if gas.x>0.008 {
+    if gas.x>0.008&&data.r==0u&&!blocked&&!foreground_covers(in.pos.xy) {
         let heat=max(0.0,gas.y);let flame=smoothstep(0.045,0.5,heat);let grey=select(vec3<f32>(0.13,0.14,0.15),vec3<f32>(0.68,0.73,0.76),gas.y< -0.01);
         color=mix(color,grey*clamp(lamp(world,true),vec3<f32>(0.22),vec3<f32>(1.8)),clamp(gas.x*(1.0-flame)*0.62,0.0,0.8));
         let firecolor=mix(vec3<f32>(1.0,0.16,0.015),vec3<f32>(1.0,0.92,0.55),smoothstep(0.25,1.0,heat));
-        color=mix(color,firecolor,flame*min(1.0,gas.x*1.8));
+        let visible_flame=flame*min(1.0,gas.x*1.8);
+        color=mix(color,firecolor,visible_flame);
+        emission+=display_to_linear(firecolor*fire_glow.rgb)*visible_flame*fire_glow.w;emit_radius=max(emit_radius,fire_glow_radius);
     }
-    if p.actor.z>=0.0&&((cross.x==0.0&&cross.y>=2.0&&cross.y<=4.0)||(cross.y==0.0&&cross.x>=2.0&&cross.x<=4.0)){color=vec3<f32>(0.9,0.8,0.5);}
+    if p.actor.z>=0.0&&((cross.x==0.0&&cross.y>=2.0&&cross.y<=4.0)||(cross.y==0.0&&cross.x>=2.0&&cross.x<=4.0)){color=vec3<f32>(0.9,0.8,0.5);emission=vec3<f32>(0);blocked=true;}
     if p.actor.z>=0.0 {
     if screen.y>=281.0&&screen.y<298.0&&screen.x>=128.0&&screen.x<275.0{
-      let slot=floor((screen.x-128.0)/21.0);let q=vec2<f32>((screen.x-128.0)%21.0,screen.y-281.0);color=vec3<f32>(0.055,0.065,0.08);if q.x<1.0||q.x>19.0||q.y<1.0||q.y>15.0{color=select(vec3<f32>(0.22,0.26,0.29),vec3<f32>(0.93,0.75,0.31),slot==p.hud.y);}
+      emission=vec3<f32>(0);blocked=true;let slot=floor((screen.x-128.0)/21.0);let q=vec2<f32>((screen.x-128.0)%21.0,screen.y-281.0);color=vec3<f32>(0.055,0.065,0.08);if q.x<1.0||q.x>19.0||q.y<1.0||q.y>15.0{color=select(vec3<f32>(0.22,0.26,0.29),vec3<f32>(0.93,0.75,0.31),slot==p.hud.y);}
       if q.x>=5.0&&q.x<=15.0&&abs(q.y-8.0)<1.5{color=vec3<f32>(0.52,0.59,0.61);}
       if slot==1.0&&length(q-vec2<f32>(10,8))<4.0{color=vec3<f32>(0.3,0.45,0.22);}
       if slot==3.0&&q.x>12.0&&abs(q.y-8.0)<3.0{color=vec3<f32>(1,0.43,0.08);}
       if (slot==4.0||slot==5.0)&&q.x>12.0&&q.x<16.0&&abs(q.y-8.0)<select(4.0,6.0,slot==5.0){color=vec3<f32>(0.65,0.69,0.71);}
       if slot==6.0&&q.x>6.0&&q.x<14.0&&q.y>4.0&&q.y<12.0{color=vec3<f32>(0.77,0.15,0.09);}
     }
-    if screen.x>=8.0&&screen.x<90.0&&screen.y>=8.0&&screen.y<15.0{color=vec3<f32>(0.08,0.09,0.1);if screen.x>9.0&&screen.x<9.0+clamp(p.hud.x,0.0,100.0)*0.8&&screen.y>9.0&&screen.y<13.0{color=vec3<f32>(0.75,0.17,0.16);}}
-    if p.hud.w<9.8&&screen.x>=8.0&&screen.x<90.0&&screen.y>=17.0&&screen.y<21.0{color=vec3<f32>(0.07,0.1,0.13);if screen.x<8.0+p.hud.w*8.2{color=vec3<f32>(0.23,0.65,0.85);}}
+    if screen.x>=8.0&&screen.x<90.0&&screen.y>=8.0&&screen.y<15.0{emission=vec3<f32>(0);blocked=true;color=vec3<f32>(0.08,0.09,0.1);if screen.x>9.0&&screen.x<9.0+clamp(p.hud.x,0.0,100.0)*0.8&&screen.y>9.0&&screen.y<13.0{color=vec3<f32>(0.75,0.17,0.16);}}
+    if p.hud.w<9.8&&screen.x>=8.0&&screen.x<90.0&&screen.y>=17.0&&screen.y<21.0{emission=vec3<f32>(0);blocked=true;color=vec3<f32>(0.07,0.1,0.13);if screen.x<8.0+p.hud.w*8.2{color=vec3<f32>(0.23,0.65,0.85);}}
     }
-    if sky.sun.w>0.5 {color=vec3<f32>(sky_at(world).x);}
+    if sky.sun.w>0.5 {color=vec3<f32>(sky_at(world).x);emission=vec3<f32>(0);}
     // Palette values above are display colors. Surface sRGB performs the final encoding.
-    return vec4<f32>(display_to_linear(color),1);
+    return scene_pixel(color,emission,emit_radius,blocked);
 }
-struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) @interpolate(flat) leaf:u32 };
+struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) @interpolate(flat) leaf:u32, @location(3) emission:vec4<f32> };
 @vertex fn particle_vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->ParticleOut {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
     let world=grains[ii].data.xy;let is_leaf=u32(grains[ii].data.z)==14u;
@@ -470,7 +488,10 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         let rgb=u32(grains[ii].data.w);
         if rgb==0x111b13u||rgb==0x1d2b1du||rgb==0x2d3e2au||rgb==0x415439u||rgb==0x586b49u||rgb==0x70815au||rgb==0x8c9a70u||rgb==0xa9b48bu {leaf+=4u;}
     }
-    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf);
+    var glow=vec4<f32>(0,0,0,-1);
+    if material<18u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
+    if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
+    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow);
 }
 // Actor-plane particles are hidden by actual opaque texels, not by the
 // rectangular bounds of a foreground canopy. Reuse the existing screen bins.
@@ -491,7 +512,7 @@ fn foreground_covers(position:vec2<f32>)->bool {
     }
     return false;
 }
-@fragment fn particle_fragment(in:ParticleOut)->@location(0) vec4<f32> {
+@fragment fn particle_fragment(in:ParticleOut)->ScenePixel {
     var color=in.color;
     if in.leaf>0u {
         let q=vec2<u32>(clamp(floor(in.uv*3.0),vec2<f32>(0),vec2<f32>(2)));
@@ -500,5 +521,5 @@ fn foreground_covers(position:vec2<f32>)->bool {
         color*=select(0.8,1.2,q.y==0u);
     }
     if foreground_covers(in.pos.xy){discard;}
-    return vec4<f32>(color,1);
+    return ScenePixel(vec4<f32>(color,1),in.emission);
 }

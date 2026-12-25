@@ -39,6 +39,8 @@ impl Asset {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObjectSpec {
+    #[serde(default)]
+    pub glow: crate::glow::Glow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
     #[serde(default = "crate::physics::enabled_by_default")]
@@ -58,6 +60,7 @@ impl Default for ObjectSpec {
     fn default() -> Self {
         let preset = crate::catalog::get().preset(Asset::Boulder, None);
         Self {
+            glow: preset.glow,
             preset_id: None,
             physics_enabled: preset.physics_enabled,
             destructible: preset.destructible,
@@ -232,6 +235,7 @@ struct ObjectState {
     prop: SavedProp,
     root: Option<Root>,
     spec: Option<ObjectSpec>,
+    lamp: bool,
 }
 #[derive(Clone)]
 enum Edit {
@@ -251,6 +255,8 @@ struct HistoryEntry {
     after: u64,
 }
 pub struct Editor {
+    pub glow_panel: bool,
+    pub glow_dirty: bool,
     pub library_page: usize,
     pub enabled: bool,
     pub paused: bool,
@@ -291,6 +297,8 @@ impl Default for Editor {
             paused: true,
             waiting: false,
             tool: MapTool::Brush,
+            glow_panel: false,
+            glow_dirty: false,
             library_page: 0,
             material: 2,
             radius: 10,
@@ -359,6 +367,7 @@ impl Editor {
     }
     pub fn choose_preset(&mut self, preset: &crate::catalog::ObjectPreset) {
         self.spec = ObjectSpec {
+            glow: preset.glow,
             preset_id: Some(preset.id.clone()),
             asset: preset.generator,
             width: preset.size[0],
@@ -467,6 +476,7 @@ impl Editor {
     }
     fn state(s: &Simulation, id: u32) -> Option<ObjectState> {
         Some(ObjectState {
+            lamp: s.scenery.lamps.contains(&id),
             prop: s.physics.saved_prop(id)?,
             root: s.forest.roots.iter().find(|r| r.id == id).cloned(),
             spec: s.map_metadata.objects.get(&id).cloned(),
@@ -487,13 +497,14 @@ impl Editor {
         }
         if let Some(spec) = &state.spec {
             s.map_metadata.objects.insert(state.prop.id, spec.clone());
-            if spec.asset == Asset::Lamp {
-                s.scenery.lamps.push(state.prop.id);
-            }
+        }
+        if state.lamp {
+            s.scenery.lamps.push(state.prop.id);
         }
         true
     }
     pub fn select(&mut self, s: &Simulation, point: [f32; 2]) {
+        self.glow_dirty = false;
         self.selected = s
             .physics
             .props
@@ -527,22 +538,28 @@ impl Editor {
             if let Some(spec) = s.map_metadata.objects.get(&id) {
                 self.spec = spec.clone();
             } else if let Some(p) = s.physics.props.iter().find(|p| p.id == id) {
-                let asset = match p.kind {
-                    BodyKind::Tree => {
-                        if p.raster.as_ref().is_some_and(|r| {
-                            r.colors.iter().any(|c| crate::conifer::NEEDLES.contains(c))
-                        }) {
-                            Asset::Spruce
-                        } else if p.size[1] < 115.0 {
-                            Asset::Shrub
-                        } else {
-                            Asset::Tree
+                let asset = if s.scenery.lamps.contains(&id) {
+                    Asset::Lamp
+                } else {
+                    match p.kind {
+                        BodyKind::Tree => {
+                            if p.raster.as_ref().is_some_and(|r| {
+                                r.colors.iter().any(|c| crate::conifer::NEEDLES.contains(c))
+                            }) {
+                                Asset::Spruce
+                            } else if p.size[1] < 115.0 {
+                                Asset::Shrub
+                            } else {
+                                Asset::Tree
+                            }
                         }
+                        BodyKind::Outcrop | BodyKind::Rock | BodyKind::StoneFragment => {
+                            Asset::Boulder
+                        }
+                        BodyKind::Crate => Asset::Crate,
+                        BodyKind::Beam => Asset::Beam,
+                        _ => Asset::Boulder,
                     }
-                    BodyKind::Outcrop | BodyKind::Rock | BodyKind::StoneFragment => Asset::Boulder,
-                    BodyKind::Crate => Asset::Crate,
-                    BodyKind::Beam => Asset::Beam,
-                    _ => Asset::Boulder,
                 };
                 self.spec = ObjectSpec {
                     asset,
@@ -558,6 +575,9 @@ impl Editor {
                     },
                     ..Default::default()
                 };
+            }
+            if let Some(p) = s.physics.props.iter().find(|p| p.id == id) {
+                self.spec.glow = p.glow;
             }
             if !s.map_metadata.objects.contains_key(&id)
                 && self.spec.asset.plant()
@@ -759,6 +779,7 @@ impl Editor {
         };
         s.physics
             .configure_behavior(id, spec.physics_enabled, spec.destructible);
+        s.physics.configure_glow(id, spec.glow);
         s.map_metadata.objects.insert(id, spec.clone());
         Some(id)
     }
@@ -778,6 +799,32 @@ impl Editor {
         } else {
             self.message = "Не удалось разместить объект".into();
         }
+    }
+    pub fn apply_glow(&mut self, s: &mut Simulation) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        if !self.spec.glow.valid() {
+            return;
+        }
+        let Some(before) = Self::state(s, id) else {
+            return;
+        };
+        if before.prop.glow == Some(self.spec.glow) {
+            self.glow_dirty = false;
+            return;
+        }
+        s.physics.configure_glow(id, self.spec.glow);
+        if let Some(spec) = s.map_metadata.objects.get_mut(&id) {
+            spec.glow = self.spec.glow;
+        }
+        let after = Self::state(s, id).map(Box::new);
+        self.push(Edit::Object {
+            before: Some(Box::new(before)),
+            after,
+        });
+        self.glow_dirty = false;
+        self.message = "Свечение применено".into();
     }
     pub fn apply_object(&mut self, s: &mut Simulation) {
         let Some(id) = self.selected else {

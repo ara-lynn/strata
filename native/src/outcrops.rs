@@ -161,6 +161,7 @@ impl Physics {
             let new = self.spawn_raster(piece).expect("reserved outcrop capacity");
             let child = self.props.iter_mut().find(|p| p.id == new).unwrap();
             child.kind = BodyKind::StoneFragment;
+            child.glow = old.glow;
             child.fracture_cooldown = 0.12;
             if attached {
                 child.fracture_cooldown = 0.0;

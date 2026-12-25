@@ -13,6 +13,30 @@ fn files() -> (MaterialFile, ObjectFile) {
     )
 }
 #[test]
+fn glow_catalog_validates_bounds_and_preserves_old_files() {
+    let (m, mut o) = files();
+    o.presets[0].glow.radius = 17.0;
+    assert!(parse(&m, &o).is_err());
+    let (mut m, o) = files();
+    m.materials[0].glow.intensity = -1.0;
+    assert!(parse(&m, &o).is_err());
+    let (m, mut o) = files();
+    o.fire_glow.intensity = 8.1;
+    assert!(parse(&m, &o).is_err());
+    let mut m = serde_json::to_value(m).unwrap();
+    let mut o = serde_json::to_value(o).unwrap();
+    for material in m["materials"].as_array_mut().unwrap() {
+        material.as_object_mut().unwrap().remove("glow");
+    }
+    for preset in o["presets"].as_array_mut().unwrap() {
+        preset.as_object_mut().unwrap().remove("glow");
+    }
+    o.as_object_mut().unwrap().remove("fire_glow");
+    let c = Catalog::parse(&m.to_string(), &o.to_string()).unwrap();
+    assert!(c.presets.iter().all(|p| p.glow.intensity == 0.0));
+    assert_eq!(c.fire_glow, strata_native::glow::Glow::fire());
+}
+#[test]
 fn catalog_reordering_keeps_ids_and_simulation_tables_stable() {
     let (mut m, mut o) = files();
     m.materials.reverse();

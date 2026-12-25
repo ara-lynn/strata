@@ -48,6 +48,7 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     editor.radius = 14;
     let layout = Layout::new([1600, 1000], 1.0, true);
     check_catalog_pages(&mut gpu, &sim, &layout)?;
+    check_glow_panel(&mut gpu, &mut sim)?;
     let mouse = [layout.viewport.x + 480.0, layout.viewport.y + 390.0];
     for dpi in [1.0, 2.0] {
         let l = Layout::new([(1280.0 * dpi) as u32, (860.0 * dpi) as u32], dpi, true);
@@ -458,6 +459,49 @@ fn check_file_selection(app: &mut App, dir: &Path, legacy_map: Option<&Path>) ->
     Ok(())
 }
 
+fn check_glow_panel(gpu: &mut Renderer, sim: &mut Simulation) -> Result<()> {
+    let mut editor = Editor::default();
+    editor.enabled = true;
+    editor.tab = 1;
+    editor.glow_panel = true;
+    for dpi in [1.0, 2.0] {
+        let size = [(1000.0 * dpi) as u32, (800.0 * dpi) as u32];
+        let layout = Layout::new(size, dpi, true);
+        let mut frame = editor_ui::build(&editor, sim, &layout, [0.0; 2], "Свечение", "", None);
+        for action in [
+            Action::GlowPanel,
+            Action::GlowIntensity,
+            Action::GlowRadius,
+            Action::GlowColor(0),
+            Action::GlowColor(1),
+            Action::GlowColor(2),
+        ] {
+            let h = frame
+                .hits
+                .iter()
+                .find(|h| h.action == action)
+                .expect("glow control missing");
+            ensure!(
+                frame
+                    .hit([h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5])
+                    .is_some_and(|h| h.action == action),
+                "glow control is obscured: {action:?}"
+            );
+        }
+        if dpi == 1.0 {
+            gpu.resize(size[0], size[1]);
+            gpu.ui_visible = true;
+            gpu.editor_light = true;
+            gpu.set_viewport([layout.area.x, layout.area.y, layout.area.w, layout.area.h]);
+            gpu.ui.prepare(&gpu.queue, &mut frame, size, None, 0);
+            let pixels = capture::read_frame(gpu, sim, [0.0; 2])?;
+            capture::write_ppm("/tmp/strata-editor-glow.ppm", size[0], size[1], &pixels)?;
+        }
+    }
+    gpu.resize(1600, 1000);
+    println!("PASS glow inspector: all sliders accessible at DPI 1 and 2");
+    Ok(())
+}
 fn check_catalog_pages(gpu: &mut Renderer, sim: &Simulation, layout: &Layout) -> Result<()> {
     let catalog = strata_native::catalog::get();
     let mut editor = Editor::default();

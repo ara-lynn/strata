@@ -55,3 +55,8 @@ fn platform_relief_compute_shader_is_valid() {
 fn editor_ui_shader_is_valid() {
     validate(include_str!("../src/editor_ui.wgsl").into());
 }
+
+#[test]
+fn glow_blur_shader_is_valid() {
+    validate(include_str!("../src/bloom.wgsl").into());
+}

@@ -64,3 +64,5 @@ mod world_archive;
 pub mod catalog;
 
 mod tree_prefetch;
+
+pub mod glow;

@@ -1,4 +1,5 @@
 @group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(2) var glow:texture_2d<f32>;
 struct Presentation {size:vec4<f32>,viewport:vec4<f32>};
 @group(0) @binding(1) var<uniform> p:Presentation;
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
@@ -10,5 +11,8 @@ struct Presentation {size:vec4<f32>,viewport:vec4<f32>};
     let offset=p.viewport.xy+floor((p.viewport.zw-vec2<f32>(400,300)*scale)*0.5);
     let pixel=vec2<i32>(floor((pos.xy-offset)/scale));
     if any(pixel<vec2<i32>(0))||any(pixel>=vec2<i32>(400,300)){return vec4<f32>(0.001,0.002,0.003,1);}
-    return textureLoad(scene,pixel,0);
+    let base=textureLoad(scene,pixel,0);
+    if p.size.z<0.5{return base;}
+    let halo=textureLoad(glow,pixel,0).rgb;
+    return vec4<f32>(base.rgb+halo*0.9,base.a);
 }

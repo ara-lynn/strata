@@ -33,6 +33,8 @@ pub struct MaterialDef {
     pub absorption: f32,
     pub shadow_opacity: f32,
     pub sun_opacity: f32,
+    #[serde(default)]
+    pub glow: crate::glow::Glow,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct MaterialParams {
@@ -69,6 +71,8 @@ pub struct ObjectPreset {
     pub bare: bool,
     pub moss: bool,
     pub shape: u8,
+    #[serde(default)]
+    pub glow: crate::glow::Glow,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +87,8 @@ pub struct ObjectFile {
     pub version: u32,
     pub bodies: Vec<BodyDef>,
     pub presets: Vec<ObjectPreset>,
+    #[serde(default = "crate::glow::Glow::fire")]
+    pub fire_glow: crate::glow::Glow,
 }
 pub struct Catalog {
     pub materials: Vec<MaterialDef>,
@@ -90,6 +96,7 @@ pub struct Catalog {
     pub presets: Vec<ObjectPreset>,
     params: [MaterialParams; 256],
     bodies: Vec<BodyDef>,
+    pub fire_glow: crate::glow::Glow,
 }
 fn key(s: &str) -> bool {
     !s.is_empty()
@@ -108,6 +115,7 @@ impl Catalog {
             m.version == 1 && o.version == 1,
             "unsupported catalog version"
         );
+        ensure!(o.fire_glow.valid(), "invalid fire glow");
         let ids: HashSet<_> = m.materials.iter().map(|v| v.id).collect();
         let keys: HashSet<_> = m.materials.iter().map(|v| &v.key).collect();
         ensure!(
@@ -175,6 +183,7 @@ impl Catalog {
                 "invalid material parameters for {}",
                 d.key
             );
+            ensure!(d.glow.valid(), "invalid material glow for {}", d.key);
             params[d.id as usize] = MaterialParams {
                 density: d.density,
                 cohesive: d.cohesive,
@@ -222,6 +231,7 @@ impl Catalog {
         );
         let mut preset_ids = HashSet::new();
         for p in &o.presets {
+            ensure!(p.glow.valid(), "invalid object glow for {}", p.id);
             ensure!(
                 key(&p.id)
                     && preset_ids.insert(&p.id)
@@ -276,6 +286,7 @@ impl Catalog {
             presets: o.presets,
             params,
             bodies: o.bodies,
+            fire_glow: o.fire_glow,
         })
     }
     pub fn load(dir: &Path) -> Result<Self> {
@@ -332,6 +343,22 @@ impl Catalog {
             out.push_str(&format!("{:?},", self.definition(id).sun_opacity));
         }
         out.push_str(");\n");
+        out.push_str("const catalog_glow:array<vec4<f32>,18> = array<vec4<f32>,18>(");
+        for id in 0..18 {
+            let g = self.definition(id).glow;
+            let c = g.radiance();
+            out.push_str(&format!(
+                "vec4<f32>({:?},{:?},{:?},{:?}),",
+                c[0], c[1], c[2], g.radius
+            ));
+        }
+        out.push_str(");\n");
+        let g = self.fire_glow;
+        let c = g.gpu();
+        out.push_str(&format!(
+            "const fire_glow=vec4<f32>({:?},{:?},{:?},{:?});\nconst fire_glow_radius:f32={:?};\n",
+            c[0], c[1], c[2], c[3], g.radius
+        ));
         out
     }
 }

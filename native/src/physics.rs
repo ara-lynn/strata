@@ -74,6 +74,8 @@ pub struct BodyInstance {
     pub foliage_area: [f32; 4],
     pub foliage_motion: [f32; 4],
     pub skeleton: [f32; 4],
+    pub glow: [f32; 4],
+    pub glow_shape: [f32; 4],
 }
 #[derive(Clone, Copy)]
 pub struct FluidSample {
@@ -86,6 +88,8 @@ pub struct FluidSample {
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedProp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<crate::glow::Glow>,
     #[serde(default)]
     pub wood_damage: Vec<[u16; 2]>,
     #[serde(default = "enabled_by_default")]
@@ -117,6 +121,7 @@ pub struct SavedProp {
     pub fracture_cooldown: f32,
 }
 pub struct Prop {
+    pub glow: crate::glow::Glow,
     pub wood_damage: Vec<[u16; 2]>,
     pub physics_enabled: bool,
     pub destructible: bool,
@@ -268,6 +273,7 @@ impl Physics {
     fn save_prop(&self, p: &Prop) -> SavedProp {
         let b = &self.scene.bodies[p.handle];
         SavedProp {
+            glow: Some(p.glow),
             wood_damage: p.wood_damage.clone(),
             id: p.id,
             physics_enabled: p.physics_enabled,
@@ -389,6 +395,7 @@ impl Physics {
         }
     }
     pub fn restore_prop(&mut self, p: SavedProp) -> anyhow::Result<()> {
+        anyhow::ensure!(p.glow.is_none_or(|g| g.valid()), "invalid object glow");
         anyhow::ensure!(
             p.id > 0 && p.id < u32::MAX && !self.has_prop(p.id),
             "duplicate body ID"
@@ -451,6 +458,10 @@ impl Physics {
         }
         .ok_or_else(|| anyhow::anyhow!("body storage limit exceeded"))?;
         let prop = self.props.iter_mut().find(|q| q.id == id).unwrap();
+        if let Some(glow) = p.glow {
+            anyhow::ensure!(glow.valid(), "invalid object glow");
+            prop.glow = glow;
+        }
         prop.id = p.id;
         prop.kind = p.kind;
         anyhow::ensure!(
@@ -494,6 +505,21 @@ impl Physics {
             self.wood_support_checks.push_back(p.id);
         }
         Ok(())
+    }
+    pub fn configure_glow(&mut self, id: u32, glow: crate::glow::Glow) {
+        if !glow.valid() {
+            return;
+        }
+        if let Some(p) = self.props.iter_mut().find(|p| p.id == id) {
+            p.glow = glow;
+            return;
+        }
+        for props in self.dormant.values_mut() {
+            if let Some(p) = props.iter_mut().find(|p| p.id == id) {
+                p.glow = Some(glow);
+                return;
+            }
+        }
     }
     pub fn configure_behavior(&mut self, id: u32, physics_enabled: bool, destructible: bool) {
         if self.grab_info().is_some_and(|g| g.0 == id) {
@@ -1170,6 +1196,7 @@ impl Physics {
             if let Some(new) = self.insert_raster(r, motion) {
                 let child = self.props.iter_mut().find(|p| p.id == new).unwrap();
                 child.foreground = p.foreground;
+                child.glow = p.glow;
                 if is_keep {
                     child.id = id;
                     child.wood_damage = damage.clone();
@@ -1676,6 +1703,7 @@ impl Physics {
         let id = self.next_id;
         self.next_id += 1;
         self.props.push(Prop {
+            glow: Default::default(),
             wood_damage: Vec::new(),
             physics_enabled: true,
             destructible: true,
@@ -1780,6 +1808,7 @@ impl Physics {
                         child.kind = BodyKind::StoneFragment;
                         child.fracture_cooldown = 0.12;
                     }
+                    self.configure_glow(new_id, p.glow);
                     self.configure_construction(new_id, data);
                 }
             } else {
@@ -1935,6 +1964,7 @@ impl Physics {
         let id = self.next_id;
         self.next_id += 1;
         self.props.push(Prop {
+            glow: Default::default(),
             wood_damage: Vec::new(),
             physics_enabled: true,
             destructible: true,
@@ -2364,6 +2394,8 @@ impl Physics {
                     [0.0; 4]
                 };
                 Some(BodyInstance {
+                    glow: p.glow.gpu(),
+                    glow_shape: [p.glow.radius, 0.0, 0.0, 0.0],
                     pose: [t.x, t.y, c, s],
                     shape: [
                         p.size[0],

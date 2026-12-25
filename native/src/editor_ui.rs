@@ -78,6 +78,11 @@ pub enum Action {
     Plane(i8),
     Shape(u8),
     Physics,
+    GlowPanel,
+    GlowIntensity,
+    GlowRadius,
+    GlowColor(u8),
+    ApplyGlow,
     Destructible,
     Bare,
     Moss,
@@ -275,7 +280,17 @@ impl Frame {
     fn slider(&mut self, area: Rect, label: &str, value: f32, range: [f32; 2], action: Action) {
         let (x, y, width) = (area.x, area.y, area.w);
         self.text(x, y, 12, label, MUTED);
-        self.text(x + width - 45.0, y, 12, format!("{value:.0}"), TEXT);
+        self.text(
+            x + width - 45.0,
+            y,
+            12,
+            if action == Action::GlowIntensity {
+                format!("{value:.2}")
+            } else {
+                format!("{value:.0}")
+            },
+            TEXT,
+        );
         let t = ((value - range[0]) / (range[1] - range[0]).max(1.0)).clamp(0.0, 1.0);
         let line = Rect::new(x, y + 26.0, width, 4.0);
         self.rect(line, LINE, 2.0);
@@ -746,163 +761,222 @@ pub fn build(
                 },
                 TEXT,
             );
-            let boxr = Rect::new(x, 112.0, pw, 174.0);
-            f.rect(boxr, 0x171e26, 7.0);
-            f.rect(
-                Rect::new(x + 12.0, boxr.y + boxr.h - 18.0, pw - 24.0, 1.0),
-                LINE,
-                0.0,
+            f.button(
+                Rect::new(x + pw - 90.0, 76.0, 90.0, 27.0),
+                "Свечение",
+                Action::GlowPanel,
+                editor.glow_panel,
+                true,
+                mouse,
             );
-            if let Some(r) = &editor.preview {
-                let s = ((pw - 32.0) / r.width as f32)
-                    .min(145.0 / r.height as f32)
-                    .min(2.0);
-                f.sprite(
-                    Rect::new(
-                        x + (pw - r.width as f32 * s) * 0.5,
-                        boxr.y + boxr.h - 19.0 - r.height as f32 * s,
-                        r.width as f32 * s,
-                        r.height as f32 * s,
-                    ),
-                    [0.0, 0.0, 1.0, 1.0],
-                    1.0,
+            if editor.glow_panel {
+                f.text(x, 125.0, 12, "ЦВЕТНОЙ ОРЕОЛ", MUTED);
+                f.slider(
+                    Rect::new(x, 155.0, pw, 40.0),
+                    "Интенсивность (0 — выкл.)",
+                    editor.spec.glow.intensity,
+                    [0.0, 8.0],
+                    Action::GlowIntensity,
                 );
-            }
-            f.slider(
-                Rect::new(x, 305.0, pw, 40.0),
-                "Ширина, px",
-                editor.spec.width as f32,
-                editor.spec.width_range(),
-                Action::Width,
-            );
-            f.slider(
-                Rect::new(x, 357.0, pw, 40.0),
-                "Высота, px",
-                editor.spec.height as f32,
-                editor.spec.height_range(),
-                Action::Height,
-            );
-            f.text(x, 412.0, 12, "ВАРИАНТ / SEED", MUTED);
-            f.button(
-                Rect::new(x, 434.0, 32.0, 30.0),
-                "−",
-                Action::SeedPrev,
-                false,
-                true,
-                mouse,
-            );
-            f.button(
-                Rect::new(x + 38.0, 434.0, pw - 112.0, 30.0),
-                seed_input.unwrap_or(&editor.spec.seed.to_string()),
-                Action::Seed,
-                seed_input.is_some(),
-                true,
-                mouse,
-            );
-            f.button(
-                Rect::new(x + pw - 68.0, 434.0, 30.0, 30.0),
-                "+",
-                Action::SeedNext,
-                false,
-                true,
-                mouse,
-            );
-            f.button(
-                Rect::new(x + pw - 32.0, 434.0, 32.0, 30.0),
-                "rnd",
-                Action::Shuffle,
-                false,
-                true,
-                mouse,
-            );
-            let mut y = 484.0;
-            if editor.spec.asset == Asset::Tree {
-                for (i, label) in ["Прямое", "Кривое", "Раздвоенное", "Высокое"]
+                f.slider(
+                    Rect::new(x, 215.0, pw, 40.0),
+                    "Радиус, px",
+                    editor.spec.glow.radius,
+                    [1.0, 16.0],
+                    Action::GlowRadius,
+                );
+                for (i, label) in ["Красный", "Зелёный", "Синий"].into_iter().enumerate()
+                {
+                    f.slider(
+                        Rect::new(x, 285.0 + i as f32 * 55.0, pw, 40.0),
+                        label,
+                        editor.spec.glow.color[i] as f32,
+                        [0.0, 255.0],
+                        Action::GlowColor(i as u8),
+                    );
+                }
+                let c = editor.spec.glow.color;
+                let color = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32;
+                f.rect(Rect::new(x, 460.0, pw, 32.0), color, 6.0);
+                f.button(
+                    Rect::new(x, 520.0, pw, 34.0),
+                    if editor.selected.is_some() {
+                        "Применить свечение"
+                    } else {
+                        "Размещать на карте"
+                    },
+                    if editor.selected.is_some() {
+                        Action::ApplyGlow
+                    } else {
+                        Action::Tool(MapTool::Place)
+                    },
+                    false,
+                    editor.paused
+                        && !editor.waiting
+                        && (editor.selected.is_none() || editor.glow_dirty),
+                    mouse,
+                );
+                f.text(x, 580.0, 12, "Закрытый источник не светится", MUTED);
+                f.text(x, 603.0, 12, "сквозь перекрывающие объекты.", MUTED);
+            } else {
+                let boxr = Rect::new(x, 112.0, pw, 174.0);
+                f.rect(boxr, 0x171e26, 7.0);
+                f.rect(
+                    Rect::new(x + 12.0, boxr.y + boxr.h - 18.0, pw - 24.0, 1.0),
+                    LINE,
+                    0.0,
+                );
+                if let Some(r) = &editor.preview {
+                    let s = ((pw - 32.0) / r.width as f32)
+                        .min(145.0 / r.height as f32)
+                        .min(2.0);
+                    f.sprite(
+                        Rect::new(
+                            x + (pw - r.width as f32 * s) * 0.5,
+                            boxr.y + boxr.h - 19.0 - r.height as f32 * s,
+                            r.width as f32 * s,
+                            r.height as f32 * s,
+                        ),
+                        [0.0, 0.0, 1.0, 1.0],
+                        1.0,
+                    );
+                }
+                f.slider(
+                    Rect::new(x, 305.0, pw, 40.0),
+                    "Ширина, px",
+                    editor.spec.width as f32,
+                    editor.spec.width_range(),
+                    Action::Width,
+                );
+                f.slider(
+                    Rect::new(x, 357.0, pw, 40.0),
+                    "Высота, px",
+                    editor.spec.height as f32,
+                    editor.spec.height_range(),
+                    Action::Height,
+                );
+                f.text(x, 412.0, 12, "ВАРИАНТ / SEED", MUTED);
+                f.button(
+                    Rect::new(x, 434.0, 32.0, 30.0),
+                    "−",
+                    Action::SeedPrev,
+                    false,
+                    true,
+                    mouse,
+                );
+                f.button(
+                    Rect::new(x + 38.0, 434.0, pw - 112.0, 30.0),
+                    seed_input.unwrap_or(&editor.spec.seed.to_string()),
+                    Action::Seed,
+                    seed_input.is_some(),
+                    true,
+                    mouse,
+                );
+                f.button(
+                    Rect::new(x + pw - 68.0, 434.0, 30.0, 30.0),
+                    "+",
+                    Action::SeedNext,
+                    false,
+                    true,
+                    mouse,
+                );
+                f.button(
+                    Rect::new(x + pw - 32.0, 434.0, 32.0, 30.0),
+                    "rnd",
+                    Action::Shuffle,
+                    false,
+                    true,
+                    mouse,
+                );
+                let mut y = 484.0;
+                if editor.spec.asset == Asset::Tree {
+                    for (i, label) in ["Прямое", "Кривое", "Раздвоенное", "Высокое"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        f.button(
+                            Rect::new(
+                                x + (i % 2) as f32 * (pw + 6.0) * 0.5,
+                                y + (i / 2) as f32 * 35.0,
+                                (pw - 6.0) * 0.5,
+                                29.0,
+                            ),
+                            label,
+                            Action::Shape(i as u8),
+                            editor.spec.shape == i as u8,
+                            true,
+                            mouse,
+                        );
+                    }
+                    y += 79.0;
+                }
+                if editor.spec.asset.plant() {
+                    f.check(x, y, "Без листвы", editor.spec.bare, Action::Bare);
+                } else if matches!(editor.spec.asset, Asset::Boulder | Asset::Cliff) {
+                    f.check(x, y, "Мох на поверхности", editor.spec.moss, Action::Moss);
+                }
+                y += 32.0;
+                f.check(x, y, "Физика", editor.spec.physics_enabled, Action::Physics);
+                f.check(
+                    x + pw * 0.5,
+                    y,
+                    "Разрушаемый",
+                    editor.spec.destructible,
+                    Action::Destructible,
+                );
+                y += 32.0;
+                f.text(x, y, 12, "ПЛАН РАЗМЕЩЕНИЯ", MUTED);
+                y += 23.0;
+                for (i, (plane, label)) in [(-1, "Задний"), (0, "Игровой"), (1, "Передний")]
                     .into_iter()
                     .enumerate()
                 {
                     f.button(
-                        Rect::new(
-                            x + (i % 2) as f32 * (pw + 6.0) * 0.5,
-                            y + (i / 2) as f32 * 35.0,
-                            (pw - 6.0) * 0.5,
-                            29.0,
-                        ),
+                        Rect::new(x + i as f32 * (pw + 6.0) / 3.0, y, (pw - 12.0) / 3.0, 30.0),
                         label,
-                        Action::Shape(i as u8),
-                        editor.spec.shape == i as u8,
-                        true,
+                        Action::Plane(plane),
+                        editor.spec.plane == plane,
+                        !(plane == 0 && editor.spec.asset.plant()),
                         mouse,
                     );
                 }
-                y += 79.0;
-            }
-            if editor.spec.asset.plant() {
-                f.check(x, y, "Без листвы", editor.spec.bare, Action::Bare);
-            } else if matches!(editor.spec.asset, Asset::Boulder | Asset::Cliff) {
-                f.check(x, y, "Мох на поверхности", editor.spec.moss, Action::Moss);
-            }
-            y += 32.0;
-            f.check(x, y, "Физика", editor.spec.physics_enabled, Action::Physics);
-            f.check(
-                x + pw * 0.5,
-                y,
-                "Разрушаемый",
-                editor.spec.destructible,
-                Action::Destructible,
-            );
-            y += 32.0;
-            f.text(x, y, 12, "ПЛАН РАЗМЕЩЕНИЯ", MUTED);
-            y += 23.0;
-            for (i, (plane, label)) in [(-1, "Задний"), (0, "Игровой"), (1, "Передний")]
-                .into_iter()
-                .enumerate()
-            {
+                y += 43.0;
                 f.button(
-                    Rect::new(x + i as f32 * (pw + 6.0) / 3.0, y, (pw - 12.0) / 3.0, 30.0),
-                    label,
-                    Action::Plane(plane),
-                    editor.spec.plane == plane,
-                    !(plane == 0 && editor.spec.asset.plant()),
-                    mouse,
-                );
-            }
-            y += 43.0;
-            f.button(
-                Rect::new(x, y, pw, 33.0),
-                if editor.selected.is_some() {
-                    "Применить свойства"
-                } else {
-                    "Размещать на карте"
-                },
-                if editor.selected.is_some() {
-                    Action::Apply
-                } else {
-                    Action::Tool(MapTool::Place)
-                },
-                false,
-                editor.paused
-                    && !editor.waiting
-                    && (editor.selected.is_none() || editor.object_dirty),
-                mouse,
-            );
-            if editor.selected.is_some() {
-                f.button(
-                    Rect::new(x, y + 42.0, (pw - 8.0) * 0.5, 31.0),
-                    "Дубликат",
-                    Action::Duplicate,
+                    Rect::new(x, y, pw, 33.0),
+                    if editor.selected.is_some() {
+                        "Применить свойства"
+                    } else {
+                        "Размещать на карте"
+                    },
+                    if editor.selected.is_some() {
+                        Action::Apply
+                    } else {
+                        Action::Tool(MapTool::Place)
+                    },
                     false,
-                    editor.paused && !editor.waiting,
+                    editor.paused
+                        && !editor.waiting
+                        && (editor.selected.is_none() || editor.object_dirty),
                     mouse,
                 );
-                f.button(
-                    Rect::new(x + (pw + 8.0) * 0.5, y + 42.0, (pw - 8.0) * 0.5, 31.0),
-                    "Удалить",
-                    Action::Delete,
-                    false,
-                    editor.paused && !editor.waiting,
-                    mouse,
-                );
+                if editor.selected.is_some() {
+                    f.button(
+                        Rect::new(x, y + 42.0, (pw - 8.0) * 0.5, 31.0),
+                        "Дубликат",
+                        Action::Duplicate,
+                        false,
+                        editor.paused && !editor.waiting,
+                        mouse,
+                    );
+                    f.button(
+                        Rect::new(x + (pw + 8.0) * 0.5, y + 42.0, (pw - 8.0) * 0.5, 31.0),
+                        "Удалить",
+                        Action::Delete,
+                        false,
+                        editor.paused && !editor.waiting,
+                        mouse,
+                    );
+                }
             }
         } else {
             f.text(x, 78.0, 18, "Свойства кисти", TEXT);

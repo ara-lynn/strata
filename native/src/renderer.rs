@@ -45,6 +45,9 @@ pub struct Renderer {
     pub(crate) body_preparations: u64,
     body_tiles: strata_native::body_tiles::BodyTiles,
     pipeline: wgpu::RenderPipeline,
+    bloom: crate::bloom::Bloom,
+    pub(crate) disable_bloom: bool,
+    last_fire_tick: Option<u64>,
     particles: wgpu::RenderPipeline,
     upscale: wgpu::RenderPipeline,
     upscale_bind: wgpu::BindGroup,
@@ -198,7 +201,7 @@ impl Renderer {
         });
         let light_uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("point light sources"),
-            size: 528,
+            size: (4 + 16 * 12) * 4,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -317,7 +320,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 9,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -377,7 +380,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -534,11 +537,29 @@ impl Renderer {
                     module: &shader,
                     entry_point: Some(fragment),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: config.format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: config.format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            blend: if fragment == "particle_fragment" {
+                                Some(wgpu::BlendState {
+                                    color: wgpu::BlendComponent::REPLACE,
+                                    alpha: wgpu::BlendComponent {
+                                        src_factor: wgpu::BlendFactor::One,
+                                        dst_factor: wgpu::BlendFactor::One,
+                                        operation: wgpu::BlendOperation::Max,
+                                    },
+                                })
+                            } else {
+                                None
+                            },
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                    ],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -563,6 +584,7 @@ impl Renderer {
             texture_binding_view_dimension: None,
         });
         let virtual_view = virtual_texture.create_view(&Default::default());
+        let bloom = crate::bloom::Bloom::new(&device);
         let output_size = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("presentation size"),
             size: 32,
@@ -610,6 +632,10 @@ impl Renderer {
                     binding: 1,
                     resource: output_size.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&bloom.result),
+                },
             ],
         });
         queue.write_buffer(
@@ -654,6 +680,9 @@ impl Renderer {
             far_layer,
             body_tiles: Default::default(),
             pipeline,
+            bloom,
+            disable_bloom: false,
+            last_fire_tick: None,
             particles,
             upscale,
             upscale_bind,
@@ -692,7 +721,7 @@ impl Renderer {
             bytemuck::cast_slice(&[
                 self.config.width as f32,
                 self.config.height as f32,
-                0.0,
+                f32::from(u8::from(self.bloom.active)),
                 0.0,
                 rect[0],
                 rect[1],
@@ -705,6 +734,8 @@ impl Renderer {
         self.slots.clear();
         self.environment.reset(&self.device, &self.queue, tick);
         self.bodies.clear();
+        self.bloom.active = false;
+        self.last_fire_tick = None;
         self.atlas_cache.clear();
         self.far_layer.reset();
         self.body_cache.clear();
@@ -722,7 +753,14 @@ impl Renderer {
     fn upload_bodies(&mut self, sim: &Simulation) {
         self.body_preparations += 1;
         let camera = strata_native::camera::origin(sim.camera);
-        let bodies = sim.physics.render_data_cached(camera, &mut self.body_cache);
+        let mut bodies = sim.physics.render_data_cached(camera, &mut self.body_cache);
+        // Lantern holders stay non-emissive; their flame is a separate visible source.
+        for b in &mut bodies {
+            if sim.scenery.lamps.contains(&(b.meta[0] as u32)) {
+                b.glow_shape[1] = 1.0;
+                b.meta[2] = b.meta[2].max(10.0);
+            }
+        }
         for (offset, pixels) in &self.body_cache.uploads {
             self.queue.write_buffer(
                 &self.body_pixels,
@@ -888,10 +926,53 @@ impl Renderer {
                 sources.push([x, y, 65.0, heat * 2.2, 1.0, 0.37, 0.08, 2.0]);
             }
         }
-        let mut lighting = [0.0f32; 132];
+        let mut source_bodies = [0.0f32; 16];
+        for p in &sim.physics.props {
+            if sources.len() >= 16 {
+                break;
+            }
+            if p.glow.intensity <= 0.0 || sim.scenery.lamps.contains(&p.id) {
+                continue;
+            }
+            let t = sim.physics.scene.bodies[p.handle].translation() * strata_native::physics::PX;
+            if t.x < camera[0] - 128.0
+                || t.x > camera[0] + 528.0
+                || t.y < camera[1] - 128.0
+                || t.y > camera[1] + 428.0
+            {
+                continue;
+            }
+            let c = p.glow.gpu();
+            source_bodies[sources.len()] = self
+                .bodies
+                .iter()
+                .position(|b| b.meta[0] as u32 == p.id)
+                .map_or(0.0, |i| (i + 1) as f32);
+            sources.push([
+                t.x,
+                t.y,
+                p.glow.radius * 7.0,
+                p.glow.intensity,
+                c[0],
+                c[1],
+                c[2],
+                4.0,
+            ]);
+        }
+        let fire_config = strata_native::catalog::get().fire_glow;
+        if fire_config.intensity > 0.0 && !sim.fire.sources.is_empty() {
+            self.last_fire_tick = Some(sim.tick);
+        }
+        let fire_recent = self
+            .last_fire_tick
+            .is_some_and(|t| sim.tick.saturating_sub(t) < 120);
+        self.bloom.active =
+            !self.disable_bloom && (fire_recent || self.bodies.iter().any(|b| b.glow[3] > 0.0));
+        let mut lighting = [0.0f32; 4 + 16 * 12];
         lighting[0] = sources.len() as f32;
         for (i, source) in sources.iter().enumerate() {
-            lighting[4 + i * 8..12 + i * 8].copy_from_slice(source);
+            lighting[4 + i * 12..12 + i * 12].copy_from_slice(source);
+            lighting[12 + i * 12..16 + i * 12].copy_from_slice(&[0.0, 0.0, source_bodies[i], 0.0]);
         }
         self.queue
             .write_buffer(&self.light_uniform, 0, bytemuck::cast_slice(&lighting));
@@ -1011,12 +1092,17 @@ impl Renderer {
         sim.weather.write_pixels(camera, &mut self.visible);
         self.visible
             .extend(sim.grass.render_pixels(&sim.world, &sim.physics, camera));
+        let glow_catalog = strata_native::catalog::get();
         for g in &sim.grains {
             if g.x >= camera[0]
                 && g.x < camera[0] + 400.0
                 && g.y >= camera[1]
                 && g.y < camera[1] + 300.0
             {
+                self.bloom.active |= !self.disable_bloom
+                    && g.mat < 18
+                    && (g.mat != 17 || g.burning > 0.01)
+                    && glow_catalog.definition(g.mat).glow.intensity > 0.0;
                 self.visible.push([
                     g.x,
                     g.y,
@@ -1037,6 +1123,8 @@ impl Renderer {
                 && s.y >= camera[1]
                 && s.y < camera[1] + 300.0
             {
+                self.bloom.active |=
+                    !self.disable_bloom && s.kind == 49 && fire_config.intensity > 0.0;
                 self.visible.push([s.x, s.y, s.kind as f32, s.life]);
                 if s.kind == 49 {
                     for n in 1..=2 {
@@ -1070,6 +1158,11 @@ impl Renderer {
         for c in &sim.charges {
             self.visible.push([c.x, c.y, 52.0, 1.0]);
         }
+        self.queue.write_buffer(
+            &self.output_size,
+            8,
+            bytemuck::bytes_of(&f32::from(u8::from(self.bloom.active))),
+        );
         self.visible.truncate(65536);
         if !self.visible.is_empty() {
             self.queue
@@ -1084,15 +1177,26 @@ impl Renderer {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("native frame"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.virtual_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.virtual_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &self.bloom.emission,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -1106,6 +1210,7 @@ impl Renderer {
                 pass.draw(0..6, 0..self.visible.len() as u32);
             }
         }
+        self.bloom.encode(&mut encoder);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("nearest upscale to window"),

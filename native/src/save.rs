@@ -394,8 +394,22 @@ impl Snapshot {
             }
         }
         s.physics = Physics::new(self.player[0], self.player[1]);
+        let legacy_lamps: Vec<_> = self
+            .props
+            .iter()
+            .filter(|p| p.glow.is_none() && self.scenery.lamps.contains(&p.id))
+            .map(|p| p.id)
+            .collect();
         for p in self.props {
             s.physics.restore_for_view(p, self.camera)?;
+        }
+        for id in legacy_lamps {
+            s.physics.configure_glow(
+                id,
+                crate::catalog::get()
+                    .preset(crate::editor::Asset::Lamp, None)
+                    .glow,
+            );
         }
         for packed in self.sleeping_rocks {
             let r = packed.unpack()?;
