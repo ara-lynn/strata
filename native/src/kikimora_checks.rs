@@ -116,6 +116,37 @@ pub fn run() -> Result<()> {
     ensure!(hidden == cover, "enemy draws through foreground");
     gpu.reset_world(0);
     s = scene();
+    let plan = strata_native::buildings::Blueprint::house(
+        80,
+        50,
+        8,
+        8,
+        strata_native::buildings::Plane::Background,
+    )?;
+    s.buildings.place(&mut s.world, plan, 130, 180);
+    s.enemies.spawn([170.0, 159.0]);
+    let mut thread = strata_native::red_thread::RedThread::new(true, 24.0);
+    thread.update([175.0, 169.0], 0.3, |_| false);
+    s.enemies.entities[0].thread = Some(thread);
+    s.enemies.entities[0].mode = Mode::Attack;
+    s.enemies.entities[0].mode_age = 0.3;
+    let facade_enemy = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    let enemy = s.enemies.entities.pop().unwrap();
+    let facade_empty = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    ensure!(
+        changed(&facade_enemy, &facade_empty) == 0,
+        "enemy draws over closed house facade"
+    );
+    s.buildings.houses[0].entered = true;
+    let interior_empty = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    s.enemies.entities.push(enemy);
+    let interior_enemy = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    ensure!(
+        changed(&interior_enemy, &interior_empty) > 90,
+        "enemy absent behind opened facade"
+    );
+    gpu.reset_world(0);
+    s = scene();
     for (i, mode) in [Mode::Walk, Mode::Idle, Mode::Attack, Mode::Rest, Mode::Dead]
         .into_iter()
         .enumerate()
@@ -150,7 +181,7 @@ pub fn run() -> Result<()> {
     let mut damaged = false;
     let mut killed = false;
     let mut ignited = false;
-    for tick in 1..=150 {
+    for tick in 1..=300 {
         s.tick = tick;
         while !gpu.environment_ready(&mut s)? {
             gpu.device.poll(wgpu::PollType::Wait {
@@ -182,16 +213,26 @@ pub fn run() -> Result<()> {
             break;
         }
         s.fire.sources.clear();
-        s.fire.sources.push(FireSource {
-            position: [e.position[0], e.position[1] + 10.5, 7.0, 1.8],
-            flow: [0.0; 4],
-        });
+        if tick <= 10 {
+            s.fire.sources.push(FireSource {
+                position: [e.position[0], e.position[1] + 10.5, 7.0, 1.8],
+                flow: [0.0; 4],
+            });
+        }
         s.enemies
             .emit_effects(&mut s.sparks, &mut s.fire.sources, s.camera, tick);
         gpu.advance_environment(&mut s)?;
-        if tick == 15 {
+        if tick == 35 {
             let burning = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
             capture::write_ppm("/tmp/strata-kikimora-burning.ppm", 800, 600, &burning)?;
+            let flame_pixels = (120..155)
+                .flat_map(|y| (150..191).map(move |x| (y * 2 * 800 + x * 2) * 3))
+                .filter(|&i| burning[i] > 180 && burning[i] as u16 > burning[i + 2] as u16 * 2)
+                .count();
+            ensure!(
+                flame_pixels > 12,
+                "no self flame above burning enemy: {flame_pixels}"
+            );
         }
     }
     ensure!(
@@ -199,7 +240,7 @@ pub fn run() -> Result<()> {
         "GPU flame failed to kill kikimora"
     );
     println!(
-        "GPU KIKIMORA PASS: {pixels} sprite pixels · supplied 28-frame atlas · mirror · day/night lighting · foreground occlusion · paused AI · separate red thread · sustained burning and sparks · GPU heat kills enemy"
+        "GPU KIKIMORA PASS: {pixels} sprite pixels · supplied 28-frame atlas · mirror · day/night lighting · foreground/facade occlusion · self flame without external source · paused AI · separate red thread · sustained burning and sparks · GPU heat kills enemy"
     );
     Ok(())
 }

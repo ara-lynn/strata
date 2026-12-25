@@ -10,6 +10,8 @@ struct Params {
     fog_caves:vec4<f32>,
     fog_front:vec4<f32>,
     fx:vec4<f32>,
+    enemy_info:vec4<f32>,
+    enemies:array<Grain,128>,
     far_tags:array<vec4<i32>,64>,
 };
 @group(0) @binding(12) var<storage,read> actor_atlas:array<u32>;
@@ -485,6 +487,22 @@ if !tile_reference{break;}}}
             color+=reflection*clamp(illumination,vec3<f32>(0),vec3<f32>(1));
         }
     }
+    // All actors share this insertion point: after the rear/prop plane and
+    // before foreground bodies, building facades and atmospheric fire.
+    for(var n=0u;n<u32(p.enemy_info.x);n++) {
+        let e=p.enemies[n];var q=vec2<i32>(world-floor(e.data.xy)+vec2<f32>(10,7));
+        if any(q<vec2<i32>(0))||any(q>=vec2<i32>(20,28)){continue;}
+        let code=u32(e.data.w);let frame=code&31u;if frame>=28u{continue;}
+        if (code&32u)!=0u{q.x=19-q.x;}
+        let rgba=actor_atlas[u32(p.actor.y)*56u+frame*560u+u32(q.y)*20u+u32(q.x)];
+        if (rgba>>24u)==0u{continue;}
+        var tint=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;
+        tint=mix(tint,vec3<f32>(0.65,0.15,0.025),e.motion.y*0.32);
+        tint=mix(tint,vec3<f32>(1,0.55,0.42),min(0.75,e.motion.z/0.18));
+        let alpha=e.motion.w*f32(rgba>>24u)/255.0;
+        color=mix(color,tint*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),alpha);
+        emission*=1.0-alpha;blocked=blocked||alpha>0.5;
+    }
     let actor_pixel=vec2<i32>(world-floor(p.player.xy)+vec2<f32>(10,5));
     if all(actor_pixel>=vec2<i32>(0))&&all(actor_pixel<vec2<i32>(20,28)){
       let frame=u32(p.actor.x);let row=select(0u,1u,p.actor.w<0.0);
@@ -551,14 +569,13 @@ if !tile_reference{break;}}}
 struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) @interpolate(flat) leaf:u32, @location(3) emission:vec4<f32>, @location(4) local:vec2<f32>, @location(5) @interpolate(flat) trail:vec2<f32>, @location(6) @interpolate(flat) opacity:f32, @location(7) @interpolate(flat) footprint:vec2<f32> };
 @vertex fn particle_vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->ParticleOut {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
-    let world=grains[ii].data.xy;let is_enemy=grains[ii].data.z==62.0;let is_insect=grains[ii].data.z>=58.0&&grains[ii].data.z<=61.0;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
+    let world=grains[ii].data.xy;let is_insect=grains[ii].data.z>=58.0&&grains[ii].data.z<=61.0;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
     let velocity=grains[ii].motion.xy;let speed=length(velocity);var trail=vec2<f32>(0);
     if p.fx.x>0.5&&speed>90.0 {trail=velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);}
     var size=select(select(vec2<f32>(1),vec2<f32>(3),is_leaf||is_insect),vec2<f32>(clamp(grains[ii].motion.z,1.0,3.0)),is_bubble);
     if is_insect&&u32(grains[ii].data.z)%2u==0u {size=vec2<f32>(2);}
-    if is_enemy{size=vec2<f32>(20,28);}
     let local=min(vec2<f32>(0),-trail)+corners[vi]*(size+abs(trail));
-    let sprite_offset=select(select(select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf),vec2<f32>(-1),is_insect),vec2<f32>(-10,-7),is_enemy);
+    let sprite_offset=select(select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf),vec2<f32>(-1),is_insect);
     let pixel=floor(world)-floor(p.camera.xy)+sprite_offset+local;
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
@@ -583,7 +600,6 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         let rgb=u32(grains[ii].data.w);
         if rgb==0x111b13u||rgb==0x1d2b1du||rgb==0x2d3e2au||rgb==0x415439u||rgb==0x586b49u||rgb==0x70815au||rgb==0x8c9a70u||rgb==0xa9b48bu {leaf+=4u;}
     }
-    if is_enemy{leaf=32u+u32(grains[ii].data.w);color=vec3<f32>(clamp(grains[ii].motion.z/0.18,0.0,1.0),grains[ii].motion.y,0.0);}
     if material==63u {leaf=19u;color=vec3<f32>(0.95,0.06,0.12)*max(vec3<f32>(0.35),lamp(world,false));}
     var glow=vec4<f32>(0,0,0,-1);
     if material<21u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
@@ -593,7 +609,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         let rgb=u32(grains[ii].data.w);let tint=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0;
         glow=vec4<f32>(display_to_linear(tint)*grains[ii].motion.z,grains[ii].motion.w%32.0);
     }
-    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow,local,trail,select(select(1.0,0.32*smoothstep(0.0,0.15,grains[ii].data.w),is_bubble),grains[ii].motion.w,is_enemy),size);
+    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow,local,trail,select(1.0,0.32*smoothstep(0.0,0.15,grains[ii].data.w),is_bubble),size);
 }
 // Actor-plane particles are hidden by actual opaque texels, not by the
 // rectangular bounds of a foreground canopy. Reuse the existing screen bins.
@@ -624,6 +640,15 @@ fn foreground_covers(position:vec2<f32>)->bool {
         if b.texture_origin.w<=0.5{break;}
         if b.shape.w==7.0&&terrain_material(vec2<i32>(world))!=0u{continue;}
         if rigid_visible(b,world+vec2<f32>(0.5)){return true;}
+    }
+    return false;
+}
+fn facade_covers(world:vec2<i32>)->bool {
+    for(var n=0u;n<u32(p.aim.w);n++) {
+        let h=houses[n];let q=world-vec2<i32>(h.position.xy);
+        if any(q<vec2<i32>(0))||any(q>=vec2<i32>(h.position.zw)){continue;}
+        let d=textureLoad(buildings,q,i32(n),0);
+        if h.state.y<0.5&&(d.a!=0u||(h.state.z<0.5&&d.b!=0u)){return true;}
     }
     return false;
 }
@@ -667,18 +692,7 @@ fn foreground_covers(position:vec2<f32>)->bool {
         if wing {color*=select(3.5,0.5,in.leaf>=17u);alpha*=0.4;emission=vec4<f32>(0,0,0,-1);}
         else if q.y==1u&&in.leaf>=17u {color*=0.22;emission=vec4<f32>(0,0,0,-1);}
     }
-    if in.leaf>=32u {
-        let code=in.leaf-32u;let frame=code&31u;if frame>=28u{discard;}
-        var q=vec2<u32>(floor(local));if any(q>=vec2<u32>(20,28)){discard;}
-        if (code&32u)!=0u{q.x=19u-q.x;}
-        let rgba=actor_atlas[u32(p.actor.y)*56u+frame*560u+q.y*20u+q.x];
-        if (rgba>>24u)==0u{discard;}
-        let rgb=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;
-        color=mix(rgb,vec3<f32>(0.65,0.15,0.025),in.color.g*0.32);color=mix(color,vec3<f32>(1,0.55,0.42),min(0.75,in.color.r));alpha*=f32(rgba>>24u)/255.0;
-        let world=vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy));
-        if terrain_material(world)!=0u{discard;}
-    }
-    if in.leaf==19u && terrain_material(vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy)))!=0u{discard;}
+    if in.leaf==19u {let world=vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy));if terrain_material(world)!=0u||facade_covers(world){discard;}}
     if foreground_covers(in.pos.xy){discard;}
     // Light surviving weather pixels, not all six quad vertices. Shared lamp()
     // includes the cave flashlight, colored sources, skylight and occlusion.
@@ -689,7 +703,6 @@ fn foreground_covers(position:vec2<f32>)->bool {
         let water_tint=select(vec3<f32>(0.58,0.77,0.85),vec3<f32>(0.8,0.92,1.0),in.leaf==14u);
         color=display_to_linear(water_tint*lamp(world,false));
     }
-    if in.leaf>=32u {let world=floor(p.camera.xy)+floor(in.pos.xy);color=display_to_linear(color*lamp(world,false));}
     return ScenePixel(vec4<f32>(color,alpha),vec4<f32>(emission.rgb*alpha,emission.a));
 }
 

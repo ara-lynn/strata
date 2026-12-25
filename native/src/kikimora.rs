@@ -686,10 +686,20 @@ impl Kikimoras {
         for e in self.entities.iter().filter(|e| {
             e.visible(camera, 48.0) && e.burning > 0.0 && e.burn_fuel > 0.0 && e.mode != Mode::Dead
         }) {
-            if sources.len() < 256 {
+            // Emit from the shoulders and above the head, not only inside the
+            // opaque actor mask. Gas advection supplies the rising flame tongues.
+            for offset in [[-4.5, 5.0], [4.5, 5.0], [0.0, -3.0]] {
+                if sources.len() >= 256 {
+                    break;
+                }
                 sources.push(crate::fire::FireSource {
-                    position: [e.position[0], e.position[1] + 11.0, 6.0, 0.7],
-                    flow: [e.velocity[0] * 0.3, -24.0, 0.0, 0.0],
+                    position: [
+                        e.position[0] + offset[0],
+                        e.position[1] + offset[1],
+                        5.5,
+                        1.25,
+                    ],
+                    flow: [e.velocity[0] * 0.45, -38.0, 0.0, 0.0],
                 });
             }
             if (tick + e.id as u64).is_multiple_of(4) && sparks.len() < 2048 {

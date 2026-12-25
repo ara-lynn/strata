@@ -342,7 +342,12 @@ fn ignition_persists_without_heat_emits_sparks_and_water_extinguishes() {
     let mut sources = Vec::new();
     k.emit_effects(&mut sparks, &mut sources, [0.0; 2], 19);
     assert!(sparks.iter().any(|s| s.kind == 49 && s.vy < 0.0));
-    assert_eq!(sources.len(), 1);
+    assert_eq!(sources.len(), 3);
+    assert!(
+        sources
+            .iter()
+            .any(|s| s.position[1] < k.entities[0].position[1])
+    );
     let e = &k.entities[0];
     k.feedback(id, [e.position[0], e.position[1] + 10.5], 0.0, 1.0, 17);
     tick(&mut k, &w, &mut physics, &mut p, 17);

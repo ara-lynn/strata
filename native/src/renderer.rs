@@ -23,6 +23,8 @@ struct Params {
     fog_caves: [f32; 4],
     fog_front: [f32; 4],
     fx: [f32; 4],
+    enemy_info: [f32; 4],
+    enemies: [RenderParticle; 128],
     far_tags: [[i32; 4]; 64],
 }
 #[repr(C)]
@@ -1159,7 +1161,37 @@ impl Renderer {
         }
         self.queue
             .write_buffer(&self.post_params, 0, bytemuck::cast_slice(&post));
+        let mut enemy_upload = [RenderParticle::zeroed(); 128];
+        let mut enemy_count = 0;
+        for (index, enemy) in sim
+            .enemies
+            .entities
+            .iter()
+            .filter(|e| e.visible(camera, 28.0))
+            .take(128)
+            .enumerate()
+        {
+            enemy_upload[index] = RenderParticle {
+                data: [
+                    enemy.position[0],
+                    enemy.position[1]
+                        + strata_native::kikimora::FOOT_ADJUST[enemy.frame() as usize] as f32,
+                    62.0,
+                    enemy.sprite_code() as f32,
+                ],
+                motion: [
+                    0.0,
+                    (enemy.burning > 0.0) as u8 as f32,
+                    enemy.hurt,
+                    enemy.opacity(),
+                ],
+            };
+            enemy_count = index + 1;
+        }
+
         let p = Params {
+            enemy_info: [enemy_count as f32, 0.0, 0.0, 0.0],
+            enemies: enemy_upload,
             fx: [
                 f32::from(u8::from(!self.disable_motion_blur && !self.editor_light)),
                 self.bodies
@@ -1279,28 +1311,6 @@ impl Renderer {
             });
         }
 
-        for enemy in sim
-            .enemies
-            .entities
-            .iter()
-            .filter(|e| e.visible(camera, 28.0))
-        {
-            self.particle_upload.push(RenderParticle {
-                data: [
-                    enemy.position[0],
-                    enemy.position[1]
-                        + strata_native::kikimora::FOOT_ADJUST[enemy.frame() as usize] as f32,
-                    62.0,
-                    enemy.sprite_code() as f32,
-                ],
-                motion: [
-                    0.0,
-                    (enemy.burning > 0.0) as u8 as f32,
-                    enemy.hurt,
-                    enemy.opacity(),
-                ],
-            });
-        }
         for thread in sim
             .enemies
             .entities
