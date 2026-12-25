@@ -1322,7 +1322,7 @@ impl Physics {
             .find(|p| p.id == id)
             .ok_or_else(|| anyhow::anyhow!("missing tree"))?;
         let Some(r) = &p.raster else { return Ok(()) };
-        let mut rig = if let Some(mut rig) = saved {
+        let rig = if let Some(mut rig) = saved {
             anyhow::ensure!(
                 !rig.bones.is_empty() && rig.bones.len() <= 240,
                 "invalid skeleton size"
@@ -1348,11 +1348,24 @@ impl Physics {
         } else {
             return Ok(());
         };
+        self.install_tree_rig(id, rig)
+    }
+    fn install_tree_rig(
+        &mut self,
+        id: u32,
+        mut rig: crate::skeleton::Skeleton,
+    ) -> anyhow::Result<()> {
+        let p = self
+            .props
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("missing tree"))?;
         rig.attach_colliders(&self.scene, p.handle);
         for c in &rig.colliders {
             let collider = &mut self.scene.colliders[c.handle];
             collider.set_sensor(p.passable || collider.user_data == 1);
-            let tree = p.kind == BodyKind::Tree || !r.trunk.is_empty();
+            let tree =
+                p.kind == BodyKind::Tree || p.raster.as_ref().is_some_and(|r| !r.trunk.is_empty());
             collider.set_collision_groups(wood_groups(tree, collider.user_data != 1));
         }
         if !p.passable {
@@ -1466,11 +1479,23 @@ impl Physics {
             self.shed_leaves(id, x, y, 6.0);
         }
     }
-    pub fn make_tree(
+    pub(crate) fn make_prepared_tree(
+        &mut self,
+        tree: crate::tree_prefetch::PreparedTree,
+        root: [f32; 2],
+        foreground: bool,
+    ) -> Option<u32> {
+        self.make_tree_inner(tree.raster, root, foreground, tree.skeleton)
+    }
+    pub fn make_tree(&mut self, raster: Raster, root: [f32; 2], foreground: bool) -> Option<u32> {
+        self.make_tree_inner(raster, root, foreground, None)
+    }
+    fn make_tree_inner(
         &mut self,
         mut raster: Raster,
         root: [f32; 2],
         foreground: bool,
+        rig: Option<crate::skeleton::Skeleton>,
     ) -> Option<u32> {
         raster.infer_trunk();
         let local = [
@@ -1487,7 +1512,11 @@ impl Physics {
         for &c in self.scene.bodies[p.handle].colliders() {
             self.scene.colliders[c].set_sensor(true);
         }
-        self.enable_skeleton(id, None).ok()?;
+        if let Some(rig) = rig {
+            self.install_tree_rig(id, rig).ok()?;
+        } else {
+            self.enable_skeleton(id, None).ok()?;
+        }
         Some(id)
     }
     pub fn damage_wood(&mut self, id: u32, x: f32, y: f32, radius: f32) -> Vec<ReleasedPixel> {
@@ -1588,17 +1617,7 @@ impl Physics {
                 .angular_damping(0.5)
                 .ccd_enabled(true),
         );
-        if !raster.trunk.is_empty()
-            && !raster
-                .cells
-                .iter()
-                .enumerate()
-                .any(|(i, m)| matches!(m, 8 | 15) && raster.trunk[i] != 0)
-        {
-            for (i, m) in raster.cells.iter().enumerate() {
-                raster.trunk[i] = u8::from(matches!(m, 8 | 15));
-            }
-        }
+        raster.normalize_trunk_mask();
         let mut rects: Vec<(usize, usize, usize, usize, u8, bool)> = Vec::new();
         let mut previous: HashMap<(usize, usize, u8, bool), usize> = HashMap::new();
         for y in 0..raster.height {

@@ -126,6 +126,19 @@ impl Raster {
                     && self.trunk[yy as usize * self.width + xx as usize] != 0)
     }
     /// Compatibility for trees from saves predating explicit trunk masks.
+    pub(crate) fn normalize_trunk_mask(&mut self) {
+        if !self.trunk.is_empty()
+            && !self
+                .cells
+                .iter()
+                .enumerate()
+                .any(|(i, m)| matches!(m, 8 | 15) && self.trunk[i] != 0)
+        {
+            for (i, m) in self.cells.iter().enumerate() {
+                self.trunk[i] = u8::from(matches!(m, 8 | 15));
+            }
+        }
+    }
     pub fn infer_trunk(&mut self) {
         if !self.trunk.is_empty() {
             return;

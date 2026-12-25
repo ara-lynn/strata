@@ -36,6 +36,7 @@ fn forest() -> Simulation {
     s
 }
 pub fn run() -> Result<()> {
+    let profile = std::env::args().any(|a| a == "--profile-frames");
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     gpu.resize(1000, 800);
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -71,6 +72,9 @@ pub fn run() -> Result<()> {
             sim.physics
                 .spawn(strata_native::physics::BodyKind::Rock, 240.0, 140.0);
         }
+        if std::env::args().any(|a| a == "--no-tree-prefetch") {
+            sim.forest.set_prefetch_enabled(false);
+        }
         gpu.reset_world(sim.tick);
         let mut editor = Editor::default();
         editor.enabled = editing;
@@ -89,11 +93,15 @@ pub fn run() -> Result<()> {
             }
             sim.world.stream(sim.camera);
             sim.physics.stream_bodies(sim.camera);
+            let streamed = Instant::now();
+            let bodies_before = sim.physics.props.len();
             let aim = [sim.camera[0] + 220.0, sim.camera[1] + 150.0];
+            let stepped;
             if editing {
                 let x = sim.camera[0] as i32 + 100 + (frame % 80);
                 let y = sim.world.terrain.surface(x) + 3;
                 sim.world.set(x, y, if frame % 160 < 80 { 3 } else { 2 });
+                stepped = Instant::now();
                 gpu.synchronize_environment(&mut sim)?;
             } else {
                 while !gpu.environment_ready(&mut sim)? {
@@ -109,24 +117,56 @@ pub fn run() -> Result<()> {
                         flow: [60.0, -15.0, 0.0, 0.0],
                     });
                 }
+                stepped = Instant::now();
                 gpu.advance_environment(&mut sim)?;
             }
+            let environment = Instant::now();
             let mut ui =
                 editor_ui::build(&editor, &sim, &layout, [0.0, 0.0], "Benchmark", "", None);
             gpu.ui.prepare(&gpu.queue, &mut ui, [1000, 800], None, 0);
+            let ui_done = Instant::now();
             gpu.prepare(&sim, aim, 1.0)?;
             let prepared = begin.elapsed().as_secs_f64() * 1000.0;
+            let rendered = Instant::now();
             let cmd = gpu.draw(&view);
             gpu.submit(cmd);
             gpu.device.poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(Duration::from_secs(20)),
             })?;
+            let elapsed = begin.elapsed().as_secs_f64() * 1000.0;
+            if profile
+                && (elapsed > 25.0
+                    || stepped.duration_since(streamed).as_secs_f64() * 1000.0 > 6.0
+                    || bodies_before != sim.physics.props.len())
+            {
+                let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+                println!(
+                    "STAGES {scenario} frame={frame} x={:.1} total={elapsed:.3} stream={:.3} step={:.3} environment={:.3} ui={:.3} prepare={:.3} gpu={:.3} bodies={}->{} terrain_bytes={}",
+                    sim.camera[0],
+                    ms(begin, streamed),
+                    ms(streamed, stepped),
+                    ms(stepped, environment),
+                    ms(environment, ui_done),
+                    ms(ui_done, rendered),
+                    rendered.elapsed().as_secs_f64() * 1000.0,
+                    bodies_before,
+                    sim.physics.props.len(),
+                    gpu.terrain_upload_bytes
+                );
+            }
             if frame >= 90 {
-                total.push(begin.elapsed().as_secs_f64() * 1000.0);
+                total.push(elapsed);
                 cpu.push(prepared);
             }
             max_bodies = max_bodies.max(sim.physics.props.len());
+        }
+        if profile {
+            println!(
+                "PREFETCH {scenario}: hits={} synchronous_fallback={}",
+                sim.forest.prefetch_stats()[0],
+                sim.forest.prefetch_stats()[1]
+            );
         }
         let over = total.iter().filter(|&&v| v > 1000.0 / 60.0).count();
         let max = total.iter().copied().fold(0.0, f64::max);

@@ -7,6 +7,7 @@ use crate::{
 };
 use rapier2d::prelude::*;
 use std::collections::{HashMap, HashSet};
+#[derive(Clone, Copy)]
 pub struct TreeSite {
     pub x: i32,
     pub height: i32,
@@ -29,6 +30,9 @@ pub struct Forest {
     pub sites: Vec<TreeSite>,
     pub planted: HashSet<i32>,
     pub roots: Vec<Root>,
+    prefetch: crate::tree_prefetch::TreePrefetch,
+    prefetch_enabled: bool,
+    prefetch_candidates: Vec<TreeSite>,
 }
 impl Forest {
     pub fn new(seed: u32) -> Self {
@@ -83,9 +87,71 @@ impl Forest {
             sites,
             planted: HashSet::new(),
             roots: Vec::new(),
+            prefetch: Default::default(),
+            prefetch_enabled: true,
+            prefetch_candidates: Vec::new(),
+        }
+    }
+    pub fn set_prefetch_enabled(&mut self, enabled: bool) {
+        self.prefetch_enabled = enabled;
+        if !enabled {
+            self.prefetch = Default::default();
+        }
+    }
+    pub fn prefetch_stats(&self) -> [u64; 2] {
+        [self.prefetch.hits, self.prefetch.misses]
+    }
+    fn prefetch_trees(&mut self, world: &World, camera: [f32; 2]) {
+        self.prefetch.maintain(camera, &self.planted);
+        if !self.prefetch.has_capacity() {
+            return;
+        }
+        self.prefetch_candidates.clear();
+        self.prefetch_candidates.extend(
+            self.sites
+                .iter()
+                .filter(|site| {
+                    !self.planted.contains(&site.x)
+                        && (site.x - crate::terrain::WIDTH / 2).abs() >= 80
+                        && site.x as f32 >= camera[0] - 240.0
+                        && site.x as f32 <= camera[0] + 1050.0
+                })
+                .copied(),
+        );
+        self.prefetch_candidates.sort_unstable_by_key(|s| {
+            let x = s.x as f32;
+            (
+                (if x < camera[0] {
+                    camera[0] - x
+                } else {
+                    (x - camera[0] - 400.0).max(0.0)
+                }) as i32,
+                s.x,
+            )
+        });
+        for site in &self.prefetch_candidates {
+            let floor = world.terrain.surface(site.x);
+            if (floor as f32) < camera[1] - 40.0
+                || (floor - site.height - 40) as f32 > camera[1] + 340.0
+                || Noise(world.terrain.seed).sample(site.x as f64 * 0.0009, 81.0) <= -0.12
+            {
+                continue;
+            }
+            self.prefetch.request(crate::tree_prefetch::TreeKey {
+                x: site.x,
+                floor,
+                height: site.height,
+                seed: site.seed,
+            });
+            if !self.prefetch.has_capacity() {
+                break;
+            }
         }
     }
     pub fn populate(&mut self, world: &World, physics: &mut Physics, camera: [f32; 2]) {
+        if self.prefetch_enabled && physics.props.len() < crate::physics::MAX_BODIES {
+            self.prefetch_trees(world, camera);
+        }
         let mut made = 0;
         for site in &self.sites {
             if (site.x - crate::terrain::WIDTH / 2).abs() < 80 {
@@ -118,17 +184,22 @@ impl Forest {
                 self.planted.insert(site.x);
                 continue;
             }
-            let raster = if site.height < 80 {
-                shrub_raster(site.x, floor, site.height, site.seed)
-            } else {
-                tree_raster(site.x, floor, site.height, site.seed)
+            let key = crate::tree_prefetch::TreeKey {
+                x: site.x,
+                floor,
+                height: site.height,
+                seed: site.seed,
             };
+            let prepared = self
+                .prefetch
+                .take(key)
+                .unwrap_or_else(|| crate::tree_prefetch::PreparedTree::build(key));
             let local = [
-                site.x as f32 - raster.origin[0] as f32,
-                floor as f32 - raster.origin[1] as f32,
+                site.x as f32 - prepared.raster.origin[0] as f32,
+                floor as f32 - prepared.raster.origin[1] as f32,
             ];
             if let Some(id) =
-                physics.make_tree(raster, [site.x as f32, floor as f32], site.foreground)
+                physics.make_prepared_tree(prepared, [site.x as f32, floor as f32], site.foreground)
             {
                 self.planted.insert(site.x);
                 self.roots.push(Root {
