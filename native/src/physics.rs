@@ -2395,7 +2395,7 @@ impl Physics {
                 && tick.saturating_sub(sample.tick) <= 8
                 && (t.x - sample.x).abs() + (t.y - sample.y).abs() < 32.0
             {
-                let area = sample.area / (PX * PX);
+                let mut area = sample.area / (PX * PX);
                 let total = if let Some(r) = &p.raster {
                     r.count() as f32 / (PX * PX)
                 } else if p.kind == BodyKind::Rock {
@@ -2403,19 +2403,37 @@ impl Physics {
                 } else {
                     p.size[0] * p.size[1] / (PX * PX)
                 };
-                let fraction = (area / total).clamp(0.0, 1.0);
                 let mass = b.mass();
-                let drag = b.linvel() * (-mass * 4.0 * fraction);
-                b.add_force(
-                    Vector::new(drag.x, drag.y - area * WATER_DENSITY * GRAVITY),
-                    fraction > 0.0,
+                let partial = area > 0.0 && area < total * 0.9999;
+                let waterline = total / (2.0 * hy / PX).max(1.0 / PX);
+                // GPU feedback describes an older pose. Predict the displaced
+                // volume at this pose instead of applying an out-of-phase spring.
+                if partial {
+                    area = (area + (t.y - sample.y) / PX * waterline).clamp(0.0, total);
+                }
+                let fraction = (area / total.max(0.0001)).clamp(0.0, 1.0);
+                let stiffness = WATER_DENSITY * GRAVITY * waterline;
+                let rate = if partial {
+                    (2.8 * (stiffness / mass.max(0.001)).sqrt()).clamp(8.0, 40.0)
+                } else {
+                    8.0
+                };
+                let v = b.linvel();
+                b.set_linvel(
+                    Vector::new(
+                        v.x * (-4.0 * fraction * dt).exp(),
+                        v.y * (-rate * fraction.sqrt() * dt).exp(),
+                    ),
+                    false,
                 );
+                b.set_angvel(b.angvel() * (-24.0 * fraction.sqrt() * dt).exp(), false);
                 let moment = sample.moment - sample.area * (b.center_of_mass().x * PX - t.x);
-                b.add_torque(
-                    -moment / (PX * PX * PX) * WATER_DENSITY * GRAVITY
-                        - b.angvel() * mass * 0.2 * fraction,
-                    fraction > 0.0,
-                );
+                let torque = -moment / (PX * PX * PX) * WATER_DENSITY * GRAVITY;
+                let wake = b.is_sleeping()
+                    && ((area * WATER_DENSITY - mass).abs() > mass * 0.08
+                        || torque.abs() > mass * GRAVITY * (hx / PX) * 0.02);
+                b.add_force(Vector::new(0.0, -area * WATER_DENSITY * GRAVITY), wake);
+                b.add_torque(torque, wake);
             }
         }
         self.scene.step();

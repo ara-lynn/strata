@@ -72,3 +72,11 @@ git merge --ff-only origin/main
 ### Проверка вязкости и пузырьков
 
 `./native/run.sh test --locked --test reactive_liquids --test bubbles` проверяет лужу лавы/погружённый выход, древесину внутри лавы, движение предметов/персонажа, локальную реакцию лавы с кислотой, конечность эффектов, пузырьки и паузу. `./native/run.sh run --release --locked -- --bubble-test` проверяет вход игрока/ящика и следы выстрелов по авторитетной GPU-воде; диагностический кадр `/tmp/strata-bubbles.ppm`. `--reactive-test` также проверяет и показывает контактные эффекты (`/tmp/strata-reactive-reactions.ppm`).
+
+
+### Контакт воды, дождя и плавающих предметов
+
+- `./native/run.sh run --release --locked -- --rain-water-test`: один удар дождевой капли в GPU-воду при намеренно сухой CPU-копии; проверяет отсутствие пролёта, точный прирост 256 единиц и рябь. Кадр `/tmp/strata-rain-water.ppm`.
+- `--lava-bubble-test`: сравнивает одну и ту же частицу с эмиссией и без неё на неизменном фоне лавы. Кадр `/tmp/strata-lava-bubble-glow.ppm`.
+- `--float-rest-test`: 660 шагов всплытия ящика и наклонённой доски, затем оценка высоты и скорости в последних 120 шагах. Кадр `/tmp/strata-floating-rest.ppm`.
+- `./native/run.sh test --locked --test bubbles --test rain_contacts --test floating_rest`: распределённые источники, размер входа, течение и обход корпуса, тонкая вода, прогноз и устойчивость с задержкой. Старые карты не нужно пересоздавать.

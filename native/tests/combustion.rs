@@ -578,6 +578,7 @@ fn natural_rain_extinguishes_grass_and_tree_fires_before_the_fuel_burns() {
         })
         .collect();
     let mut weather = Weather {
+        surface: Default::default(),
         enabled: false,
         drops,
         wet_cells: Default::default(),

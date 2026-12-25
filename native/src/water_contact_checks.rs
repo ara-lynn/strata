@@ -1,0 +1,257 @@
+//! GPU regressions for forecast rain contacts and emissive lava bubbles.
+use crate::{capture, renderer::Renderer};
+use anyhow::{Result, ensure};
+use strata_native::{bubbles::Bubble, physics::Physics, simulation::Simulation, world::World};
+fn scene() -> Simulation {
+    let mut s = Simulation::new(137);
+    s.world.chunks.clear();
+    s.physics = Physics::new(20.0, 20.0);
+    s.camera = [0.0; 2];
+    s.free_camera = true;
+    s.weather.enabled = false;
+    for cy in 0..3 {
+        for cx in 0..4 {
+            let mut c = s.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.background.fill(0);
+            c.anchors.fill(0);
+            c.water.fill(0.0);
+            s.world.chunks.insert((cx, cy), c);
+        }
+    }
+    s
+}
+fn total_water(data: &[u8]) -> u64 {
+    data[..1048576 * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| u32::from_le_bytes(*v) as u64)
+        .sum()
+}
+pub fn rain() -> Result<()> {
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = scene();
+    for x in 40..350 {
+        s.world.set(x, 220, 2);
+    }
+    for y in 110..220 {
+        s.world.set(40, y, 2);
+        s.world.set(349, y, 2);
+    }
+    for y in 120..220 {
+        for x in 41..349 {
+            let (k, i) = World::location(x, y);
+            s.world.chunks.get_mut(&k).unwrap().water[i] = 1.0;
+        }
+    }
+    s.weather.drops.push(serde_json::from_value(
+        serde_json::json!({"x":180.5,"y":95.5,"vx":0.0,"vy":220.0,"life":3.0}),
+    )?);
+    gpu.synchronize_environment(&mut s)?;
+    let initial = capture::read_storage(
+        &gpu.device,
+        &gpu.queue,
+        &gpu.environment.water.buffer,
+        1048576 * 4,
+    )?;
+    let before = total_water(&initial);
+    for c in s.world.chunks.values_mut() {
+        c.water.fill(0.0);
+    }
+    let mut impact_y = -1;
+    let mut captured = false;
+    for tick in 1..=40 {
+        s.tick = tick;
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.weather
+            .step(&s.world, s.camera, tick, 12.0, &mut s.water_pours);
+        for drop in &s.weather.drops {
+            ensure!(
+                drop.y <= 120.1,
+                "rain crossed the water surface: {}",
+                drop.y
+            );
+        }
+        if let Some(p) = s.water_pours.first() {
+            impact_y = p[1];
+        }
+        gpu.advance_environment(&mut s)?;
+        if s.weather.surface.impacts > 0 && !captured {
+            let pixels = capture::read_frame(&mut gpu, &mut s, [300.0, 50.0])?;
+            capture::write_ppm("/tmp/strata-rain-water.ppm", 800, 600, &pixels)?;
+            captured = true;
+        }
+    }
+    ensure!(
+        s.weather.drops.is_empty() && s.weather.surface.impacts == 1,
+        "rain failed to collide exactly once"
+    );
+    ensure!(
+        impact_y == 120,
+        "rain volume was injected below surface: {impact_y}"
+    );
+    let final_state = capture::read_storage(
+        &gpu.device,
+        &gpu.queue,
+        &gpu.environment.water.buffer,
+        1048576 * 5 * 4,
+    )?;
+    let after = total_water(&final_state);
+    ensure!(
+        after == before + 256,
+        "rain volume incorrect: {before} -> {after}"
+    );
+    let wave = final_state[1048576 * 3 * 4..1048576 * 4 * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| f32::from_bits(u32::from_le_bytes(*v)).abs())
+        .fold(0.0, f32::max);
+    ensure!(wave > 0.0001, "rain caused no surface ripple");
+    println!(
+        "GPU RAIN WATER PASS: poisoned CPU mirror · no underwater traversal · one impact at y={impact_y} · exact +256 units · ripple {wave:.5} · /tmp/strata-rain-water.ppm"
+    );
+    Ok(())
+}
+pub fn lava_glow() -> Result<()> {
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = scene();
+    s.night = true;
+    for y in 170..210 {
+        for x in 160..220 {
+            s.world.set(x, y, 18);
+        }
+    }
+    s.bubbles.particles.push(Bubble {
+        x: 185.0,
+        y: 185.0,
+        vx: 0.0,
+        vy: -9.0,
+        life: 0.7,
+        kind: 54,
+        surface: 170.0,
+        size: 2.5,
+        age: 0.0,
+        flow: [0.0; 2],
+        seed: 19,
+        glow: 0.0,
+    });
+    let off = capture::read_frame(&mut gpu, &mut s, [300.0, 50.0])?;
+    s.bubbles.particles[0].glow = 1.0;
+    let on = capture::read_frame(&mut gpu, &mut s, [300.0, 50.0])?;
+    let mut addition = 0i64;
+    for y in 358..390 {
+        for x in 358..390 {
+            for c in 0..3 {
+                let i = (y * 800 + x) * 3 + c;
+                addition += on[i] as i64 - off[i] as i64;
+            }
+        }
+    }
+    ensure!(addition > 20, "lava bubble did not add glow: {addition}");
+    capture::write_ppm("/tmp/strata-lava-bubble-glow.ppm", 800, 600, &on)?;
+    println!(
+        "GPU LAVA BUBBLE PASS: explicit orange emission · added halo {addition} · translucent filled core · /tmp/strata-lava-bubble-glow.ppm"
+    );
+    Ok(())
+}
+pub fn floating_rest() -> Result<()> {
+    use rapier2d::prelude::Rotation;
+    use strata_native::{
+        physics::{BodyKind, PX, PhysicsStep},
+        simulation::Player,
+    };
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = scene();
+    for x in 40..350 {
+        s.world.set(x, 240, 2);
+    }
+    for y in 100..240 {
+        s.world.set(40, y, 2);
+        s.world.set(349, y, 2);
+    }
+    for y in 120..240 {
+        for x in 41..349 {
+            let (k, i) = World::location(x, y);
+            s.world.chunks.get_mut(&k).unwrap().water[i] = 1.0;
+        }
+    }
+    let crate_id = s.physics.spawn(BodyKind::Crate, 120.0, 180.0).unwrap();
+    let beam_id = s
+        .physics
+        .spawn_custom(BodyKind::Beam, 260.0, 170.0, [64.0, 8.0])
+        .unwrap();
+    let handles =
+        [crate_id, beam_id].map(|id| s.physics.props.iter().find(|p| p.id == id).unwrap().handle);
+    s.physics.scene.bodies[handles[1]].set_rotation(Rotation::new(0.16), true);
+    let mut dummy = Player {
+        x: 20.0,
+        y: 20.0,
+        vx: 0.0,
+        vy: 0.0,
+        grounded: false,
+    };
+    let mut low = [f32::MAX; 2];
+    let mut high = [f32::MIN; 2];
+    let mut speed = [0.0f32; 2];
+    gpu.synchronize_environment(&mut s)?;
+    for tick in 1..=660 {
+        s.tick = tick;
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.physics.step(
+            &s.world,
+            &mut dummy,
+            PhysicsStep {
+                camera: s.camera,
+                direction: 0.0,
+                jump: false,
+                free_camera: true,
+                tick,
+                dt: 1.0 / 60.0,
+            },
+        );
+        gpu.advance_environment(&mut s)?;
+        if tick > 540 {
+            for (i, &h) in handles.iter().enumerate() {
+                let b = &s.physics.scene.bodies[h];
+                let y = b.translation().y * PX;
+                low[i] = low[i].min(y);
+                high[i] = high[i].max(y);
+                speed[i] = speed[i].max(b.linvel().y.abs() * PX);
+            }
+        }
+    }
+    for i in 0..2 {
+        ensure!(
+            high[i] - low[i] < 2.0 && speed[i] < 8.0,
+            "wood keeps bouncing: item={i}, y={}..{}, speed={}",
+            low[i],
+            high[i],
+            speed[i]
+        );
+        ensure!(
+            low[i] > 110.0 && high[i] < 135.0,
+            "wood failed to rise to surface: {}..{}",
+            low[i],
+            high[i]
+        );
+    }
+    let pixels = capture::read_frame(&mut gpu, &mut s, [300.0, 50.0])?;
+    capture::write_ppm("/tmp/strata-floating-rest.ppm", 800, 600, &pixels)?;
+    println!(
+        "GPU FLOAT REST PASS: crate and tilted beam · 660 fixed ticks · final ranges {:?} · speeds {speed:?} · /tmp/strata-floating-rest.ppm",
+        [high[0] - low[0], high[1] - low[1]]
+    );
+    Ok(())
+}

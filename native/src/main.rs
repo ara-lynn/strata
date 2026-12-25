@@ -36,6 +36,7 @@ mod surface;
 mod surface_checks;
 mod water;
 mod water_checks;
+mod water_contact_checks;
 mod water_edge_checks;
 mod water_pass_checks;
 mod wave_checks;
@@ -1293,6 +1294,15 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--atmosphere-test") {
         return atmosphere_test();
+    }
+    if std::env::args().any(|a| a == "--float-rest-test") {
+        return water_contact_checks::floating_rest();
+    }
+    if std::env::args().any(|a| a == "--rain-water-test") {
+        return water_contact_checks::rain();
+    }
+    if std::env::args().any(|a| a == "--lava-bubble-test") {
+        return water_contact_checks::lava_glow();
     }
     if std::env::args().any(|a| a == "--bubble-test") {
         return bubble_checks::run();

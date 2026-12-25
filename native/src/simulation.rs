@@ -1069,6 +1069,7 @@ impl Simulation {
         }
         self.particle_index.rebuild(&self.physics);
         let contacts = self.particle_index.contacts(&self.physics);
+        self.bubbles.deflect(&self.world, &contacts, dt);
         self.leaf_water
             .prepare(&self.grains, &self.sparks, self.camera, self.tick);
         for spark in &mut self.sparks {

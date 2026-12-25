@@ -1246,10 +1246,14 @@ impl Renderer {
             }
         }
         for b in &sim.bubbles.particles {
-            self.particle_upload.push(RenderParticle::new(
-                [b.x, b.y, b.kind as f32, b.life],
-                [b.vx, b.vy],
-            ));
+            let mut particle = RenderParticle::new([b.x, b.y, b.kind as f32, b.life], [b.vx, b.vy]);
+            particle.motion[3] = b.glow;
+            particle.motion[2] = (b.size * (1.0 + b.age * 0.10)).clamp(1.0, 3.0);
+            self.bloom.active |= !self.disable_bloom
+                && b.kind == 54
+                && b.glow > 0.0
+                && glow_catalog.definition(18).glow.intensity > 0.0;
+            self.particle_upload.push(particle);
         }
         for s in &sim.shots {
             self.particle_upload.push(RenderParticle::new(

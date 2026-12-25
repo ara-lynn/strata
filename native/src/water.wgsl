@@ -112,7 +112,7 @@ fn pour(@builtin(global_invocation_id) id:vec3<u32>) {
     let i=index(pos);var v=water[i];
     for(var n=0u;n<p.mode.w;n++){
         let source=pours[n];let d=pos-source.xy;
-        if dot(vec2<f32>(d),vec2<f32>(d))<=f32(source.z*source.z){if source.w<0 {v-=min(v,u32(-source.w));} else if !solid(pos) {v+=min(u32(source.w),UNIT-min(UNIT,v));}}
+        if dot(vec2<f32>(d),vec2<f32>(d))<=f32(source.z*source.z){if source.w<0 {v-=min(v,u32(-source.w));} else if !solid(pos) {let capacity=select(UNIT,MAX_PRESSURE,source.w<=512);v+=min(u32(source.w),capacity-min(capacity,v));}}
     }
     water[i]=v;
 }
@@ -267,6 +267,8 @@ fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
         let profile=exp(-d*d*0.5)-0.5*exp(-d*d*0.125);
         h+=impact.z*profile*2.0*sign(impact.w)/f32(max(1u,p.extra.y));
     }
+    for(var n=0u;n<p.mode.w;n++){let source=pours[n];if source.z!=0||source.w<=0||source.w>512||abs(f32(pos.y-source.y))>2.0{continue;}
+        let d=f32(pos.x-source.x)/1.6;h+=0.055*(exp(-d*d*0.5)-0.5*exp(-d*d*0.125))/f32(max(1u,p.extra.y));}
     h=clamp(h,-4.0,4.0);v=clamp(v,-100.0,100.0);
     if abs(h)<0.0001&&abs(v)<0.0001 {h=0.0;v=0.0;}
     water[FIELD*3u+i]=bitcast<u32>(h);water[FIELD*4u+i]=bitcast<u32>(v);

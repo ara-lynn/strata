@@ -459,6 +459,7 @@ impl Snapshot {
         s.scenery = self.scenery;
         s.vegetation = self.vegetation;
         s.weather = self.weather;
+        s.weather.reset_transient();
         s.tick = self.tick;
         s.hp = self.hp;
         s.breath = self.breath;

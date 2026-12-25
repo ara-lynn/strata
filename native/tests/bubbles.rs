@@ -122,3 +122,76 @@ fn bubble_budget_stays_bounded_under_many_emissions() {
     }
     assert_eq!(b.particles.len(), strata_native::bubbles::LIMIT);
 }
+#[test]
+fn body_bubbles_span_the_footprint_and_entry_bubbles_are_larger() {
+    use rapier2d::prelude::Vector;
+    use strata_native::physics::{BodyKind, PX, Physics};
+    let w = pool(0);
+    let mut p = Physics::new(20.0, 20.0);
+    let id = p.spawn(BodyKind::Crate, 55.0, 45.0).unwrap();
+    let h = p.props.iter().find(|p| p.id == id).unwrap().handle;
+    p.scene.bodies[h].set_linvel(Vector::new(0.0, 180.0 / PX), true);
+    let mut b = Bubbles::default();
+    b.begin_tick(&w, [0.0; 2], 3, 1.0 / 60.0);
+    b.bodies(&w, &p, None, 3);
+    assert!(b.particles.len() >= 3);
+    assert!(
+        b.particles.iter().any(|q| (q.x - 55.0).abs() < 3.0),
+        "bubbles only follow side rails"
+    );
+    let entry = b.particles.iter().map(|q| q.size).sum::<f32>() / b.particles.len() as f32;
+    p.scene.bodies[h].set_translation(Vector::new(55.0 / PX, 80.0 / PX), true);
+    b.particles.clear();
+    b.begin_tick(&w, [0.0; 2], 60, 1.0 / 60.0);
+    b.bodies(&w, &p, None, 60);
+    let submerged = b.particles.iter().map(|q| q.size).sum::<f32>() / b.particles.len() as f32;
+    assert!(
+        entry > submerged * 1.3,
+        "entry={entry}, submerged={submerged}"
+    );
+}
+#[test]
+fn bubbles_follow_fluid_flow_and_slide_under_a_body() {
+    use strata_native::physics::{BodyKind, Physics};
+    let mut w = pool(0);
+    for c in w.chunks.values_mut() {
+        c.water_on_gpu = true;
+    }
+    let mut positions = vec![];
+    for flow in [-30.0, 30.0] {
+        let mut b = Bubbles::default();
+        b.begin_tick(&w, [0.0; 2], 1, 1.0 / 60.0);
+        b.request(&w, [50.0, 90.0], [0.0; 2], 1);
+        let id = b.probes[0][2] as u32;
+        b.feedback_flow(id, 1.0, 50.0, [flow, 0.0]);
+        for tick in 2..=16 {
+            b.begin_tick(&w, [0.0; 2], tick, 1.0 / 60.0);
+        }
+        positions.push(b.particles[0].x);
+    }
+    assert!(positions[1] - positions[0] > 0.5);
+    let w = pool(0);
+    let mut p = Physics::new(20.0, 20.0);
+    p.spawn(BodyKind::Crate, 80.0, 75.0).unwrap();
+    let mut b = Bubbles::default();
+    b.begin_tick(&w, [0.0; 2], 1, 1.0 / 60.0);
+    b.request(&w, [80.0, 83.5], [0.0; 2], 1);
+    b.deflect(&w, &p, 1.0 / 60.0);
+    assert!(!b.particles.is_empty());
+    assert!(b.particles[0].vx.abs() >= 12.0);
+    assert!(!p.point_solid(b.particles[0].x, b.particles[0].y));
+}
+#[test]
+fn a_rotating_submerged_body_releases_bubbles_without_linear_motion() {
+    use strata_native::physics::{BodyKind, Physics};
+    let w = pool(0);
+    let mut p = Physics::new(20.0, 20.0);
+    let id = p.spawn(BodyKind::Crate, 55.0, 80.0).unwrap();
+    let h = p.props.iter().find(|p| p.id == id).unwrap().handle;
+    p.scene.bodies[h].set_angvel(3.0, true);
+    let mut b = Bubbles::default();
+    b.begin_tick(&w, [0.0; 2], 3, 1.0 / 60.0);
+    b.bodies(&w, &p, None, 3);
+    assert!(!b.particles.is_empty());
+    assert!(b.particles.iter().any(|q| q.vx.abs() > 1.0));
+}

@@ -28,6 +28,7 @@ fn rain(p: &Physics, wind: f32) -> Vec<[i32; 4]> {
     index.rebuild(p);
     let contacts = index.contacts(p);
     let mut weather = Weather {
+        surface: Default::default(),
         enabled: false,
         wet_cells: Default::default(),
         drops: vec![drop_at(180.5, 20.0, wind * 1.3, 220.0)],
@@ -100,6 +101,7 @@ fn rain_ignores_other_planes_and_disabled_physics_but_hits_actor_plane_rocks() {
 #[test]
 fn rain_mesh_append_reuses_destination_and_matches_legacy_output() {
     let w = Weather {
+        surface: Default::default(),
         enabled: false,
         wet_cells: Default::default(),
         drops: vec![
@@ -112,4 +114,46 @@ fn rain_mesh_append_reuses_destination_and_matches_legacy_output() {
     w.write_pixels([0.0; 2], &mut appended);
     assert_eq!(&appended[1..], legacy);
     assert_eq!(legacy.len(), 3);
+}
+#[test]
+fn rain_stops_at_a_thin_water_surface_and_injects_volume_there() {
+    let mut w = world();
+    for x in 40..180 {
+        w.set(x, 61, 2);
+        let (k, i) = World::location(x, 60);
+        w.chunks.get_mut(&k).unwrap().water[i] = 1.0;
+    }
+    let mut weather = Weather {
+        enabled: false,
+        drops: vec![drop_at(80.5, 58.5, 0.0, 220.0)],
+        ..Default::default()
+    };
+    let mut pours = vec![];
+    weather.step(&w, [0.0; 2], 1, 0.0, &mut pours);
+    assert!(weather.drops.is_empty());
+    assert_eq!(weather.surface.impacts, 1);
+    assert_eq!(pours, vec![[80, 60, 0, 256]]);
+    assert!(!weather.surface.splashes.is_empty());
+}
+#[test]
+fn gpu_rain_waits_for_authoritative_forecast_instead_of_using_stale_cpu_water() {
+    let mut w = world();
+    for c in w.chunks.values_mut() {
+        c.water_on_gpu = true;
+        c.water.fill(1.0);
+    }
+    let mut weather = Weather {
+        enabled: false,
+        drops: vec![drop_at(80.5, 58.5, 0.0, 220.0)],
+        ..Default::default()
+    };
+    let mut pours = vec![];
+    weather.step(&w, [0.0; 2], 1, 0.0, &mut pours);
+    assert_eq!(weather.drops[0].y, 58.5);
+    assert!(pours.is_empty());
+    let id = weather.surface.probes[0][2] as u32;
+    weather.surface.feedback(id, true, [80.5, 60.0], 1);
+    weather.step(&w, [0.0; 2], 3, 0.0, &mut pours);
+    assert!(weather.drops.is_empty());
+    assert_eq!(pours, vec![[80, 60, 0, 256]]);
 }

@@ -120,6 +120,11 @@ pub fn run() -> Result<()> {
         life: 0.7,
         kind: 53,
         surface: 120.0,
+        size: 2.0,
+        age: 0.0,
+        flow: [0.0; 2],
+        seed: 1,
+        glow: 0.0,
     });
     let filled = capture::read_frame(&mut gpu, &mut s, [320.0, 60.0])?;
     let changed = filled
