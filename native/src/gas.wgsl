@@ -59,7 +59,7 @@ fn query(@builtin(global_invocation_id) id:vec3<u32>){
         for(var n=0;n<=steps;n++){let q=world+vec2<i32>(round(vec2<f32>(f32(dx),f32(dy))*f32(n)/f32(max(1,steps))));
             if !loaded(q)||blocked(q){break;}let volume=wet(q);
             if volume>0.05 {point=vec2<f32>(q)+vec2<f32>(0.5,1.0-min(1.0,volume));
-                for(var up=0;up<=32;up++){let t=q-vec2<i32>(0,up);if !loaded(t)||blocked(t){break;}let v=wet(t);if v>0.05&&wet(t-vec2<i32>(0,1))<0.05 {var wave=bitcast<f32>(water[3145728u+wi(t)]);for(var depth=1;depth<=6;depth++){if blocked(t+vec2<i32>(0,depth)){wave*=smoothstep(0.0,5.0,f32(depth-1));break;}}point.y=f32(t.y)+1.0-min(1.0,v)+wave;break;}}
+                for(var up=0;up<=32;up++){let t=q-vec2<i32>(0,up);if !loaded(t)||blocked(t){break;}let v=wet(t);if v>0.05&&wet(t-vec2<i32>(0,1))<0.05 {var wave=bitcast<f32>(water[3145728u+wi(t)]);for(var depth=1;depth<=12;depth++){if blocked(t+vec2<i32>(0,depth)){let bed=f32(depth-1);wave=clamp(wave,-bed,bed)*smoothstep(0.0,11.0,bed);break;}}point.y=f32(t.y)+1.0-min(1.0,v)+wave;break;}}
                 hit=true;break;}}
         feedback[id.x]=vec4<f32>(select(0.0,1.0,hit),point,0);return;
     }
@@ -74,7 +74,7 @@ fn query(@builtin(global_invocation_id) id:vec3<u32>){
             for(var d=0;d<=64;d++){let q=column-vec2<i32>(0,d);if !loaded(q)||textureLoad(materials,q%1024,0).r!=0u{break;}
                 if blocked(q)||blocked(q-vec2<i32>(0,1)){continue;}
                 let volume=wet(q);if volume>0.05&&wet(q-vec2<i32>(0,1))<0.05 {var wave=bitcast<f32>(water[3145728u+wi(q)]);
-                    for(var depth=1;depth<=6;depth++){if blocked(q+vec2<i32>(0,depth)){wave*=smoothstep(0.0,5.0,f32(depth-1));break;}}
+                    for(var depth=1;depth<=12;depth++){if blocked(q+vec2<i32>(0,depth)){let bed=f32(depth-1);wave=clamp(wave,-bed,bed)*smoothstep(0.0,11.0,bed);break;}}
                     let h=f32(q.y)+1.0-min(1.0,volume)+wave;if surface<0.0||h<surface{surface=h;}break;}}
         }
         var flow=vec2<f32>(0);if loaded(world){let at=wi(world);flow=vec2<f32>(bitcast<f32>(water[1048576u+at]),bitcast<f32>(water[2097152u+at]));}
@@ -88,10 +88,10 @@ fn query(@builtin(global_invocation_id) id:vec3<u32>){
     }
     if probes[id.x].w==1 {
         var surface=-1.0;var distance=1e6;
-        for(var y=-12;y<=8;y++) {let q=world+vec2<i32>(0,y);let volume=wet(q);
+        for(var y=-12;y<=12;y++) {let q=world+vec2<i32>(0,y);let volume=wet(q);
             if volume>0.02&&wet(q-vec2<i32>(0,1))<0.02&&!blocked(q) {
                 var wave=bitcast<f32>(water[3145728u+wi(q)]);
-                for(var depth=1;depth<=6;depth++){if blocked(q+vec2<i32>(0,depth)){wave*=smoothstep(0.0,5.0,f32(depth-1));break;}}
+                for(var depth=1;depth<=12;depth++){if blocked(q+vec2<i32>(0,depth)){let bed=f32(depth-1);wave=clamp(wave,-bed,bed)*smoothstep(0.0,11.0,bed);break;}}
                 let h=f32(q.y)+1.0-clamp(volume,0.0,1.0)+wave;let d=abs(h-f32(world.y));if d<distance {distance=d;surface=h;}
             }
         }

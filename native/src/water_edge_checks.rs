@@ -11,7 +11,7 @@ fn row_equal(a: &[u8], b: &[u8], y: usize) -> bool {
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     gpu.debug_water_coverage = true;
-    for depth in [1, 2, 4, 6] {
+    for depth in [1, 2, 4, 6, 10, 14] {
         gpu.reset_world(0);
         let mut s = Simulation::new(137);
         s.world.chunks.clear();
@@ -45,7 +45,7 @@ pub fn run() -> Result<()> {
             }
         }
         let reference = capture::read_frame(&mut gpu, &mut s, [350.0, 1100.0])?;
-        for height in [-3.0f32, 3.0] {
+        for height in [-10.0f32, -3.0, 3.0, 10.0] {
             for x in 96..288 {
                 let (k, i) = World::location(x, 1200 - depth);
                 let slot = k.1.rem_euclid(8) * 8 + k.0.rem_euclid(8);
@@ -73,7 +73,7 @@ pub fn run() -> Result<()> {
         }
     }
     println!(
-        "GPU WATER EDGE PASS: 1/2/4/6px pools · ±3px waves · bed pixels exact · free surface still ripples"
+        "GPU WATER EDGE PASS: 1/2/4/6/10/14px pools · ±3/10px waves · bed pixels exact · free surface still ripples"
     );
     Ok(())
 }

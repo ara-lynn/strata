@@ -75,12 +75,12 @@ fn surface_wave_height(pos:vec2<i32>)->f32 {
     if cell(pos).r!=0u{return 0.0;}
     let wet=liquid(pos);
     if wet<0.01 {
-        var nearby=false;for(var d=1;d<=6;d++){if liquid(pos+vec2<i32>(0,d))>=0.01{nearby=true;break;}}
+        var nearby=false;for(var d=1;d<=12;d++){if liquid(pos+vec2<i32>(0,d))>=0.01{nearby=true;break;}}
         if !nearby{return 0.0;}
     }
-    if wet>0.99&&liquid(pos-vec2<i32>(0,6))>0.99{return 0.0;}
+    if wet>0.99&&liquid(pos-vec2<i32>(0,12))>0.99{return 0.0;}
     var up=true;var down=true;
-    for(var offset=0;offset<=12;offset++) {
+    for(var offset=0;offset<=24;offset++) {
         let dy=select(-(offset+1)/2,offset/2,offset%2==0);
         if (dy<0&&!up)||(dy>0&&!down){continue;}
         let q=pos+vec2<i32>(0,dy);
@@ -100,8 +100,8 @@ fn water_density(pos:vec2<i32>)->f32 {
     if abs(h)<0.001{return water_density_base(pos);}
     // Pin the wetted bottom and taper only the free-surface reconstruction.
     // Shifting an entire shallow column sampled solid ground and opened holes.
-    for(var depth=1;depth<=6;depth++) {
-        if cell(pos+vec2<i32>(0,depth)).r!=0u {h*=smoothstep(0.0,5.0,f32(depth-1));break;}
+    for(var depth=1;depth<=12;depth++) {
+        if cell(pos+vec2<i32>(0,depth)).r!=0u {let bed=f32(depth-1);h=clamp(h,-bed,bed)*smoothstep(0.0,11.0,bed);break;}
     }
     if abs(h)<0.001{return water_density_base(pos);}
     let y=f32(pos.y)-h;let q=vec2<i32>(pos.x,i32(floor(y)));

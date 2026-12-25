@@ -69,7 +69,7 @@ fn waves(gpu: &Renderer) -> Result<Vec<f32>> {
         .map(|b| f32::from_le_bytes(*b))
         .collect();
     ensure!(
-        out.iter().all(|h| h.is_finite() && h.abs() <= 4.001),
+        out.iter().all(|h| h.is_finite() && h.abs() <= 10.001),
         "unstable surface-wave state"
     );
     Ok(out)
@@ -134,13 +134,30 @@ pub fn run() -> Result<()> {
         let impact = waves(&gpu)?;
         let initial_peak = peak(&impact, 140, 180);
         ensure!(
-            initial_peak > if object { 1.8 } else { 0.1 },
+            initial_peak > if object { 5.0 } else { 0.1 },
             "no wave from water entry: object={object}, peak={initial_peak}"
         );
         ensure!(
             peak(&impact, 60, 90) < 0.001,
             "wave appeared far from impact instantly"
         );
+        if object {
+            let crest = (140..184)
+                .map(|x| at(&impact, x, 130))
+                .fold(0.0f32, f32::min);
+            ensure!(crest < -5.0, "impact has no raised shoulder: {crest}");
+            gpu.debug_water_coverage = true;
+            let geometry = capture::read_frame(&mut gpu, &mut s, [300.0, 100.0])?;
+            gpu.debug_water_coverage = false;
+            let raised = (138..184).filter(|&x| !(151..169).contains(&x)).any(|x| {
+                let i = (124 * 2 * 800 + x * 2) * 3;
+                geometry[i] > 120
+            });
+            ensure!(
+                raised,
+                "wave field does not visibly lift water at least 6 pixels"
+            );
+        }
         let impact_image = capture::read_frame(&mut gpu, &mut s, [300.0, 100.0])?;
         capture::write_ppm(
             if object {
