@@ -177,10 +177,14 @@ fn relief_light(world:vec2<f32>,normal:vec3<f32>,back:bool,contour:f32,shoulder:
     let aim=normalize(p.aim.xy-source+vec2<f32>(0.001));
     let cone=smoothstep(0.78,0.96,dot(normalize(delta+vec2<f32>(0.001)),aim));
     var strength=exp(-distance/72.0)*0.95+cone*exp(-distance/145.0)*1.5;
-    var blocked=0.0;
-    for(var i=1;i<25;i++){let probe=vec2<i32>(source+delta*f32(i)/25.0);blocked+=optical_density(probe)*distance/25.0;}
     let cave=cave_depth(world);let player_depth=smoothstep(0.0,1.0,p.motion.w);
-    strength*=exp(-blocked)*player_depth;
+    // Above ground the player's cave light has exactly zero contribution.
+    // Diagnostic flag (motion.z >= 2) retains the original 24-sample path.
+    if player_depth>0.0||p.motion.z>=2.0 {
+        var blocked=0.0;
+        for(var i=1;i<25;i++){let probe=vec2<i32>(source+delta*f32(i)/25.0);blocked+=optical_density(probe)*distance/25.0;}
+        strength*=exp(-blocked)*player_depth;
+    }else{strength=0.0;}
     let rock_ambient=select(mix(0.065,0.19,player_depth),0.045,back);
     let ambient=mix(mix(0.8,0.18,p.player.z),rock_ambient,cave);
     var result=vec3<f32>(ambient);

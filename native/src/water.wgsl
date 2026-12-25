@@ -34,9 +34,15 @@ fn stamp(@builtin(global_invocation_id) id:vec3<u32>) {
     let ii=index(pos);var occupied=0u;var kick=vec2<f32>(0);
     var v=old_velocity(pos)*0.68+(old_velocity(pos+vec2<i32>(1,0))+old_velocity(pos-vec2<i32>(1,0))+old_velocity(pos+vec2<i32>(0,1))+old_velocity(pos-vec2<i32>(0,1)))*0.065;
 
-    for(var n=0u;n<p.extra.x;n++){
+    if p.extra.x>0u {
+    let tile=id.xy/32u;let header=(tile.y*16u+tile.x)*2u;
+    let full=(p.extra.z&2u)!=0u;
+    let start=u32(pours[64u+header/4u][header%4u]);
+    let count=select(u32(pours[64u+(header+1u)/4u][(header+1u)%4u]),p.extra.x,full);
+    for(var j=0u;j<count;j++){
+        var n=j;if !full{let at=start+j;n=u32(pours[64u+at/4u][at%4u]);}
         let b=rigids[n];if rigid_inside(b,vec2<f32>(pos)+vec2<f32>(0.5)){occupied=1u;if dynamic_mask[ii]==0u&&water[ii]>0u&&b.motion.y>60.0&&max(liquid(vec2<i32>(b.pose.xy+vec2<f32>(-b.details.y-9.0,-b.details.z-2.0))),liquid(vec2<i32>(b.pose.xy+vec2<f32>(b.details.y+9.0,-b.details.z-2.0))))<0.1 {let side=select(-1.0,1.0,f32(pos.x)>b.pose.x);let size=min(1.4,sqrt(b.shape.x*b.shape.y)/20.0);let energy=clamp(b.motion.y*size,0.0,260.0);kick=vec2<f32>(side*energy*0.8+b.motion.x*0.3,-energy*1.1);}break;}
-    }dynamic_mask[ii]=occupied;
+    }}dynamic_mask[ii]=occupied;
     if p.extra.y>0u{v=(v+kick)*exp(-f32(p.extra.y)*0.025);if textureLoad(materials,pos%1024,0).r!=0u{v=vec2<f32>(0);}water[FIELD+ii]=bitcast<u32>(v.x);water[FIELD*2u+ii]=bitcast<u32>(v.y);}
 
 }
@@ -55,7 +61,7 @@ var<workgroup> hydro_wet:array<u32,64>;
 @compute @workgroup_size(64)
 fn buoyancy(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
     let n=group.x;let b=rigids[n];
-    let candidate=p.extra.z!=0u||(b.motion.w>0.0&&b.details.w<0.5);
+    let candidate=(p.extra.z&1u)!=0u||(b.motion.w>0.0&&b.details.w<0.5);
     let top=i32(floor(b.pose.y-b.details.z))-1;
     let rows=u32(max(0,i32(ceil(b.pose.y+b.details.z))+2-top));
     var wet_count=0u;
@@ -112,12 +118,19 @@ fn pour(@builtin(global_invocation_id) id:vec3<u32>) {
 }
 @compute @workgroup_size(8,8)
 fn exchange(@builtin(global_invocation_id) id:vec3<u32>) {
-    let a=p.rect.xy+vec2<i32>(id.xy);
-    if any(a>=p.rect.zw)||!valid(a){return;}
     let vertical=p.mode.x==0u;let stride=i32(p.mode.y);
+    var offset=vec2<i32>(id.xy);
+    if (p.extra.z&4u)==0u {
+        let i=select(offset.x,offset.y,vertical);
+        // Strides are powers of two; avoid integer division in every active lane.
+        let mapped=i+(i& ~(stride-1))+stride*i32(p.mode.z);
+        if vertical{offset.y=mapped;}else{offset.x=mapped;}
+    }
+    let a=p.rect.xy+offset;
+    if any(a>=p.rect.zw)||!valid(a){return;}
     let axis=select(a.x,a.y,vertical);
     // Each invocation owns an exclusive pair, including for wide pressure exchange.
-    if ((axis+stride*i32(p.mode.z))%(stride*2))>=stride{return;}
+    if (p.extra.z&4u)!=0u&&((axis+stride*i32(p.mode.z))%(stride*2))>=stride{return;}
     let b=a+select(vec2<i32>(stride,0),vec2<i32>(0,stride),vertical);
     if any(b>=p.rect.zw)||!valid(b){return;}
     let ia=index(a);let ib=index(b);let va=water[ia];let vb=water[ib];
@@ -265,7 +278,7 @@ fn buoyancy_serial(@builtin(global_invocation_id) id:vec3<u32>) {
     let n=id.x;if n>=p.extra.x{return;}
     let b=rigids[n];
     // Fixed cliffs still displace water, but cannot receive buoyant forces.
-    if p.extra.z==0u&&(b.motion.w<=0.0||b.details.w>0.5){hydro[n]=vec4<f32>(0);return;}
+    if (p.extra.z&1u)==0u&&(b.motion.w<=0.0||b.details.w>0.5){hydro[n]=vec4<f32>(0);return;}
     var area=0.0;var moment=0.0;
     let nx=u32(ceil(b.shape.x*0.5));let ny=u32(ceil(b.shape.y*0.5));
     for(var yy=0u;yy<ny;yy++){for(var xx=0u;xx<nx;xx++){

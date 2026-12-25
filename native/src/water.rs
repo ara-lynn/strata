@@ -37,6 +37,9 @@ type Snapshot = (Key, std::result::Result<Vec<u32>, String>);
 type HydroResult = (u64, std::result::Result<Vec<FluidSample>, String>);
 pub struct GpuWater {
     pub reference_fixed_buoyancy: bool,
+    pub(crate) reference_full_stamp: bool,
+    pub(crate) reference_full_exchange: bool,
+    tiles: strata_native::water_tiles::WaterTiles,
     pub buffer: wgpu::Buffer,
     pub tags: wgpu::Buffer,
     pub dynamic_mask: wgpu::Buffer,
@@ -88,7 +91,9 @@ impl GpuWater {
         let dynamic_mask = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rigid body water mask"),
             size: TILE_BYTES * SLOTS as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let hydro = device.create_buffer(&wgpu::BufferDescriptor {
@@ -124,8 +129,8 @@ impl GpuWater {
             mapped_at_creation: false,
         });
         let pours = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("water brush commands"),
-            size: 64 * 16,
+            label: Some("water brush and body tile lists"),
+            size: 64 * 16 + strata_native::water_tiles::GPU_WORDS as u64 * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -263,6 +268,9 @@ impl GpuWater {
         let (tx, rx) = mpsc::channel();
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
+            reference_full_stamp: false,
+            reference_full_exchange: false,
+            tiles: Default::default(),
             reference_fixed_buoyancy: false,
             buffer,
             tags,
@@ -495,6 +503,14 @@ impl GpuWater {
             (camera[0] as i32 + 432).div_euclid(32) * 32,
             (camera[1] as i32 + 332).div_euclid(32) * 32,
         ];
+        if !self.reference_full_stamp && !bodies.is_empty() {
+            self.tiles.update(bodies, [self.rect[0], self.rect[1]]);
+            queue.write_buffer(
+                &self.pours,
+                64 * 16,
+                bytemuck::cast_slice(&self.tiles.words),
+            );
+        }
         self.queued_pours.append(pours);
         self.queued_pours.truncate(64);
         self.pour_count = self.queued_pours.len() as u32;
@@ -513,7 +529,9 @@ impl GpuWater {
             data[i * 256 + 32..i * 256 + 48].copy_from_slice(bytemuck::cast_slice(&[
                 bodies.len() as u32,
                 self.desired_tick.saturating_sub(self.last_tick).min(8) as u32,
-                u32::from(self.reference_fixed_buoyancy),
+                u32::from(self.reference_fixed_buoyancy)
+                    | (u32::from(self.reference_full_stamp) << 1)
+                    | (u32::from(self.reference_full_exchange) << 2),
                 u32::from(player.is_some()) | (u32::from(rising_start) << 1),
             ]));
         }
@@ -577,9 +595,22 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.pipeline);
             for _ in 0..4 {
-                for bind in &self.bind {
+                for (phase, bind) in self.bind.iter().enumerate() {
                     pass.set_bind_group(0, bind, &[]);
-                    pass.dispatch_workgroups(gx, gy, 1);
+                    let compact = !self.reference_full_exchange;
+                    let width = (self.rect[2] - self.rect[0]) as u32
+                        / if compact && SCHEDULE[phase][0] == 1 {
+                            2
+                        } else {
+                            1
+                        };
+                    let height = (self.rect[3] - self.rect[1]) as u32
+                        / if compact && SCHEDULE[phase][0] == 0 {
+                            2
+                        } else {
+                            1
+                        };
+                    pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
                 }
             }
         }
@@ -792,6 +823,9 @@ impl GpuWater {
         self.pour_count = 0;
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&self.buffer, 0, None);
+        // A previous world's occupancy must not suppress entry kicks in a fresh
+        // scene that advances before its first paused synchronization.
+        encoder.clear_buffer(&self.dynamic_mask, 0, None);
         queue.submit([encoder.finish()]);
     }
     /// Explicit checkpoint for tests/future saves. The interactive path never waits.

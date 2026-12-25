@@ -57,6 +57,7 @@ pub struct Renderer {
     pub editor_light: bool,
     pub reference_objects: bool,
     pub reference_shading: bool,
+    pub(crate) reference_player_shadows: bool,
     virtual_view: wgpu::TextureView,
     bind: wgpu::BindGroup,
     uniform: wgpu::Buffer,
@@ -659,6 +660,7 @@ impl Renderer {
             editor_light: false,
             reference_objects: false,
             reference_shading: false,
+            reference_player_shadows: false,
             device,
             queue,
             surface,
@@ -1076,7 +1078,12 @@ impl Renderer {
             motion: [
                 sim.player.vx,
                 sim.player.vy,
-                if sim.player.grounded { 1.0 } else { 0.0 },
+                f32::from(u8::from(sim.player.grounded))
+                    + if self.reference_player_shadows {
+                        2.0
+                    } else {
+                        0.0
+                    },
                 ((sim.player.y - sim.world.terrain.surface(sim.player.x as i32) as f32 + 8.0)
                     / 24.0)
                     .clamp(0.0, 1.0),

@@ -38,6 +38,12 @@ fn forest() -> Simulation {
 pub fn run() -> Result<()> {
     let profile = std::env::args().any(|a| a == "--profile-frames");
     let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let reference_all = std::env::args().any(|a| a == "--reference-frame-work");
+    let reference_water =
+        reference_all || std::env::args().any(|a| a == "--reference-water-passes");
+    gpu.reference_player_shadows = reference_all;
+    gpu.environment.water.reference_full_stamp = reference_water;
+    gpu.environment.water.reference_full_exchange = reference_water;
     gpu.resize(1000, 800);
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("whole-frame benchmark"),

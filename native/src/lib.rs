@@ -66,3 +66,5 @@ pub mod catalog;
 mod tree_prefetch;
 
 pub mod glow;
+
+pub mod water_tiles;

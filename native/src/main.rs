@@ -20,6 +20,7 @@ mod gas;
 mod gas_checks;
 mod glow_checks;
 mod layer_checks;
+mod light_pass_checks;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 mod outcrop_checks;
@@ -29,6 +30,7 @@ mod surface;
 mod surface_checks;
 mod water;
 mod water_checks;
+mod water_pass_checks;
 mod wave_checks;
 use anyhow::Result;
 use app_storage::{MapAction, MapRequest, Storage};
@@ -1288,6 +1290,9 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--glow-test") {
         return glow_checks::run();
     }
+    if std::env::args().any(|a| a == "--light-pass-test") {
+        return light_pass_checks::run();
+    }
     if std::env::args().any(|a| a == "--light-test") {
         return light_test();
     }
@@ -1308,6 +1313,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();
+    }
+    if std::env::args().any(|a| a == "--water-pass-test") {
+        return water_pass_checks::run();
     }
     if std::env::args().any(|a| a == "--water-test") {
         return water_checks::run();
