@@ -280,3 +280,110 @@ fn walking_direction_matches_left_facing_source_art() {
         assert_eq!(e.velocity[0] > 0.0, right);
     }
 }
+
+#[test]
+fn red_thread_extends_retracts_and_stops_at_walls() {
+    use strata_native::red_thread::RedThread;
+    let mut t = RedThread::new(true, 40.0);
+    t.update([100.0, 100.0], 0.1, |_| false);
+    assert!(t.points.is_empty());
+    t.update([100.0, 100.0], 0.3, |_| false);
+    assert!(t.hits([134.0, 90.0], [142.0, 110.0]));
+    assert!(!t.hits([80.0, 90.0], [90.0, 110.0]));
+    assert!(t.pixels().len() < 180);
+    t.update([100.0, 100.0], 0.3, |q| q[0] == 120);
+    assert!(t.points.iter().all(|p| p[0] < 120.0));
+    assert!(!t.hits([134.0, 90.0], [142.0, 110.0]));
+    t.update([100.0, 100.0], 0.58, |_| false);
+    assert!(t.points.last().unwrap()[0] < 105.0);
+    t.update([100.0, 100.0], 0.6, |_| false);
+    assert!(t.points.is_empty());
+    t.right = false;
+    t.update([100.0, 100.0], 0.3, |_| false);
+    assert!(t.hits([60.0, 90.0], [70.0, 110.0]));
+}
+
+#[test]
+fn thread_hits_from_several_blocks_once_and_hurt_interrupts_it() {
+    let (w, mut physics, mut p) = arena();
+    let mut k = Kikimoras::default();
+    let id = k.spawn([135.0, 159.0]).unwrap();
+    let mut damage = 0.0;
+    for n in 1..=40 {
+        damage += tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    assert_eq!(damage, 8.0);
+    k.entities[0].cooldown = 0.0;
+    tick(&mut k, &w, &mut physics, &mut p, 41);
+    assert!(k.entities[0].thread.is_some());
+    k.damage(id, 1.0, [90.0, -35.0]);
+    assert!(k.entities[0].thread.is_none());
+    tick(&mut k, &w, &mut physics, &mut p, 42);
+    assert!(
+        k.entities[0].velocity[0] > 70.0,
+        "hit must beat opposing AI movement"
+    );
+    assert!(k.entities[0].velocity[1] < 0.0);
+    assert!(k.entities[0].hurt > 0.0);
+}
+
+#[test]
+fn ignition_persists_without_heat_emits_sparks_and_water_extinguishes() {
+    let (w, mut physics, mut p) = arena();
+    let mut k = Kikimoras::default();
+    let id = k.spawn([200.0, 159.0]).unwrap();
+    k.feedback(id, [200.0, 169.0], 0.8, 0.0, 1);
+    for n in 1..=16 {
+        tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    assert!(k.entities[0].burning > 3.0);
+    assert!(k.entities[0].burn_fuel < 6.0);
+    let mut sparks = Vec::new();
+    let mut sources = Vec::new();
+    k.emit_effects(&mut sparks, &mut sources, [0.0; 2], 19);
+    assert!(sparks.iter().any(|s| s.kind == 49 && s.vy < 0.0));
+    assert_eq!(sources.len(), 1);
+    let e = &k.entities[0];
+    k.feedback(id, [e.position[0], e.position[1] + 10.5], 0.0, 1.0, 17);
+    tick(&mut k, &w, &mut physics, &mut p, 17);
+    assert_eq!(k.entities[0].burning, 0.0);
+    sources.clear();
+    sparks.clear();
+    k.emit_effects(&mut sparks, &mut sources, [0.0; 2], 18);
+    assert!(sources.is_empty() && sparks.is_empty());
+}
+
+#[test]
+fn burn_fuel_is_bounded_and_old_enemy_states_have_defaults() {
+    let (w, mut physics, mut p) = arena();
+    let mut k = Kikimoras::default();
+    k.spawn([200.0, 159.0]);
+    k.entities[0].burn_fuel = 0.02;
+    k.entities[0].burning = 4.0;
+    for n in 1..=3 {
+        tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    assert_eq!(k.entities[0].burning, 0.0);
+    assert_eq!(k.entities[0].burn_fuel, 0.0);
+    let mut json = serde_json::to_value(&k).unwrap();
+    let e = json["entities"][0].as_object_mut().unwrap();
+    for key in ["burning", "burn_fuel", "thread"] {
+        e.remove(key);
+    }
+    let restored: Kikimoras = serde_json::from_value(json).unwrap();
+    assert!(restored.valid());
+    assert_eq!(restored.entities[0].burn_fuel, 6.0);
+    assert!(restored.entities[0].thread.is_none());
+}
+
+#[test]
+fn saved_thread_rejects_unbounded_geometry() {
+    let mut t = strata_native::red_thread::RedThread::new(true, 40.0);
+    t.update([100.0, 100.0], 0.3, |_| false);
+    assert!(t.valid());
+    let roundtrip: strata_native::red_thread::RedThread =
+        serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+    assert_eq!(t.points, roundtrip.points);
+    t.points[1][0] = 1e30;
+    assert!(!t.valid());
+}

@@ -386,7 +386,7 @@ impl Simulation {
                             } else {
                                 20.0
                             },
-                            [shot.vx * 0.03, -12.0],
+                            [shot.vx * 0.18, -35.0],
                         );
                         hit = true;
                         break;
@@ -1042,6 +1042,12 @@ impl Simulation {
             self.camera,
             [self.player.x, self.player.y + 8.0],
             dt,
+        );
+        self.enemies.emit_effects(
+            &mut self.sparks,
+            &mut self.fire.sources,
+            self.camera,
+            self.tick,
         );
         let liquid_room = 256usize.saturating_sub(self.fire.sources.len());
         self.fire.sources.extend(

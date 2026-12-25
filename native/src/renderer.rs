@@ -1293,8 +1293,27 @@ impl Renderer {
                     62.0,
                     enemy.sprite_code() as f32,
                 ],
-                motion: [0.0, 0.0, enemy.hurt, enemy.opacity()],
+                motion: [
+                    0.0,
+                    (enemy.burning > 0.0) as u8 as f32,
+                    enemy.hurt,
+                    enemy.opacity(),
+                ],
             });
+        }
+        for thread in sim
+            .enemies
+            .entities
+            .iter()
+            .filter(|e| e.visible(camera, 64.0))
+            .filter_map(|e| e.thread.as_ref())
+        {
+            for point in thread.pixels() {
+                self.particle_upload.push(RenderParticle::new(
+                    [point[0], point[1], 63.0, 0.0],
+                    [0.0; 2],
+                ));
+            }
         }
         for g in &sim.grains {
             if g.x >= camera[0] - 14.0

@@ -583,7 +583,8 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         let rgb=u32(grains[ii].data.w);
         if rgb==0x111b13u||rgb==0x1d2b1du||rgb==0x2d3e2au||rgb==0x415439u||rgb==0x586b49u||rgb==0x70815au||rgb==0x8c9a70u||rgb==0xa9b48bu {leaf+=4u;}
     }
-    if is_enemy{leaf=32u+u32(grains[ii].data.w);color=vec3<f32>(clamp(grains[ii].motion.z/0.18,0.0,1.0));}
+    if is_enemy{leaf=32u+u32(grains[ii].data.w);color=vec3<f32>(clamp(grains[ii].motion.z/0.18,0.0,1.0),grains[ii].motion.y,0.0);}
+    if material==63u {leaf=19u;color=vec3<f32>(0.95,0.06,0.12)*max(vec3<f32>(0.35),lamp(world,false));}
     var glow=vec4<f32>(0,0,0,-1);
     if material<21u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
     if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
@@ -673,10 +674,11 @@ fn foreground_covers(position:vec2<f32>)->bool {
         let rgba=actor_atlas[u32(p.actor.y)*56u+frame*560u+q.y*20u+q.x];
         if (rgba>>24u)==0u{discard;}
         let rgb=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;
-        color=mix(rgb,vec3<f32>(1,0.55,0.42),min(0.75,in.color.r));alpha*=f32(rgba>>24u)/255.0;
+        color=mix(rgb,vec3<f32>(0.65,0.15,0.025),in.color.g*0.32);color=mix(color,vec3<f32>(1,0.55,0.42),min(0.75,in.color.r));alpha*=f32(rgba>>24u)/255.0;
         let world=vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy));
         if terrain_material(world)!=0u{discard;}
     }
+    if in.leaf==19u && terrain_material(vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy)))!=0u{discard;}
     if foreground_covers(in.pos.xy){discard;}
     // Light surviving weather pixels, not all six quad vertices. Shared lamp()
     // includes the cave flashlight, colored sources, skylight and occlusion.

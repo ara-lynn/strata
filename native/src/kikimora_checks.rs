@@ -76,6 +76,26 @@ pub fn run() -> Result<()> {
         "enemy ignores world lighting"
     );
     s.night = false;
+    let e = &mut s.enemies.entities[0];
+    e.mode = Mode::Attack;
+    e.mode_age = 0.3;
+    e.facing_right = true;
+    let without_thread = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    let mut thread = strata_native::red_thread::RedThread::new(true, 40.0);
+    thread.update([175.0, 169.0], 0.3, |_| false);
+    s.enemies.entities[0].thread = Some(thread);
+    let with_thread = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    let red_pixels = (160..177)
+        .flat_map(|y| (185..217).map(move |x| (y * 2 * 800 + x * 2) * 3))
+        .filter(|&i| {
+            with_thread[i] as u16 > with_thread[i + 1] as u16 * 2
+                && with_thread[i] as u16 > with_thread[i + 2] as u16 * 2
+                && with_thread[i..i + 3] != without_thread[i..i + 3]
+        })
+        .count();
+    ensure!(red_pixels > 15, "separate red thread absent: {red_pixels}");
+    s.enemies.entities[0].thread = None;
+    s.night = false;
     s.physics
         .make_outcrop(
             Raster {
@@ -103,7 +123,12 @@ pub fn run() -> Result<()> {
         s.enemies.spawn([85.0 + i as f32 * 55.0, 159.0]);
         let e = s.enemies.entities.last_mut().unwrap();
         e.mode = mode;
-        e.mode_age = if mode == Mode::Dead { 1.0 } else { 0.2 };
+        e.mode_age = if mode == Mode::Dead { 1.0 } else { 0.3 };
+        if mode == Mode::Attack {
+            let mut t = strata_native::red_thread::RedThread::new(true, 40.0);
+            t.update([e.position[0] + 5.0, e.position[1] + 10.0], 0.3, |_| false);
+            e.thread = Some(t);
+        }
         e.facing_right = true;
         if mode == Mode::Dead {
             e.health = 0.0;
@@ -124,6 +149,7 @@ pub fn run() -> Result<()> {
     };
     let mut damaged = false;
     let mut killed = false;
+    let mut ignited = false;
     for tick in 1..=150 {
         s.tick = tick;
         while !gpu.environment_ready(&mut s)? {
@@ -150,6 +176,7 @@ pub fn run() -> Result<()> {
             .after_physics(&s.world, &s.physics, None, s.camera, tick);
         let e = &s.enemies.entities[0];
         damaged |= e.health < 64.0;
+        ignited |= e.burning > 0.0;
         if e.mode == Mode::Dead {
             killed = true;
             break;
@@ -159,11 +186,20 @@ pub fn run() -> Result<()> {
             position: [e.position[0], e.position[1] + 10.5, 7.0, 1.8],
             flow: [0.0; 4],
         });
+        s.enemies
+            .emit_effects(&mut s.sparks, &mut s.fire.sources, s.camera, tick);
         gpu.advance_environment(&mut s)?;
+        if tick == 15 {
+            let burning = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+            capture::write_ppm("/tmp/strata-kikimora-burning.ppm", 800, 600, &burning)?;
+        }
     }
-    ensure!(damaged && killed, "GPU flame failed to kill kikimora");
+    ensure!(
+        damaged && killed && ignited,
+        "GPU flame failed to kill kikimora"
+    );
     println!(
-        "GPU KIKIMORA PASS: {pixels} sprite pixels · supplied 28-frame atlas · mirror · day/night lighting · foreground occlusion · paused AI · GPU heat kills enemy"
+        "GPU KIKIMORA PASS: {pixels} sprite pixels · supplied 28-frame atlas · mirror · day/night lighting · foreground occlusion · paused AI · separate red thread · sustained burning and sparks · GPU heat kills enemy"
     );
     Ok(())
 }

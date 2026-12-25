@@ -86,3 +86,5 @@ pub mod insects;
 pub mod insect_environment;
 
 pub mod kikimora;
+
+pub mod red_thread;

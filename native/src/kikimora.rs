@@ -10,9 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 pub const FRAME_WIDTH: usize = 20;
 pub const FRAME_HEIGHT: usize = 28;
 pub const FRAMES: usize = 28;
-pub const FOOT_ADJUST: [u8; 28] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1,
-];
+pub const FOOT_ADJUST: [u8; 28] = [0; 28];
 const TAG: u128 = 0x6b696b696d6f7261u128 << 64;
 pub const BODY_WIDTH: f32 = 10.0;
 const HALF: f32 = BODY_WIDTH * 0.5;
@@ -46,7 +44,7 @@ impl Default for Settings {
             damage: 8.0,
             attack_cooldown: 1.2,
             jump_speed: 205.0,
-            attack_range: 24.0,
+            attack_range: 40.0,
         }
     }
 }
@@ -98,6 +96,15 @@ pub struct Enemy {
     pub last_seen: [f32; 2],
     pub attack_hit: bool,
     pub knockback: [f32; 2],
+    #[serde(default)]
+    pub thread: Option<crate::red_thread::RedThread>,
+    #[serde(default)]
+    pub burning: f32,
+    #[serde(default = "burn_fuel")]
+    pub burn_fuel: f32,
+}
+fn burn_fuel() -> f32 {
+    6.0
 }
 impl Enemy {
     pub fn frame(&self) -> u32 {
@@ -109,7 +116,7 @@ impl Enemy {
             Mode::Dead => (20, 8, 7.0),
         };
         let n = (self.mode_age * fps) as u32;
-        base + if self.mode == Mode::Dead {
+        base + if self.mode == Mode::Dead || self.mode == Mode::Attack {
             n.min(count - 1)
         } else {
             n % count
@@ -142,6 +149,7 @@ impl Enemy {
         self.health = 0.0;
         self.mode(Mode::Dead);
         self.cooldown = 0.0;
+        self.thread = None;
     }
 }
 #[derive(Clone)]
@@ -169,12 +177,15 @@ pub struct Kikimoras {
     exposure: std::collections::HashMap<u32, Exposure>,
     #[serde(skip)]
     pub probes: Vec<[i32; 4]>,
+    #[serde(skip)]
+    impacts: Vec<([f32; 2], [f32; 2])>,
 }
 impl Kikimoras {
     pub fn clear_runtime(&mut self) {
         self.active.clear();
         self.exposure.clear();
         self.probes.clear();
+        self.impacts.clear();
     }
     pub fn spawn(&mut self, position: [f32; 2]) -> Option<u32> {
         if self.entities.len() >= 128 || !position.into_iter().all(f32::is_finite) {
@@ -199,6 +210,9 @@ impl Kikimoras {
             last_seen: position,
             attack_hit: false,
             knockback: [0.0; 2],
+            thread: None,
+            burning: 0.0,
+            burn_fuel: burn_fuel(),
         });
         Some(id)
     }
@@ -218,6 +232,13 @@ impl Kikimoras {
                         .chain(e.knockback)
                         .chain([e.health, e.mode_age, e.age, e.cooldown, e.hurt, e.alert])
                         .all(f32::is_finite)
+                    && e.burning.is_finite()
+                    && (0.0..=4.0).contains(&e.burning)
+                    && e.burn_fuel.is_finite()
+                    && (0.0..=6.0).contains(&e.burn_fuel)
+                    && e.thread
+                        .as_ref()
+                        .is_none_or(|t| t.valid() && e.mode == Mode::Attack)
                     && e.health >= 0.0
                     && e.health <= 1000.0
                     && e.age >= 0.0
@@ -300,11 +321,21 @@ impl Kikimoras {
         };
         e.health = (e.health - amount).max(0.0);
         e.hurt = 0.18;
+        e.thread = None;
+        e.mode(Mode::Idle);
+        e.cooldown = e.cooldown.max(0.35);
+        if self.impacts.len() < 64 {
+            self.impacts
+                .push(([e.position[0], e.position[1] + 10.0], push));
+        }
         e.alert = 2.0;
         for (v, p) in e.knockback.iter_mut().zip(push) {
             *v = (*v + p).clamp(-250.0, 250.0);
         }
         if e.health == 0.0 {
+            e.velocity[0] += e.knockback[0];
+            e.velocity[1] += e.knockback[1];
+            e.knockback = [0.0; 2];
             e.die();
         }
         true
@@ -321,10 +352,10 @@ impl Kikimoras {
                 ];
                 (q[0] - point[0]).hypot(q[1] - point[1]) <= radius
             })
-            .map(|e| e.id)
+            .map(|e| (e.id, (e.position[0] - point[0]).signum()))
             .collect();
-        for id in ids {
-            self.damage(id, damage, [0.0, -12.0]);
+        for (id, side) in ids {
+            self.damage(id, damage, [side * 65.0, -32.0]);
         }
     }
     pub fn blast(&mut self, point: [f32; 2], radius: f32) {
@@ -485,16 +516,27 @@ impl Kikimoras {
             let material = world
                 .get(e.position[0] as i32, (e.position[1] + 14.0) as i32)
                 .unwrap_or(0);
+            if water > 0.25 {
+                e.burning = 0.0;
+            } else if (heat > 0.35 || material == 18) && e.burn_fuel > 0.0 {
+                e.burning = 4.0;
+            }
+            let burning = e.burning > 0.0 && e.burn_fuel > 0.0;
+            if burning {
+                e.burning = (e.burning - dt).max(0.0);
+                e.burn_fuel = (e.burn_fuel - dt).max(0.0);
+            } else {
+                e.burning = 0.0;
+            }
             let damage = if material == 18 {
                 45.0
             } else if material == 19 {
                 35.0
             } else {
-                (heat - 0.2).max(0.0) * 36.0
+                (heat - 0.2).max(0.0) * 20.0 + if burning { 18.0 } else { 0.0 }
             };
             if damage > 0.0 {
                 e.health = (e.health - damage * dt).max(0.0);
-                e.hurt = 0.15;
                 if e.health == 0.0 {
                     e.die();
                     continue;
@@ -530,10 +572,16 @@ impl Kikimoras {
                 }
             }
             if e.mode == Mode::Attack {
-                if e.mode_age >= 0.4 {
+                if e.mode_age >= crate::red_thread::RedThread::DURATION {
+                    e.thread = None;
                     e.mode(Mode::Idle);
                 }
-            } else if near && e.cooldown == 0.0 {
+            } else if near && e.cooldown == 0.0 && e.hurt <= 0.0 {
+                e.facing_right = target.is_some_and(|t| t[0] > e.position[0]);
+                e.thread = Some(crate::red_thread::RedThread::new(
+                    e.facing_right,
+                    config.attack_range,
+                ));
                 e.mode(Mode::Attack);
                 e.cooldown = config.attack_cooldown;
             }
@@ -562,6 +610,9 @@ impl Kikimoras {
                         e.mode(Mode::Idle);
                     }
                 }
+            }
+            if e.hurt > 0.0 {
+                direction = 0.0;
             }
             if direction != 0.0 {
                 e.facing_right = direction > 0.0;
@@ -602,6 +653,58 @@ impl Kikimoras {
             );
         }
     }
+    pub fn emit_effects(
+        &mut self,
+        sparks: &mut Vec<crate::weapons::Spark>,
+        sources: &mut Vec<crate::fire::FireSource>,
+        camera: [f32; 2],
+        tick: u64,
+    ) {
+        let noise = crate::noise::Noise(tick as u32 ^ 0xa741);
+        for (p, push) in self.impacts.drain(..) {
+            if p[0] < camera[0] - 48.0
+                || p[0] > camera[0] + 448.0
+                || p[1] < camera[1] - 48.0
+                || p[1] > camera[1] + 348.0
+            {
+                continue;
+            }
+            for n in 0..5 {
+                let h = noise.hash(n, p[0] as i32);
+                if sparks.len() < 2048 {
+                    sparks.push(crate::weapons::Spark {
+                        x: p[0],
+                        y: p[1],
+                        vx: push[0] * 0.25 + (h % 61) as f32 - 30.0,
+                        vy: -20.0 - ((h >> 8) % 60) as f32,
+                        life: 0.2 + n as f32 * 0.025,
+                        kind: 52,
+                    });
+                }
+            }
+        }
+        for e in self.entities.iter().filter(|e| {
+            e.visible(camera, 48.0) && e.burning > 0.0 && e.burn_fuel > 0.0 && e.mode != Mode::Dead
+        }) {
+            if sources.len() < 256 {
+                sources.push(crate::fire::FireSource {
+                    position: [e.position[0], e.position[1] + 11.0, 6.0, 0.7],
+                    flow: [e.velocity[0] * 0.3, -24.0, 0.0, 0.0],
+                });
+            }
+            if (tick + e.id as u64).is_multiple_of(4) && sparks.len() < 2048 {
+                let h = noise.hash(e.id as i32, 3);
+                sparks.push(crate::weapons::Spark {
+                    x: e.position[0] + (h % 9) as f32 - 4.0,
+                    y: e.position[1] + ((h >> 8) % 19) as f32,
+                    vx: e.velocity[0] * 0.4 + ((h >> 16) % 71) as f32 - 35.0,
+                    vy: -30.0 - ((h >> 24) % 65) as f32,
+                    life: 0.45 + (h % 30) as f32 * 0.01,
+                    kind: 49,
+                });
+            }
+        }
+    }
     pub fn after_physics(
         &mut self,
         world: &World,
@@ -630,22 +733,21 @@ impl Kikimoras {
             if e.mode == Mode::Dead {
                 continue;
             }
-            if e.mode == Mode::Attack && !e.attack_hit && e.mode_age >= 0.2 {
-                e.attack_hit = true;
-                if let Some(p) = player
-                    && (p.x - e.position[0]).abs()
-                        < crate::catalog::get().kikimora.attack_range + 3.0
-                    && (p.y + 19.0 - e.position[1] - HEIGHT).abs() < 14.0
-                    && crate::raycast::trace(
-                        [e.position[0], e.position[1] + 8.0],
-                        [p.x, p.y + 8.0],
-                        |q| {
-                            world.solid(q[0], q[1])
-                                || physics.point_actor_solid(q[0] as f32 + 0.5, q[1] as f32 + 0.5)
-                        },
-                    )
-                    .is_none()
+            if let Some(thread) = &mut e.thread {
+                let side = if thread.right { 1.0 } else { -1.0 };
+                thread.update(
+                    [e.position[0] + side * 5.0, e.position[1] + 10.0],
+                    e.mode_age,
+                    |q| {
+                        world.solid(q[0], q[1])
+                            || physics.point_actor_solid(q[0] as f32 + 0.5, q[1] as f32 + 0.5)
+                    },
+                );
+                if !e.attack_hit
+                    && player
+                        .is_some_and(|p| thread.hits([p.x - 4.0, p.y], [p.x + 4.0, p.y + 19.0]))
                 {
+                    e.attack_hit = true;
                     damage += crate::catalog::get().kikimora.damage;
                 }
             }

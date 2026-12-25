@@ -386,6 +386,6 @@
     "damage": 8,
     "attack_cooldown": 1.2,
     "jump_speed": 205,
-    "attack_range": 24
+    "attack_range": 40
   }
 }
