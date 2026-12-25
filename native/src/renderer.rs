@@ -1037,6 +1037,30 @@ impl Renderer {
             && (fire_recent
                 || sim.reactive_liquids.glowing
                 || self.bodies.iter().any(|b| b.glow[3] > 0.0));
+        for insect in sim
+            .insects
+            .entities
+            .iter()
+            .filter(|e| e.visible(camera, 24.0))
+            .filter(|e| e.glow.intensity > 0.0)
+            .take(4)
+        {
+            if sources.len() >= 16 {
+                break;
+            }
+            let g = insect.glow;
+            let c = g.gpu();
+            sources.push([
+                insect.position[0],
+                insect.position[1],
+                g.radius * 5.0,
+                g.intensity * insect.pulse() * 0.6,
+                c[0],
+                c[1],
+                c[2],
+                5.0,
+            ]);
+        }
         let mut lighting = [0.0f32; 4 + 16 * 12];
         lighting[0] = sources.len() as f32;
         for (i, source) in sources.iter().enumerate() {
@@ -1223,6 +1247,36 @@ impl Renderer {
                 .map(|data| RenderParticle::new(data, [0.0; 2])),
         );
         let glow_catalog = strata_native::catalog::get();
+        for insect in sim
+            .insects
+            .entities
+            .iter()
+            .filter(|e| e.visible(camera, 3.0))
+        {
+            let g = insect.glow;
+            let rgb = ((g.color[0] as u32) << 16) | ((g.color[1] as u32) << 8) | g.color[2] as u32;
+            let brightness = g.intensity * insect.pulse();
+            self.bloom.active |= !self.disable_bloom && brightness > 0.0;
+            self.particle_upload.push(RenderParticle {
+                data: [
+                    insect.position[0],
+                    insect.position[1],
+                    if insect.kind == strata_native::insects::Kind::Fly {
+                        58.0
+                    } else {
+                        59.0
+                    },
+                    rgb as f32,
+                ],
+                motion: [
+                    insect.velocity[0],
+                    insect.velocity[1],
+                    brightness,
+                    g.radius + ((insect.age * 24.0 + insect.id as f32).floor() % 2.0) * 32.0,
+                ],
+            });
+        }
+
         for g in &sim.grains {
             if g.x >= camera[0] - 14.0
                 && g.x < camera[0] + 414.0

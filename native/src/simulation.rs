@@ -54,6 +54,7 @@ pub struct Grain {
     pub mat: u8,
 }
 pub struct Simulation {
+    pub insects: crate::insects::Insects,
     pub bubbles: crate::bubbles::Bubbles,
     particle_index: crate::particle_contacts::ParticleIndex,
     pub world: World,
@@ -457,6 +458,7 @@ impl Simulation {
             physics.spawn(kind, x as f32, floor - size[1] * 0.5 - 1.0);
         }
         Self {
+            insects: Default::default(),
             world,
             map_metadata: Default::default(),
             buildings: crate::buildings::Buildings::default(),
@@ -1070,6 +1072,19 @@ impl Simulation {
         self.particle_index.rebuild(&self.physics);
         let contacts = self.particle_index.contacts(&self.physics);
         self.bubbles.deflect(&self.world, &contacts, dt);
+        self.insects.populate(&self.world, self.camera, &contacts);
+        self.insects.step(
+            &self.world,
+            &contacts,
+            if self.free_camera || self.fire.player_water > 0.2 {
+                None
+            } else {
+                Some(&self.player)
+            },
+            self.camera,
+            self.wind,
+            dt,
+        );
         self.leaf_water
             .prepare(&self.grains, &self.sparks, self.camera, self.tick);
         for spark in &mut self.sparks {

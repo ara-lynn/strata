@@ -20,6 +20,7 @@ mod frame_bench;
 mod gas;
 mod gas_checks;
 mod glow_checks;
+mod insect_checks;
 mod layer_checks;
 mod leaf_feedback;
 mod leaf_water_checks;
@@ -1289,6 +1290,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--grass-test") {
         return grass_test();
+    }
+    if std::env::args().any(|a| a == "--insect-test") {
+        return insect_checks::run();
     }
     if std::env::args().any(|a| a == "--water-refraction-test") {
         return water_refraction_checks::run();

@@ -80,3 +80,5 @@ pub mod lava_motion;
 pub mod bubbles;
 
 pub mod rain_surface;
+
+pub mod insects;

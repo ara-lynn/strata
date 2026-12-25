@@ -340,5 +340,39 @@
       255
     ],
     "radius": 12
+  },
+  "insects": {
+    "fly": {
+      "speed": 42,
+      "roam_speed": 14,
+      "reaction_radius": 120,
+      "slow_player_speed": 28,
+      "memory_seconds": 1.4,
+      "glow": {
+        "intensity": 0,
+        "color": [
+          255,
+          255,
+          255
+        ],
+        "radius": 5
+      }
+    },
+    "firefly": {
+      "speed": 32,
+      "roam_speed": 12,
+      "reaction_radius": 42,
+      "slow_player_speed": 28,
+      "memory_seconds": 1.4,
+      "glow": {
+        "intensity": 2.4,
+        "color": [
+          205,
+          255,
+          90
+        ],
+        "radius": 5
+      }
+    }
   }
 }

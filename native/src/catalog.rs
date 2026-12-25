@@ -90,6 +90,8 @@ pub struct MaterialFile {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectFile {
+    #[serde(default)]
+    pub insects: crate::insects::Settings,
     pub version: u32,
     pub bodies: Vec<BodyDef>,
     pub presets: Vec<ObjectPreset>,
@@ -97,6 +99,7 @@ pub struct ObjectFile {
     pub fire_glow: crate::glow::Glow,
 }
 pub struct Catalog {
+    pub insects: crate::insects::Settings,
     pub materials: Vec<MaterialDef>,
     pub palette: Vec<u8>,
     pub presets: Vec<ObjectPreset>,
@@ -122,6 +125,10 @@ impl Catalog {
             "unsupported catalog version"
         );
         ensure!(o.fire_glow.valid(), "invalid fire glow");
+        ensure!(
+            o.insects.fly.valid() && o.insects.firefly.valid(),
+            "invalid insect settings"
+        );
         let builtins: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in builtins
             .materials
@@ -320,6 +327,7 @@ impl Catalog {
             params,
             bodies: o.bodies,
             fire_glow: o.fire_glow,
+            insects: o.insects,
         })
     }
     pub fn load(dir: &Path) -> Result<Self> {

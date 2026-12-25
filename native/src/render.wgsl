@@ -215,7 +215,7 @@ fn relief_light(world:vec2<f32>,normal:vec3<f32>,back:bool,contour:f32,shoulder:
     result+=vec3<f32>(1,0.32,0.055)*firelight;
     for(var n=0u;n<u32(lighting.info.x);n++) {
         let l=lighting.sources[n];let diff=world-l.position.xy;let d=length(diff);
-        if d>=l.position.z||liquid(vec2<i32>(l.position.xy))>0.15&&l.color.w<1.5{continue;}
+        if d>=l.position.z||liquid(vec2<i32>(l.position.xy))>0.15&&(l.color.w<1.5||l.color.w>4.5){continue;}
         var shadow=0.0;
         for(var k=1;k<19;k++){let probe=vec2<i32>(l.position.xy+diff*f32(k)/19.0);var density=optical_density(probe);
             if l.glow.z>0.0&&terrain_material(probe)==0u&&rigid_inside(rigids[u32(l.glow.z)-1u],vec2<f32>(probe)+vec2<f32>(0.5)){density=0.0;}
@@ -476,7 +476,7 @@ if !tile_reference{break;}}}
             var reflection=vec3<f32>(0);
             for(var n=0u;n<u32(lighting.info.x);n++){
                 let l=lighting.sources[n];let delta=world-l.position.xy;
-                if delta.y<=0.0||length(delta)>=l.position.z||liquid(vec2<i32>(l.position.xy))>0.15&&l.color.w<1.5{continue;}
+                if delta.y<=0.0||length(delta)>=l.position.z||liquid(vec2<i32>(l.position.xy))>0.15&&(l.color.w<1.5||l.color.w>4.5){continue;}
                 let strength=pow(1.0-length(delta)/l.position.z,2.0)*l.position.w;
                 let streak=exp(-abs(delta.x+ripple)/max(3.0,delta.y*0.16));
                 reflection+=l.color.rgb*strength*streak*0.65;
@@ -551,12 +551,12 @@ if !tile_reference{break;}}}
 struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) @interpolate(flat) leaf:u32, @location(3) emission:vec4<f32>, @location(4) local:vec2<f32>, @location(5) @interpolate(flat) trail:vec2<f32>, @location(6) @interpolate(flat) opacity:f32, @location(7) @interpolate(flat) footprint:vec2<f32> };
 @vertex fn particle_vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->ParticleOut {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
-    let world=grains[ii].data.xy;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
+    let world=grains[ii].data.xy;let is_insect=grains[ii].data.z==58.0||grains[ii].data.z==59.0;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
     let velocity=grains[ii].motion.xy;let speed=length(velocity);var trail=vec2<f32>(0);
     if p.fx.x>0.5&&speed>90.0 {trail=velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);}
-    let size=select(select(vec2<f32>(1),vec2<f32>(3),is_leaf),vec2<f32>(clamp(grains[ii].motion.z,1.0,3.0)),is_bubble);
+    let size=select(select(vec2<f32>(1),vec2<f32>(3),is_leaf||is_insect),vec2<f32>(clamp(grains[ii].motion.z,1.0,3.0)),is_bubble);
     let local=min(vec2<f32>(0),-trail)+corners[vi]*(size+abs(trail));
-    let pixel=floor(world)-floor(p.camera.xy)+select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf)+local;
+    let pixel=floor(world)-floor(p.camera.xy)+select(select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf),vec2<f32>(-1),is_insect)+local;
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
     let ndc=(pixel*scale+offset)/p.camera.zw*2.0-1.0;
@@ -570,6 +570,12 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     if is_bubble {color=select(select(vec3<f32>(0.68,0.86,0.92),vec3<f32>(1,0.62,0.22),material==54u),vec3<f32>(0.75,0.94,0.35),material==55u);}
     var leaf=select(select(0u,1u+u32(grains[ii].data.w)%4u,is_leaf),9u+material-53u,is_bubble);
     if material==56u||material==57u {leaf=12u+material-56u;}
+    if is_insect {
+        leaf=15u+(material-58u)*2u+u32(floor(grains[ii].motion.w/32.0))%2u;
+        let rgb=u32(grains[ii].data.w);let tint=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0;
+        color=select(vec3<f32>(0.08,0.095,0.06),tint,material==59u)*lamp(world,false);
+        if grains[ii].motion.z>0.0{color=max(color,tint*min(1.0,grains[ii].motion.z));}
+    }
     if is_leaf {
         let rgb=u32(grains[ii].data.w);
         if rgb==0x111b13u||rgb==0x1d2b1du||rgb==0x2d3e2au||rgb==0x415439u||rgb==0x586b49u||rgb==0x70815au||rgb==0x8c9a70u||rgb==0xa9b48bu {leaf+=4u;}
@@ -578,6 +584,10 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     if material<21u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
     if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
     if material==54u && grains[ii].motion.w>0.0 && any(catalog_glow[18u].rgb>vec3<f32>(0)) {glow=vec4<f32>(catalog_glow[18u].rgb*4.0*grains[ii].motion.w*smoothstep(0.0,0.2,grains[ii].data.w),min(6.0,catalog_glow[18u].w));}
+    if is_insect&&grains[ii].motion.z>0.0 {
+        let rgb=u32(grains[ii].data.w);let tint=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0;
+        glow=vec4<f32>(display_to_linear(tint)*grains[ii].motion.z,grains[ii].motion.w%32.0);
+    }
     return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow,local,trail,select(1.0,0.32*smoothstep(0.0,0.15,grains[ii].data.w),is_bubble),size);
 }
 // Actor-plane particles are hidden by actual opaque texels, not by the
@@ -613,7 +623,7 @@ fn foreground_covers(position:vec2<f32>)->bool {
     return false;
 }
 @fragment fn particle_fragment(in:ParticleOut)->ScenePixel {
-    var color=in.color;var alpha=in.opacity;
+    var color=in.color;var alpha=in.opacity;var emission=in.emission;
     let size=in.footprint;
     var local=in.local;
     let core=all(local>=vec2<f32>(0))&&all(local<size);
@@ -640,17 +650,29 @@ fn foreground_covers(position:vec2<f32>)->bool {
         if (masks[(in.leaf-1u)%8u]&(1u<<(q.y*3u+q.x)))==0u {discard;}
         color*=select(0.8,1.2,q.y==0u);
     }
+    if in.leaf>=15u&&in.leaf<=18u {
+        let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
+        let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
+        let world=vec2<i32>(floor(p.camera.xy)+floor((in.pos.xy-offset)/scale));
+        if terrain_material(world)!=0u||water_density(world)>0.15{discard;}
+        let q=vec2<u32>(floor(local));let frame=(in.leaf-15u)%2u;
+        let body=q.x==1u&&q.y>=1u;
+        let wing=q.x!=1u&&q.y==frame;
+        if !body&&!wing{discard;}
+        if wing {color*=select(3.5,0.5,in.leaf>=17u);alpha*=0.4;emission=vec4<f32>(0,0,0,-1);}
+        else if q.y==1u&&in.leaf>=17u {color*=0.22;emission=vec4<f32>(0,0,0,-1);}
+    }
     if foreground_covers(in.pos.xy){discard;}
     // Light surviving weather pixels, not all six quad vertices. Shared lamp()
     // includes the cave flashlight, colored sources, skylight and occlusion.
-    if in.leaf>=12u {
+    if in.leaf>=12u&&in.leaf<=14u {
         let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
         let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
         let world=floor(p.camera.xy)+floor((in.pos.xy-offset)/scale);
         let water_tint=select(vec3<f32>(0.58,0.77,0.85),vec3<f32>(0.8,0.92,1.0),in.leaf==14u);
         color=display_to_linear(water_tint*lamp(world,false));
     }
-    return ScenePixel(vec4<f32>(color,alpha),vec4<f32>(in.emission.rgb*alpha,in.emission.a));
+    return ScenePixel(vec4<f32>(color,alpha),vec4<f32>(emission.rgb*alpha,emission.a));
 }
 
 
