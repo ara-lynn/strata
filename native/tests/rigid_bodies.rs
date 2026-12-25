@@ -140,12 +140,18 @@ fn offscreen_body_freezes_and_resumes_without_duplicate_or_coordinate_shift() {
     s.free_camera = true;
     s.camera = [3000.0, 2000.0];
     step(&mut s, 60);
-    assert_eq!(s.physics.scene.bodies[h].translation(), pos);
-    assert_eq!(s.physics.scene.bodies[h].linvel(), vel);
-    assert_eq!(s.physics.props.len(), 1);
+    assert!(
+        s.physics.scene.bodies.get(h).is_none(),
+        "cold body still occupies Rapier"
+    );
+    let saved = s.physics.saved_prop(id).unwrap();
+    assert_eq!(saved.position, [pos.x * PX, pos.y * PX]);
+    assert_eq!(saved.velocity, [vel.x, vel.y]);
+    assert_eq!(s.physics.props.len(), 0);
     s.camera = [0.0, 0.0];
     step(&mut s, 10);
-    assert!(s.physics.scene.bodies[h].translation().y > pos.y);
+    let restored = handle(&s, id);
+    assert!(s.physics.scene.bodies[restored].translation().y > pos.y);
     assert_eq!(s.physics.props[0].id, id);
 }
 #[test]

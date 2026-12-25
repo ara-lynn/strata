@@ -11,7 +11,7 @@ pub fn run(gpu: &mut Renderer) -> Result<()> {
     let mut checked = 0;
     for foreground in [false, true] {
         for covered in [false, true] {
-            gpu.reset_world();
+            gpu.reset_world(0);
             let mut sim = Simulation::new(137);
             sim.world.chunks.clear();
             sim.camera = [0.0; 2];
@@ -118,6 +118,6 @@ pub fn run(gpu: &mut Renderer) -> Result<()> {
     println!(
         "GPU canopy seams PASS: {checked} exact foliage texels · covered/bare branches · front/rear planes"
     );
-    gpu.reset_world();
+    gpu.reset_world(0);
     Ok(())
 }

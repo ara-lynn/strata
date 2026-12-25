@@ -423,3 +423,50 @@ fn regional_fog_settings_undo_and_survive_save_with_legacy_defaults() {
     let old: strata_native::editor::MapMetadata = serde_json::from_str("{\"objects\":{}}").unwrap();
     assert_eq!(old.fog, before);
 }
+
+#[test]
+fn failed_undo_keeps_revision_dirty_flag_and_can_be_retried() {
+    use strata_native::physics::{BodyKind, MAX_BODIES};
+    let mut s = arena();
+    let mut e = Editor::default();
+    e.choose_asset(Asset::Crate);
+    e.place(&mut s, [40, 40]);
+    let id = e.selected.unwrap();
+    e.mark_map_saved(e.map_revision());
+    e.delete_selected(&mut s);
+    let revision = e.map_revision();
+    while s.physics.props.len() < MAX_BODIES {
+        s.physics.spawn(BodyKind::Crate, 100.0, 100.0).unwrap();
+    }
+    let n = s.physics.props.len();
+    e.undo(&mut s);
+    assert_eq!(e.map_revision(), revision);
+    assert!(e.has_unsaved_changes());
+    assert!(e.can_undo());
+    assert!(!e.can_redo());
+    assert_eq!(s.physics.props.len(), n);
+    let release = s.physics.props.last().unwrap().id;
+    s.physics.delete_prop(release);
+    e.undo(&mut s);
+    assert!(s.physics.props.iter().any(|p| p.id == id));
+    assert!(!e.has_unsaved_changes());
+    assert!(e.can_redo());
+}
+#[test]
+fn undo_cells_is_atomic_when_one_edited_chunk_is_unloaded() {
+    let mut s = arena();
+    let mut e = Editor::default();
+    e.radius = 3;
+    e.material = 2;
+    e.begin(&mut s, [127.0, 120.0]);
+    e.end(&mut s);
+    let revision = e.map_revision();
+    let before = s.world.chunks[&(0, 0)].cells.clone();
+    let missing = s.world.chunks.remove(&(1, 0)).unwrap();
+    e.undo(&mut s);
+    assert_eq!(s.world.chunks[&(0, 0)].cells, before);
+    assert_eq!(e.map_revision(), revision);
+    s.world.chunks.insert((1, 0), missing);
+    e.undo(&mut s);
+    assert_eq!(count(&s, 2), 0);
+}

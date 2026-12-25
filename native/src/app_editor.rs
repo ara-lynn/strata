@@ -600,7 +600,7 @@ impl App {
                 Ok(sim) => {
                     self.sim = sim;
                     self.sim.free_camera = true;
-                    self.renderer.as_mut().unwrap().reset_world();
+                    self.renderer.as_mut().unwrap().reset_world(self.sim.tick);
                     self.status = "Возврат к редактированию. Результаты теста отменены".into();
                 }
                 Err(e) => {
@@ -679,8 +679,7 @@ impl App {
                 self.seed_input.as_deref(),
             ),
         };
-        let frame = build_frame();
-        let visual = build_frame();
+        let mut frame = build_frame();
         let r = self.renderer.as_mut().unwrap();
         r.ui_visible = true;
         r.editor_light = self.editor.enabled && self.editor.work_light;
@@ -692,7 +691,7 @@ impl App {
         ]);
         r.ui.prepare(
             &r.queue,
-            visual,
+            &mut frame,
             [r.config.width, r.config.height],
             self.editor.preview.as_ref(),
             self.editor.revision,

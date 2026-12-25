@@ -54,8 +54,7 @@ impl FarLayer {
         self.window = None;
         self.tags = [[0; 4]; 64];
     }
-    pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &mut Simulation) {
-        sim.map_metadata.far_plan.ensure(sim.world.terrain);
+    pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation) {
         let plan = &sim.map_metadata.far_plan;
         if self.worker.is_none() || self.revision != plan.revision {
             self.reset();

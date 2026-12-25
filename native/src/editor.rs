@@ -497,7 +497,7 @@ impl Editor {
     }
     fn state(s: &Simulation, id: u32) -> Option<ObjectState> {
         Some(ObjectState {
-            prop: s.physics.saved_props().into_iter().find(|p| p.id == id)?,
+            prop: s.physics.saved_prop(id)?,
             root: s.forest.roots.iter().find(|r| r.id == id).cloned(),
             spec: s.map_metadata.objects.get(&id).cloned(),
         })
@@ -881,33 +881,56 @@ impl Editor {
             self.push(Edit::Fog { before, after });
         }
     }
-    fn playback(&mut self, s: &mut Simulation, edit: &Edit, forward: bool) {
+    fn playback(&mut self, s: &mut Simulation, edit: &Edit, forward: bool) -> bool {
         match edit {
             Edit::Fog { before, after } => {
                 s.map_metadata.fog = if forward { after } else { before }.clone();
             }
             Edit::Cells(edits) => {
+                if edits.iter().any(|e| cell(s, e.x, e.y).is_none()) {
+                    return false;
+                }
                 for e in edits {
                     self.write(s, e.x, e.y, if forward { &e.after } else { &e.before });
                 }
             }
             Edit::Object { before, after } => {
-                if let Some(old) = if forward { before } else { after } {
+                let old = if forward { before } else { after };
+                let next = if forward { after } else { before };
+                if let Some(next) = next
+                    && s.physics
+                        .check_restore(&next.prop, old.as_ref().map(|p| p.prop.id))
+                        .is_err()
+                {
+                    return false;
+                }
+                if let Some(old) = old {
                     Self::remove(s, old.prop.id);
                 }
-                self.selected = None;
-                if let Some(next) = if forward { after } else { before }
-                    && Self::restore(s, next)
-                {
+                if let Some(next) = next {
+                    if !Self::restore(s, next) {
+                        s.physics.delete_prop(next.prop.id);
+                        if let Some(old) = old {
+                            Self::restore(s, old);
+                        }
+                        return false;
+                    }
                     self.selected = Some(next.prop.id);
+                } else {
+                    self.selected = None;
                 }
             }
         }
+        true
     }
     pub fn undo(&mut self, s: &mut Simulation) {
         self.end(s);
         if let Some(entry) = self.undo.pop() {
-            self.playback(s, &entry.edit, false);
+            if !self.playback(s, &entry.edit, false) {
+                self.undo.push(entry);
+                self.message = "Отмена не выполнена: не удалось восстановить данные".into();
+                return;
+            }
             self.map_revision = entry.before;
             self.redo.push(entry);
             self.message = "Действие отменено".into();
@@ -916,7 +939,11 @@ impl Editor {
     pub fn redo(&mut self, s: &mut Simulation) {
         self.end(s);
         if let Some(entry) = self.redo.pop() {
-            self.playback(s, &entry.edit, true);
+            if !self.playback(s, &entry.edit, true) {
+                self.redo.push(entry);
+                self.message = "Возврат не выполнен: не удалось восстановить данные".into();
+                return;
+            }
             self.map_revision = entry.after;
             self.undo.push(entry);
             self.message = "Действие возвращено".into();

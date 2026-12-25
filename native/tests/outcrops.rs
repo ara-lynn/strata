@@ -250,7 +250,7 @@ fn first_blast_detaches_chunks_and_a_later_hit_turns_them_into_gravel() {
     assert!(
         preserved
             .physics
-            .props
+            .saved_props()
             .iter()
             .any(|p| p.id == id && p.kind == BodyKind::StoneFragment && p.fracture_cooldown > 0.0)
     );

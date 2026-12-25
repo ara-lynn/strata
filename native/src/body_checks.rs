@@ -52,17 +52,20 @@ pub fn run() -> Result<()> {
     let rock = sim.physics.spawn(BodyKind::Rock, 240.0, 140.0).unwrap();
     let mut splash_cells = 0usize;
     for tick in 0..360 {
+        while !gpu.environment_ready(&mut sim)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(20)),
+            })?;
+        }
         sim.step(&Input::default(), [0.0, 0.0], 1.0 / 60.0);
-        gpu.prepare(&mut sim, [160.0, 180.0], 1.0)?;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        gpu.water.encode(&mut encoder);
-        gpu.submit(encoder.finish());
+        gpu.prepare_with_environment(&mut sim, [160.0, 180.0], 1.0)?;
         // Tests emulate a completed display frame. The application never blocks here.
         gpu.device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(Duration::from_secs(20)),
         })?;
-        if tick == 30 {
+        if (10..=60).contains(&tick) {
             let bytes = crate::capture::read_storage(
                 &gpu.device,
                 &gpu.queue,

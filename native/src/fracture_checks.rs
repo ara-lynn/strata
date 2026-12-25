@@ -82,7 +82,7 @@ pub fn run() -> Result<()> {
     s.physics.scene.bodies[h].set_angvel(0.8, true);
     for _ in 0..160 {
         s.step(&Input::default(), [0.0, 0.0], 1.0 / 60.0);
-        gpu.prepare(&mut s, [150.0, 210.0], 1.0)?;
+        gpu.prepare_with_environment(&mut s, [150.0, 210.0], 1.0)?;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         gpu.water.encode(&mut encoder);
         gpu.submit(encoder.finish());
@@ -133,7 +133,7 @@ pub fn run() -> Result<()> {
     // actually refills rather than capturing a diagnostic teleport in mid-step.
     for _ in 0..20 {
         s.tick += 1;
-        gpu.prepare(&mut s, [220.0, 120.0], 1.0)?;
+        gpu.prepare_with_environment(&mut s, [220.0, 120.0], 1.0)?;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         gpu.water.encode(&mut encoder);
         gpu.submit(encoder.finish());

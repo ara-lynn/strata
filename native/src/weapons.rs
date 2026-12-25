@@ -47,6 +47,8 @@ impl Weapon {
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Shot {
+    #[serde(default)]
+    pub barrel: Option<[f32; 2]>,
     pub x: f32,
     pub y: f32,
     pub vx: f32,

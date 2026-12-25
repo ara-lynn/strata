@@ -27,11 +27,7 @@ fn arena() -> Simulation {
     s
 }
 fn frame(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
-    gpu.prepare(s, [120.0, 126.0], 1.0)?;
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    gpu.water.encode(&mut encoder);
-    gpu.gas.encode(&mut encoder);
-    gpu.submit(encoder.finish());
+    gpu.prepare_with_environment(s, [120.0, 126.0], 1.0)?;
     gpu.device.poll(wgpu::PollType::Wait {
         submission_index: None,
         timeout: Some(Duration::from_secs(20)),

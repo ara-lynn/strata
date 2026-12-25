@@ -2,7 +2,7 @@
 use crate::{
     fire::{Fuel, Jet},
     fracture::{Raster, ReleasedPixel},
-    physics::{MAX_BODIES, Physics, SavedProp},
+    physics::{MAX_STORED_BODIES, Physics, SavedProp},
     simulation::{Grain, Simulation},
     terrain::{AREA, CHUNK, Chunk, GENERATOR_VERSION, HEIGHT, WIDTH},
     vegetation::Root,
@@ -20,7 +20,7 @@ const MAX_FILE: u64 = 512 * 1024 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Runs(Vec<(u32, u32)>);
 impl Runs {
-    fn pack(values: impl IntoIterator<Item = u32>) -> Self {
+    pub(crate) fn pack(values: impl IntoIterator<Item = u32>) -> Self {
         let mut runs = Vec::<(u32, u32)>::new();
         for v in values {
             if let Some((last, n)) = runs.last_mut()
@@ -33,7 +33,7 @@ impl Runs {
         }
         Self(runs)
     }
-    fn unpack(&self, length: usize, max: u32) -> Result<Vec<u32>> {
+    pub(crate) fn unpack(&self, length: usize, max: u32) -> Result<Vec<u32>> {
         let mut out = Vec::with_capacity(length);
         for &(v, n) in &self.0 {
             ensure!(
@@ -100,17 +100,17 @@ impl PackedRaster {
         })
     }
 }
-#[derive(Serialize, Deserialize)]
-struct SavedChunk {
-    key: (i32, i32),
-    cells: Runs,
-    background: Runs,
-    anchors: Runs,
-    water: Runs,
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SavedChunk {
+    pub(crate) key: (i32, i32),
+    pub(crate) cells: Runs,
+    pub(crate) background: Runs,
+    pub(crate) anchors: Runs,
+    pub(crate) water: Runs,
     #[serde(default)]
-    water_motion: Option<Runs>,
+    pub(crate) water_motion: Option<Runs>,
     #[serde(default)]
-    colors: Option<Runs>,
+    pub(crate) colors: Option<Runs>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
@@ -159,13 +159,57 @@ pub struct Snapshot {
     ash_fraction: usize,
     pours: Vec<[i32; 4]>,
 }
+/// Immutable chunk versions can be packed and written without the game thread.
+pub struct PendingSnapshot {
+    header: Snapshot,
+    chunks: crate::shared_map::SharedMap<crate::world::Key, Chunk>,
+    colors: crate::shared_map::SharedMap<crate::world::Key, Vec<u32>>,
+    momentum: crate::shared_map::SharedMap<crate::world::Key, Vec<u32>>,
+    archive: crate::shared_map::SharedMap<crate::world::Key, crate::world_archive::ArchiveFile>,
+    _archive_directory: std::sync::Arc<tempfile::TempDir>,
+}
+impl PendingSnapshot {
+    pub fn finish(mut self) -> Result<Snapshot> {
+        self.header.chunks = self
+            .chunks
+            .iter()
+            .filter(|(_, c)| c.modified)
+            .map(|(&key, c)| SavedChunk {
+                key,
+                cells: Runs::pack(c.cells.iter().map(|&v| v as u32)),
+                background: Runs::pack(c.background.iter().map(|&v| v as u32)),
+                anchors: Runs::pack(c.anchors.iter().map(|&v| v as u32)),
+                water: Runs::pack(c.water.iter().map(|v| v.to_bits())),
+                colors: self.colors.get(&key).map(|v| Runs::pack(v.iter().copied())),
+                water_motion: self
+                    .momentum
+                    .get(&key)
+                    .map(|v| Runs::pack(v.iter().copied())),
+            })
+            .collect();
+        for (&key, file) in self.archive.iter() {
+            if self.chunks.contains_key(&key) {
+                continue;
+            }
+            let saved: SavedChunk = serde_json::from_reader(std::io::BufReader::new(
+                std::fs::File::open(file.path())?,
+            ))?;
+            ensure!(saved.key == key, "archived chunk key mismatch");
+            self.header.chunks.push(saved);
+        }
+        Ok(self.header)
+    }
+}
 impl Snapshot {
     pub fn capture(s: &Simulation) -> Result<Self> {
+        Self::capture_deferred(s)?.finish()
+    }
+    pub fn capture_deferred(s: &Simulation) -> Result<PendingSnapshot> {
         ensure!(
             s.world.chunks.values().all(|c| !c.water_on_gpu),
             "water checkpoint is not complete"
         );
-        Ok(Self {
+        let header = Self {
             map_metadata: s.map_metadata.clone(),
             buildings: s.buildings.clone(),
             scenery: s.scenery.clone(),
@@ -182,29 +226,7 @@ impl Snapshot {
             night: s.night,
             wind: s.wind,
             weapon: s.weapon,
-            chunks: s
-                .world
-                .chunks
-                .iter()
-                .filter(|(_, c)| c.modified)
-                .map(|(&key, c)| SavedChunk {
-                    key,
-                    cells: Runs::pack(c.cells.iter().map(|&v| v as u32)),
-                    background: Runs::pack(c.background.iter().map(|&v| v as u32)),
-                    anchors: Runs::pack(c.anchors.iter().map(|&v| v as u32)),
-                    water: Runs::pack(c.water.iter().map(|v| v.to_bits())),
-                    colors: s
-                        .world
-                        .colors
-                        .get(&key)
-                        .map(|v| Runs::pack(v.iter().copied())),
-                    water_motion: s
-                        .world
-                        .water_momentum
-                        .get(&key)
-                        .map(|v| Runs::pack(v.iter().copied())),
-                })
-                .collect(),
+            chunks: Vec::new(),
             props: s.physics.saved_props(),
             sleeping_rocks: s
                 .physics
@@ -237,6 +259,14 @@ impl Snapshot {
             ash: s.fire.ash_units,
             ash_fraction: s.fire.ash_fraction,
             pours: s.water_pours.clone(),
+        };
+        Ok(PendingSnapshot {
+            header,
+            chunks: s.world.chunks.clone(),
+            colors: s.world.colors.clone(),
+            momentum: s.world.water_momentum.clone(),
+            archive: s.world.archive.files.clone(),
+            _archive_directory: s.world.archive.directory.clone(),
         })
     }
     pub fn restore(mut self) -> Result<Simulation> {
@@ -253,7 +283,7 @@ impl Snapshot {
             "invalid player state"
         );
         ensure!(
-            self.props.len() <= MAX_BODIES
+            self.props.len() <= MAX_STORED_BODIES
                 && self.grains.len() <= 100000
                 && self.chunks.len() <= 5120,
             "save exceeds world limits"
@@ -288,7 +318,10 @@ impl Snapshot {
             let bytes = |r: Runs| -> Result<Vec<u8>> {
                 Ok(r.unpack(AREA, 17)?.into_iter().map(|v| v as u8).collect())
             };
-            ensure!(!s.world.chunks.contains_key(&c.key), "duplicate chunk");
+            ensure!(
+                !s.world.chunks.contains_key(&c.key) && !s.world.archive.files.contains_key(&c.key),
+                "duplicate chunk"
+            );
             if let Some(colors) = c.colors {
                 s.world.colors.insert(c.key, colors.unpack(AREA, 0xffffff)?);
             }
@@ -333,7 +366,7 @@ impl Snapshot {
                     }
                 }
             }
-            s.world.chunks.insert(c.key, chunk);
+            s.world.restore_chunk(c.key, chunk, self.camera)?;
         }
         if self.generator != GENERATOR_VERSION {
             let old = crate::terrain::Terrain::with_version(self.seed, self.generator).unwrap();
@@ -362,7 +395,7 @@ impl Snapshot {
         }
         s.physics = Physics::new(self.player[0], self.player[1]);
         for p in self.props {
-            s.physics.restore_prop(p)?;
+            s.physics.restore_for_view(p, self.camera)?;
         }
         for packed in self.sleeping_rocks {
             let r = packed.unpack()?;
@@ -387,6 +420,9 @@ impl Snapshot {
             .restore_player_velocity(self.player[2], self.player[3]);
         s.camera = self.camera;
         s.world.bootstrap(s.player.x as i32, s.player.y as i32);
+        if let Some(error) = &s.world.archive_error {
+            anyhow::bail!("failed to restore player region: {error}");
+        }
         // Generation during loading runs on the loader thread, never on the render thread.
         for cy in
             (s.camera[1] as i32).div_euclid(CHUNK)..=(s.camera[1] as i32 + 300).div_euclid(CHUNK)

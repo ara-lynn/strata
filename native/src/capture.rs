@@ -29,7 +29,7 @@ pub fn read_frame_at(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    gpu.prepare(sim, aim, seconds)?;
+    gpu.prepare_with_environment(sim, aim, seconds)?;
     let command = gpu.draw(&target.create_view(&Default::default()));
     gpu.submit(command);
     let stride = (w * 4).div_ceil(256) * 256;

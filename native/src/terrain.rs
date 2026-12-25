@@ -7,6 +7,7 @@ pub const HEIGHT: i32 = 5120;
 pub const SKY: i32 = 1024;
 pub const GENERATOR_VERSION: u32 = 3;
 
+#[derive(Clone)]
 pub struct Chunk {
     pub cells: Vec<u8>,
     pub background: Vec<u8>,

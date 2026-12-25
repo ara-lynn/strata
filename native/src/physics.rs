@@ -11,6 +11,7 @@ pub fn enabled_by_default() -> bool {
     true
 }
 pub const MAX_BODIES: usize = 256;
+pub const MAX_STORED_BODIES: usize = 16_384;
 pub const MAX_BODY_PIXELS: usize = 16_777_216;
 // Standing trees and attached branches are sensors. Fallen trunks collide normally.
 fn wood_groups(tree: bool, actor: bool) -> InteractionGroups {
@@ -203,6 +204,7 @@ struct Tile {
 pub struct Physics {
     pub scene: PhysicsWorld,
     pub props: Vec<Prop>,
+    dormant: crate::shared_map::SharedMap<crate::world::Key, Vec<SavedProp>>,
     pub player: RigidBodyHandle,
     tiles: HashMap<(i32, i32), Tile>,
     next_id: u32,
@@ -228,6 +230,39 @@ struct FragmentMotion {
     old_com: Vector,
 }
 impl Physics {
+    /// Validate an editor replacement before removing its current live body.
+    pub fn check_restore(&self, saved: &SavedProp, replacing: Option<u32>) -> anyhow::Result<()> {
+        let removed = self.props.iter().find(|p| Some(p.id) == replacing);
+        anyhow::ensure!(
+            self.props.len() - usize::from(removed.is_some()) < MAX_BODIES,
+            "body storage limit exceeded"
+        );
+        anyhow::ensure!(
+            !self
+                .props
+                .iter()
+                .any(|p| p.id == saved.id && Some(p.id) != replacing),
+            "duplicate body ID"
+        );
+        let mut staged = Self::new(0.0, 0.0);
+        staged.restore_prop(saved.clone())?;
+        let used: usize = self
+            .props
+            .iter()
+            .filter(|p| Some(p.id) != replacing)
+            .filter_map(|p| p.raster.as_ref())
+            .map(|r| r.cells.len())
+            .sum();
+        let required = staged.props[0].raster.as_ref().map_or(0, |r| r.cells.len());
+        anyhow::ensure!(
+            used + required <= MAX_BODY_PIXELS,
+            "body pixel storage limit exceeded"
+        );
+        Ok(())
+    }
+    pub fn stored_body_count(&self) -> usize {
+        self.props.len() + self.dormant.values().map(Vec::len).sum::<usize>()
+    }
     pub fn fresh_prop_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
@@ -235,6 +270,12 @@ impl Physics {
     }
     pub fn delete_prop(&mut self, id: u32) -> bool {
         let Some(index) = self.props.iter().position(|p| p.id == id) else {
+            for bodies in self.dormant.values_mut() {
+                if let Some(i) = bodies.iter().position(|p| p.id == id) {
+                    bodies.swap_remove(i);
+                    return true;
+                }
+            }
             return false;
         };
         if self.grab_info().is_some_and(|g| g.0 == id) {
@@ -245,40 +286,132 @@ impl Physics {
         self.scene.remove_body(p.handle);
         true
     }
+    fn save_prop(&self, p: &Prop) -> SavedProp {
+        let b = &self.scene.bodies[p.handle];
+        SavedProp {
+            wood_damage: p.wood_damage.clone(),
+            id: p.id,
+            physics_enabled: p.physics_enabled,
+            destructible: p.destructible,
+            kind: p.kind,
+            fracture_cooldown: p.fracture_cooldown,
+            size: p.size,
+            position: [b.translation().x * PX, b.translation().y * PX],
+            angle: b.rotation().angle(),
+            velocity: [b.linvel().x, b.linvel().y],
+            omega: b.angvel(),
+            fixed: b.is_fixed(),
+            sleeping: b.is_sleeping(),
+            passable: p.passable,
+            foreground: p.foreground,
+            root: p.root,
+            construction: p.construction,
+            flex: p.flex,
+            foliage: p.foliage,
+            skeleton: p.skeleton.clone(),
+            raster: p.raster.as_ref().map(crate::save::PackedRaster::pack),
+        }
+    }
+    pub fn saved_prop(&self, id: u32) -> Option<SavedProp> {
+        self.props
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| self.save_prop(p))
+            .or_else(|| {
+                self.dormant
+                    .values()
+                    .flatten()
+                    .find(|p| p.id == id)
+                    .cloned()
+            })
+    }
+    pub fn has_prop(&self, id: u32) -> bool {
+        self.props.iter().any(|p| p.id == id) || self.dormant.values().flatten().any(|p| p.id == id)
+    }
     pub fn saved_props(&self) -> Vec<SavedProp> {
         self.props
             .iter()
-            .map(|p| {
-                let b = &self.scene.bodies[p.handle];
-                SavedProp {
-                    wood_damage: p.wood_damage.clone(),
-                    id: p.id,
-                    physics_enabled: p.physics_enabled,
-                    destructible: p.destructible,
-                    kind: p.kind,
-                    fracture_cooldown: p.fracture_cooldown,
-                    size: p.size,
-                    position: [b.translation().x * PX, b.translation().y * PX],
-                    angle: b.rotation().angle(),
-                    velocity: [b.linvel().x, b.linvel().y],
-                    omega: b.angvel(),
-                    fixed: b.is_fixed(),
-                    sleeping: b.is_sleeping(),
-                    passable: p.passable,
-                    foreground: p.foreground,
-                    root: p.root,
-                    construction: p.construction,
-                    flex: p.flex,
-                    foliage: p.foliage,
-                    skeleton: p.skeleton.clone(),
-                    raster: p.raster.as_ref().map(crate::save::PackedRaster::pack),
-                }
-            })
+            .map(|p| self.save_prop(p))
+            .chain(self.dormant.values().flatten().cloned())
             .collect()
+    }
+    fn near_saved(p: &SavedProp, camera: [f32; 2], margin: f32) -> bool {
+        let radius = p.size[0].hypot(p.size[1]) * 0.5
+            + p.skeleton.as_ref().map_or(0.0, |s| s.displacement_extent());
+        p.position[0] + radius >= camera[0] - margin
+            && p.position[0] - radius <= camera[0] + 400.0 + margin
+            && p.position[1] + radius >= camera[1] - margin
+            && p.position[1] - radius <= camera[1] + 300.0 + margin
+    }
+    pub fn restore_for_view(&mut self, p: SavedProp, camera: [f32; 2]) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.has_prop(p.id), "duplicate body ID");
+        anyhow::ensure!(
+            self.stored_body_count() < MAX_STORED_BODIES,
+            "persistent body limit exceeded"
+        );
+        if Self::near_saved(&p, camera, 160.0) && self.props.len() < MAX_BODIES - 16 {
+            return self.restore_prop(p);
+        }
+        let mut check = Self::new(0.0, 0.0);
+        check.restore_prop(p.clone())?;
+        self.next_id = self.next_id.max(p.id + 1);
+        let key = crate::world::World::location(p.position[0] as i32, p.position[1] as i32).0;
+        self.dormant.entry(key).or_default().push(p);
+        Ok(())
+    }
+    pub fn stream_bodies(&mut self, camera: [f32; 2]) {
+        let held = self.grab_info().map(|g| g.0);
+        let ids: Vec<_> = self
+            .props
+            .iter()
+            .filter(|p| Some(p.id) != held)
+            .filter_map(|p| {
+                let b = &self.scene.bodies[p.handle];
+                let radius = p.size[0].hypot(p.size[1]) * 0.5
+                    + p.skeleton.as_ref().map_or(0.0, |s| s.displacement_extent());
+                let t = b.translation() * PX;
+                (t.x + radius < camera[0] - 240.0
+                    || t.x - radius > camera[0] + 640.0
+                    || t.y + radius < camera[1] - 240.0
+                    || t.y - radius > camera[1] + 540.0)
+                    .then_some(p.id)
+            })
+            .take(16)
+            .collect();
+        for id in ids {
+            let saved = self.saved_prop(id).unwrap();
+            self.delete_prop(id);
+            let key =
+                crate::world::World::location(saved.position[0] as i32, saved.position[1] as i32).0;
+            self.dormant.entry(key).or_default().push(saved);
+        }
+        let mut waking = Vec::new();
+        let available = (MAX_BODIES - 16).saturating_sub(self.props.len()).min(16);
+        for bodies in self.dormant.values_mut() {
+            let mut i = 0;
+            while i < bodies.len() && waking.len() < available {
+                if Self::near_saved(&bodies[i], camera, 160.0) {
+                    waking.push(bodies.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            if waking.len() == available {
+                break;
+            }
+        }
+        self.dormant.retain(|_, v| !v.is_empty());
+        for p in waking {
+            if self.restore_prop(p.clone()).is_err() {
+                let key =
+                    crate::world::World::location(p.position[0] as i32, p.position[1] as i32).0;
+                self.dormant.entry(key).or_default().push(p);
+            }
+        }
     }
     pub fn restore_prop(&mut self, p: SavedProp) -> anyhow::Result<()> {
         anyhow::ensure!(
-            p.id > 0 && p.id < u32::MAX && !self.props.iter().any(|q| q.id == p.id),
+            p.id > 0 && p.id < u32::MAX && !self.has_prop(p.id),
             "duplicate body ID"
         );
         anyhow::ensure!(
@@ -1449,6 +1582,7 @@ impl Physics {
             crate::tree_art::paint_existing(&mut raster, 137);
         }
         if self.props.len() >= MAX_BODIES
+            || self.stored_body_count() >= MAX_STORED_BODIES
             || raster.count() == 0
             || raster.width == 0
             || raster.height == 0
@@ -1702,6 +1836,7 @@ impl Physics {
         Self {
             scene,
             props: Vec::new(),
+            dormant: Default::default(),
             player,
             tiles: HashMap::new(),
             next_id: 1,
@@ -1744,7 +1879,7 @@ impl Physics {
         angle: f32,
         mass: Option<f32>,
     ) -> Option<u32> {
-        if self.props.len() >= MAX_BODIES {
+        if self.props.len() >= MAX_BODIES || self.stored_body_count() >= MAX_STORED_BODIES {
             return None;
         }
         let shape = if kind == BodyKind::Rock {
@@ -2012,7 +2147,14 @@ impl Physics {
         for p in &mut self.props {
             p.fracture_cooldown = (p.fracture_cooldown - dt).max(0.0);
         }
-        self.sync_terrain(world, camera);
+        self.sync_terrain(
+            world,
+            if free_camera {
+                camera
+            } else {
+                [player.x - 200.0, player.y - 150.0]
+            },
+        );
         self.scene.integration_parameters.dt = dt;
         self.scene.bodies[self.player].set_enabled(!free_camera);
         let grounded = [-3.0, 0.0, 3.0].iter().any(|dx| {

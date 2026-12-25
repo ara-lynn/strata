@@ -7,6 +7,7 @@ const BYTES: u64 = GAS_SIDE as u64 * GAS_SIDE as u64 * 16;
 pub use strata_native::fire::FireSource as GasSource;
 #[derive(Clone, Copy)]
 pub struct HeatFeedback {
+    pub tick: u64,
     pub id: u32,
     pub heat: f32,
     pub water: f32,
@@ -28,18 +29,23 @@ pub struct GpuGas {
     tick: u64,
     count: u32,
     probe_ids: Vec<u32>,
+    table: Vec<GasSource>,
+    bins: Vec<Vec<u32>>,
+    references: Vec<u32>,
     ready: bool,
     inflight: usize,
-    tx: mpsc::Sender<Result<Vec<HeatFeedback>, String>>,
-    rx: mpsc::Receiver<Result<Vec<HeatFeedback>, String>>,
+    pending: std::collections::BTreeSet<u64>,
+    tx: mpsc::Sender<(u64, Result<Vec<HeatFeedback>, String>)>,
+    rx: mpsc::Receiver<(u64, Result<Vec<HeatFeedback>, String>)>,
 }
 impl GpuGas {
-    pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
         (self.tx, self.rx) = mpsc::channel();
         self.inflight = 0;
+        self.pending.clear();
         self.ready = false;
-        self.last_tick = 0;
-        self.tick = 0;
+        self.last_tick = tick;
+        self.tick = tick;
         self.count = 0;
         self.probe_ids.clear();
         self.origin = [0; 2];
@@ -225,8 +231,18 @@ impl GpuGas {
             tick: 0,
             count: 0,
             probe_ids: Vec::new(),
+            table: vec![
+                GasSource {
+                    position: [0.0; 4],
+                    flow: [0.0; 4]
+                };
+                1792
+            ],
+            bins: (0..1024).map(|_| Vec::new()).collect(),
+            references: Vec::with_capacity(4096),
             ready: false,
             inflight: 0,
+            pending: Default::default(),
             tx,
             rx,
         }
@@ -246,14 +262,16 @@ impl GpuGas {
         ];
         self.tick = tick;
         self.count = sources.len().min(256) as u32;
-        let mut table = vec![
-            GasSource {
-                position: [0.0; 4],
-                flow: [0.0; 4]
-            };
-            1792
-        ];
-        let mut bins = vec![Vec::<u32>::new(); 1024];
+        self.table.fill(GasSource {
+            position: [0.0; 4],
+            flow: [0.0; 4],
+        });
+        for bin in &mut self.bins {
+            bin.clear();
+        }
+        self.references.clear();
+        let table = &mut self.table;
+        let bins = &mut self.bins;
         for (i, source) in sources.iter().take(self.count as usize).enumerate() {
             let mut source = *source;
             source.position[2] = source.position[2].clamp(0.5, 12.0);
@@ -271,13 +289,13 @@ impl GpuGas {
                 }
             }
         }
-        let mut references = Vec::new();
-        for (i, bin) in bins.into_iter().enumerate() {
+        let references = &mut self.references;
+        for (i, bin) in bins.iter().enumerate() {
             table[256 + i].position[0] = references.len() as f32;
             table[256 + i].position[1] = bin.len() as f32;
-            references.extend(bin);
+            references.extend_from_slice(bin);
         }
-        for (i, reference) in references.into_iter().enumerate() {
+        for (i, reference) in references.iter().copied().enumerate() {
             let r = &mut table[1280 + i / 8];
             if i % 8 < 4 {
                 r.position[i % 8] = reference as f32;
@@ -285,9 +303,10 @@ impl GpuGas {
                 r.flow[i % 8 - 4] = reference as f32;
             }
         }
-        queue.write_buffer(&self.sources, 0, bytemuck::cast_slice(&table));
+        queue.write_buffer(&self.sources, 0, bytemuck::cast_slice(table));
         let probes = &probes[..probes.len().min(512)];
-        self.probe_ids = probes.iter().map(|p| p[2] as u32).collect();
+        self.probe_ids.clear();
+        self.probe_ids.extend(probes.iter().map(|p| p[2] as u32));
         if !probes.is_empty() {
             queue.write_buffer(&self.probes, 0, bytemuck::cast_slice(probes));
         }
@@ -367,6 +386,8 @@ impl GpuGas {
         let copy = read.clone();
         let ids = self.probe_ids.clone();
         let tx = self.tx.clone();
+        let tick = self.tick;
+        self.pending.insert(tick);
         read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let out = r.map_err(|e| e.to_string()).and_then(|()| {
                 let data = copy
@@ -379,6 +400,7 @@ impl GpuGas {
                     .iter()
                     .zip(ids)
                     .map(|(b, id)| HeatFeedback {
+                        tick,
                         id,
                         heat: f32::from_le_bytes(b[0..4].try_into().unwrap()),
                         water: f32::from_le_bytes(b[4..8].try_into().unwrap()),
@@ -389,13 +411,19 @@ impl GpuGas {
                 copy.unmap();
                 Ok(out)
             });
-            let _ = tx.send(out);
+            let _ = tx.send((tick, out));
         });
+    }
+    pub fn feedback_due(&self, target: u64) -> bool {
+        self.pending.first().is_some_and(|tick| {
+            tick.saturating_add(strata_native::simulation::ENVIRONMENT_FEEDBACK_DELAY) <= target
+        })
     }
     pub fn collect(&mut self) -> Result<Vec<HeatFeedback>> {
         let mut out = Vec::new();
-        while let Ok(result) = self.rx.try_recv() {
+        while let Ok((tick, result)) = self.rx.try_recv() {
             self.inflight -= 1;
+            self.pending.remove(&tick);
             out.extend(result.map_err(anyhow::Error::msg)?);
         }
         Ok(out)

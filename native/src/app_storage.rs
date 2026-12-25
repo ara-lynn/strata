@@ -241,11 +241,11 @@ impl App {
         true
     }
 
-    fn capture_map(&mut self) -> Result<Option<Snapshot>> {
+    fn capture_map(&mut self) -> Result<Option<strata_native::save::PendingSnapshot>> {
         let r = self.renderer.as_mut().unwrap();
         r.water.collect(&r.device, &mut self.sim.world)?;
         if r.water.checkpoint_ready() {
-            Ok(Some(Snapshot::capture(&self.sim)?))
+            Ok(Some(Snapshot::capture_deferred(&self.sim)?))
         } else {
             Ok(None)
         }
@@ -267,7 +267,8 @@ impl App {
                             result,
                         };
                         std::thread::spawn(move || {
-                            let _ = tx.send(snapshot.write(&path));
+                            let _ = tx
+                                .send(snapshot.finish().and_then(|snapshot| snapshot.write(&path)));
                         });
                     }
                     Err(error) => {
@@ -339,7 +340,7 @@ impl App {
             self.sim.free_camera = true;
         }
         self.accumulator = 0.0;
-        self.renderer.as_mut().unwrap().reset_world();
+        self.renderer.as_mut().unwrap().reset_world(self.sim.tick);
     }
 }
 

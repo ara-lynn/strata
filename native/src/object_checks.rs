@@ -85,7 +85,7 @@ pub fn run() -> Result<()> {
         }
         if phase == 2 {
             sim.camera = [80.9, 1040.1];
-            gpu.reset_world();
+            gpu.reset_world(sim.tick);
         }
         // Warm caches before comparing identical frozen scenes.
         gpu.reference_objects = false;
@@ -166,7 +166,7 @@ fn benchmark(gpu: &mut Renderer, sim: &mut Simulation) -> Result<()> {
         let mut render = Vec::new();
         for frame in 0..22 {
             let start = std::time::Instant::now();
-            gpu.prepare(sim, [180.0, 1180.0], 1.0)?;
+            gpu.prepare_with_environment(sim, [180.0, 1180.0], 1.0)?;
             let cpu = start.elapsed().as_secs_f64() * 1000.0;
             let start = std::time::Instant::now();
             let command = gpu.draw(&view);
@@ -242,7 +242,7 @@ fn fixed_rock_benchmark(gpu: &mut Renderer, sim: &mut Simulation) -> Result<()> 
         let mut samples = Vec::new();
         for frame in 0..14 {
             sim.tick += 2;
-            gpu.prepare(sim, [180.0, 1180.0], 1.0)?;
+            gpu.prepare_with_environment(sim, [180.0, 1180.0], 1.0)?;
             let start = std::time::Instant::now();
             let command = gpu.draw(&view);
             gpu.submit(command);

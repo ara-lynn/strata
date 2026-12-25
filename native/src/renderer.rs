@@ -32,6 +32,9 @@ pub struct Renderer {
     pub surface: Option<wgpu::Surface<'static>>,
     pub config: wgpu::SurfaceConfiguration,
     pub adapter_name: String,
+    pub(crate) environment_warning: Option<String>,
+    pending_heat: std::collections::BTreeMap<u64, Vec<crate::gas::HeatFeedback>>,
+    pending_hydro: std::collections::BTreeMap<u64, Vec<strata_native::physics::FluidSample>>,
     pub water: GpuWater,
     pub gas: GpuGas,
     pub far_layer: crate::far_layer::FarLayer,
@@ -62,6 +65,8 @@ pub struct Renderer {
     atlas: wgpu::Texture,
     slots: HashMap<Key, Key>,
     upload: Vec<u32>,
+    atlas_cache: HashMap<Key, Vec<u32>>,
+    pub(crate) terrain_upload_bytes: u64,
     visible: Vec<[f32; 4]>,
     actor_animation: strata_native::actor::Animation,
 }
@@ -634,6 +639,9 @@ impl Renderer {
             surface,
             config,
             adapter_name,
+            environment_warning: None,
+            pending_heat: Default::default(),
+            pending_hydro: Default::default(),
             water,
             gas,
             sky,
@@ -660,6 +668,8 @@ impl Renderer {
             atlas,
             slots: HashMap::new(),
             upload: vec![0; AREA * 4],
+            atlas_cache: HashMap::new(),
+            terrain_upload_bytes: 0,
             visible: Vec::with_capacity(24000),
         })
     }
@@ -694,30 +704,76 @@ impl Renderer {
             ]),
         );
     }
-    pub fn reset_world(&mut self) {
+    pub fn reset_world(&mut self, tick: u64) {
         self.slots.clear();
+        self.environment_warning = None;
+        self.pending_heat.clear();
+        self.pending_hydro.clear();
+        self.atlas_cache.clear();
         self.far_layer.reset();
         self.body_cache.clear();
         self.house_revisions.clear();
-        self.water.reset(&self.device, &self.queue);
-        self.gas.reset(&self.device, &self.queue);
+        self.water.reset(&self.device, &self.queue, tick);
+        self.gas.reset(&self.device, &self.queue, tick);
         self.sky.reset();
         self.surface_relief.reset();
         self.actor_animation = Default::default();
     }
-    pub fn prepare(&mut self, sim: &mut Simulation, aim: [f32; 2], seconds: f32) -> Result<()> {
-        self.far_layer.prepare(&self.queue, sim);
-        self.water.collect(&self.device, &mut sim.world)?;
+    /// Explicit fixed-tick environment update, independent of presentation.
+    pub fn collect_environment(&mut self, sim: &mut Simulation) -> Result<()> {
+        if let Err(error) = self.water.collect(&self.device, &mut sim.world) {
+            if error
+                .downcast_ref::<crate::water::CheckpointReadError>()
+                .is_none()
+            {
+                return Err(error);
+            }
+            self.environment_warning = Some(error.to_string());
+        }
+        self.water.retry_failed();
         for sample in self.gas.collect()? {
-            sim.fire
-                .feedback(sample.id, sample.heat, sample.water, sample.smoke);
+            self.pending_heat
+                .entry(sample.tick)
+                .or_default()
+                .push(sample);
         }
         for sample in self.water.collect_feedback()? {
-            sim.physics.accept_fluid(sample);
+            self.pending_hydro
+                .entry(sample.tick)
+                .or_default()
+                .push(sample);
         }
-        let bodies = sim
-            .physics
-            .render_data_cached(sim.camera, &mut self.body_cache);
+        let target = sim.tick.saturating_add(1);
+        let delay = strata_native::simulation::ENVIRONMENT_FEEDBACK_DELAY;
+        while self
+            .pending_heat
+            .first_key_value()
+            .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
+        {
+            for sample in self.pending_heat.pop_first().unwrap().1 {
+                sim.fire
+                    .feedback(sample.id, sample.heat, sample.water, sample.smoke);
+            }
+        }
+        while self
+            .pending_hydro
+            .first_key_value()
+            .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
+        {
+            for sample in self.pending_hydro.pop_first().unwrap().1 {
+                sim.physics.accept_fluid(sample);
+            }
+        }
+        Ok(())
+    }
+    pub fn environment_ready(&mut self, sim: &mut Simulation) -> Result<bool> {
+        self.collect_environment(sim)?;
+        let target = sim.tick.saturating_add(1);
+        Ok(!self.water.feedback_due(target) && !self.gas.feedback_due(target))
+    }
+    fn upload_bodies(&mut self, sim: &Simulation) -> Vec<strata_native::physics::BodyInstance> {
+        let camera = strata_native::camera::origin(sim.camera);
+        let bodies = sim.physics.render_data_cached(camera, &mut self.body_cache);
         for (offset, pixels) in &self.body_cache.uploads {
             self.queue.write_buffer(
                 &self.body_pixels,
@@ -725,7 +781,7 @@ impl Renderer {
                 bytemuck::cast_slice(pixels),
             );
         }
-        self.body_tiles.update(&bodies, sim.camera);
+        self.body_tiles.update(&bodies, camera);
         if self.reference_objects {
             // Diagnostic oracle: give every screen tile the entire sorted list.
             self.body_tiles.words.clear();
@@ -750,11 +806,139 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.body_buffer, 0, bytemuck::cast_slice(&bodies));
         }
-        let mut sources = sim.effects.lights(sim.camera);
+        bodies
+    }
+    pub fn synchronize_environment(&mut self, sim: &mut Simulation) -> Result<()> {
+        self.terrain_upload_bytes = 0;
+        sim.map_metadata.far_plan.ensure(sim.world.terrain);
+        sim.grass.refresh(&sim.world, sim.camera, sim.tick);
+        self.collect_environment(sim)?;
+        let bodies = self.upload_bodies(sim);
+        let cx = (sim.camera[0] as i32).div_euclid(CHUNK);
+        let cy = (sim.camera[1] as i32).div_euclid(CHUNK);
+        for y in cy - 1..=cy + 3 {
+            for x in cx - 1..=cx + 4 {
+                let key = (x, y);
+                self.water
+                    .sync_slot(&self.device, &self.queue, &mut sim.world, key);
+                let slot = (x.rem_euclid(8), y.rem_euclid(8));
+                let changed = self.slots.get(&slot) != Some(&key);
+                if let Some(chunk) = sim.world.chunks.get_mut(&key) {
+                    if !changed && !chunk.dirty {
+                        continue;
+                    }
+                    for i in 0..AREA {
+                        self.upload[i * 4] = chunk.cells[i] as u32;
+                        self.upload[i * 4 + 1] = chunk.background[i] as u32;
+                        self.upload[i * 4 + 2] = sim.world.colors.get(&key).map_or(0, |c| c[i]);
+                        self.upload[i * 4 + 3] = chunk.anchors[i] as u32;
+                    }
+                    chunk.dirty = false;
+                } else {
+                    if !changed {
+                        continue;
+                    }
+                    self.upload.fill(0);
+                }
+                let cache = self
+                    .atlas_cache
+                    .entry(slot)
+                    .or_insert_with(|| vec![0; AREA * 4]);
+                let mut rect = [CHUNK as usize, CHUNK as usize, 0usize, 0usize];
+                for i in 0..AREA {
+                    if changed || cache[i * 4..i * 4 + 4] != self.upload[i * 4..i * 4 + 4] {
+                        let x = i % CHUNK as usize;
+                        let y = i / CHUNK as usize;
+                        rect[0] = rect[0].min(x);
+                        rect[1] = rect[1].min(y);
+                        rect[2] = rect[2].max(x + 1);
+                        rect[3] = rect[3].max(y + 1);
+                    }
+                }
+                if rect[2] > rect[0] && rect[3] > rect[1] {
+                    cache.copy_from_slice(&self.upload);
+                    self.terrain_upload_bytes +=
+                        ((rect[2] - rect[0]) * (rect[3] - rect[1]) * 16) as u64;
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &self.atlas,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: (slot.0 * CHUNK) as u32 + rect[0] as u32,
+                                y: (slot.1 * CHUNK) as u32 + rect[1] as u32,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        bytemuck::cast_slice(
+                            &self.upload[(rect[1] * CHUNK as usize + rect[0]) * 4..],
+                        ),
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(CHUNK as u32 * 16),
+                            rows_per_image: Some(CHUNK as u32),
+                        },
+                        wgpu::Extent3d {
+                            width: (rect[2] - rect[0]) as u32,
+                            height: (rect[3] - rect[1]) as u32,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                self.slots.insert(slot, key);
+            }
+        }
+        self.water.prepare(
+            &self.queue,
+            sim.camera,
+            sim.tick,
+            &mut sim.water_pours,
+            &bodies,
+            (!sim.free_camera).then_some([
+                sim.player.x,
+                sim.player.y + 9.5,
+                sim.player.vx,
+                sim.player.vy,
+            ]),
+        );
+        self.gas.prepare(
+            &self.queue,
+            sim.camera,
+            sim.tick,
+            &sim.fire.sources,
+            &sim.fire.probes,
+            [sim.wind, 0.0],
+        );
+        Ok(())
+    }
+    pub fn advance_environment(&mut self, sim: &mut Simulation) -> Result<()> {
+        self.synchronize_environment(sim)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.water.encode(&mut encoder);
+        self.gas.encode(&mut encoder);
+        self.submit(encoder.finish());
+        Ok(())
+    }
+    /// Diagnostic convenience; the application advances each CPU tick explicitly.
+    pub fn prepare_with_environment(
+        &mut self,
+        sim: &mut Simulation,
+        aim: [f32; 2],
+        seconds: f32,
+    ) -> Result<()> {
+        self.advance_environment(sim)?;
+        self.prepare(sim, aim, seconds)
+    }
+    /// Read-only frame snapshot. Rendering cannot advance or mutate the world.
+    pub fn prepare(&mut self, sim: &Simulation, aim: [f32; 2], seconds: f32) -> Result<()> {
+        let camera = strata_native::camera::origin(sim.camera);
+        self.far_layer.prepare(&self.queue, sim);
+        let bodies = self.upload_bodies(sim);
+        let mut sources = sim.effects.lights(camera);
         let budget = 16 - sources.len();
         sources.extend(
             sim.scenery
-                .light_data(&sim.physics, sim.camera)
+                .light_data(&sim.physics, camera)
                 .into_iter()
                 .take(budget),
         );
@@ -766,10 +950,10 @@ impl Renderer {
             }
             let [x, y, _, heat] = flame.position;
             if heat < 0.3
-                || x < sim.camera[0] - 64.0
-                || x > sim.camera[0] + 464.0
-                || y < sim.camera[1] - 64.0
-                || y > sim.camera[1] + 364.0
+                || x < camera[0] - 64.0
+                || x > camera[0] + 464.0
+                || y < camera[1] - 64.0
+                || y > camera[1] + 364.0
             {
                 continue;
             }
@@ -850,7 +1034,7 @@ impl Renderer {
                 .physics
                 .grab_info()
                 .map_or([0.0; 4], |(id, q)| [q[0], q[1], 1.0, id as f32]),
-            camera: [sim.camera[0], sim.camera[1], 400.0, 300.0],
+            camera: [camera[0], camera[1], 400.0, 300.0],
             actor: [
                 self.actor_animation.frame(&sim.player, sim.tool_animation) as f32,
                 strata_native::actor::WIDTH as f32,
@@ -892,94 +1076,19 @@ impl Renderer {
         };
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&p));
-        let cx = (sim.camera[0] as i32).div_euclid(CHUNK);
-        let cy = (sim.camera[1] as i32).div_euclid(CHUNK);
-        for y in cy - 1..=cy + 3 {
-            for x in cx - 1..=cx + 4 {
-                let key = (x, y);
-                self.water
-                    .sync_slot(&self.device, &self.queue, &mut sim.world, key);
-                let slot = (x.rem_euclid(8), y.rem_euclid(8));
-                let changed = self.slots.get(&slot) != Some(&key);
-                if let Some(chunk) = sim.world.chunks.get_mut(&key) {
-                    if !changed && !chunk.dirty {
-                        continue;
-                    }
-                    for i in 0..AREA {
-                        self.upload[i * 4] = chunk.cells[i] as u32;
-                        self.upload[i * 4 + 1] = chunk.background[i] as u32;
-                        self.upload[i * 4 + 2] = sim.world.colors.get(&key).map_or(0, |c| c[i]);
-                        self.upload[i * 4 + 3] = chunk.anchors[i] as u32;
-                    }
-                    chunk.dirty = false;
-                } else {
-                    if !changed {
-                        continue;
-                    }
-                    self.upload.fill(0);
-                }
-                self.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.atlas,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: (slot.0 * CHUNK) as u32,
-                            y: (slot.1 * CHUNK) as u32,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    bytemuck::cast_slice(&self.upload),
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(CHUNK as u32 * 16),
-                        rows_per_image: Some(CHUNK as u32),
-                    },
-                    wgpu::Extent3d {
-                        width: CHUNK as u32,
-                        height: CHUNK as u32,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                self.slots.insert(slot, key);
-            }
-        }
-        self.water.prepare(
-            &self.queue,
-            sim.camera,
-            sim.tick,
-            &mut sim.water_pours,
-            &bodies,
-            (!sim.free_camera).then_some([
-                sim.player.x,
-                sim.player.y + 9.5,
-                sim.player.vx,
-                sim.player.vy,
-            ]),
-        );
-        self.gas.prepare(
-            &self.queue,
-            sim.camera,
-            sim.tick,
-            &sim.fire.sources,
-            &sim.fire.probes,
-            [sim.wind, 0.0],
-        );
         self.sky.prepare(&self.queue, sim);
         self.surface_relief.prepare(&self.queue, sim);
         self.visible.clear();
         self.visible
-            .extend(sim.vegetation.pixels(sim.camera, &sim.world));
-        sim.weather.write_pixels(sim.camera, &mut self.visible);
-        self.visible.extend(
-            sim.grass
-                .pixels(&sim.world, &sim.physics, sim.camera, sim.tick),
-        );
+            .extend(sim.vegetation.pixels(camera, &sim.world));
+        sim.weather.write_pixels(camera, &mut self.visible);
+        self.visible
+            .extend(sim.grass.render_pixels(&sim.world, &sim.physics, camera));
         for g in &sim.grains {
-            if g.x >= sim.camera[0]
-                && g.x < sim.camera[0] + 400.0
-                && g.y >= sim.camera[1]
-                && g.y < sim.camera[1] + 300.0
+            if g.x >= camera[0]
+                && g.x < camera[0] + 400.0
+                && g.y >= camera[1]
+                && g.y < camera[1] + 300.0
             {
                 self.visible.push([
                     g.x,
@@ -996,10 +1105,10 @@ impl Renderer {
             }
         }
         for s in &sim.sparks {
-            if s.x >= sim.camera[0]
-                && s.x < sim.camera[0] + 400.0
-                && s.y >= sim.camera[1]
-                && s.y < sim.camera[1] + 300.0
+            if s.x >= camera[0]
+                && s.x < camera[0] + 400.0
+                && s.y >= camera[1]
+                && s.y < camera[1] + 300.0
             {
                 self.visible.push([s.x, s.y, s.kind as f32, s.life]);
                 if s.kind == 49 {
@@ -1007,10 +1116,10 @@ impl Renderer {
                         let t = n as f32 * 0.009;
                         let x = s.x - s.vx * t;
                         let y = s.y - s.vy * t;
-                        if x >= sim.camera[0]
-                            && x < sim.camera[0] + 400.0
-                            && y >= sim.camera[1]
-                            && y < sim.camera[1] + 300.0
+                        if x >= camera[0]
+                            && x < camera[0] + 400.0
+                            && y >= camera[1]
+                            && y < camera[1] + 300.0
                         {
                             self.visible
                                 .push([x, y, 49.0, s.life * (1.0 - n as f32 * 0.28)]);
@@ -1043,8 +1152,6 @@ impl Renderer {
     }
     pub fn draw(&mut self, target: &wgpu::TextureView) -> wgpu::CommandBuffer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.water.encode(&mut encoder);
-        self.gas.encode(&mut encoder);
         self.sky.encode(&mut encoder);
         self.surface_relief.encode(&mut encoder);
         {
@@ -1109,8 +1216,6 @@ impl Renderer {
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 let mut encoder = self.device.create_command_encoder(&Default::default());
-                self.water.encode(&mut encoder);
-                self.gas.encode(&mut encoder);
                 self.sky.encode(&mut encoder);
                 self.submit(encoder.finish());
                 return Ok(());

@@ -48,27 +48,52 @@ fn hull_water(pos:vec2<i32>,side:i32)->f32 {
         if d==8||d==16 {wet=max(wet,liquid(q)*0.8);}
     }return wet;
 }
+var<workgroup> hydro_wet_rows:array<f32,2048>;
+var<workgroup> hydro_area:array<f32,64>;
+var<workgroup> hydro_moment:array<f32,64>;
+var<workgroup> hydro_wet:array<u32,64>;
 @compute @workgroup_size(64)
-fn buoyancy(@builtin(global_invocation_id) id:vec3<u32>) {
-    let n=id.x;if n>=p.extra.x{return;}
-    let b=rigids[n];
-    // Fixed cliffs still displace water, but cannot receive buoyant forces.
-    if p.extra.z==0u&&(b.motion.w<=0.0||b.details.w>0.5){hydro[n]=vec4<f32>(0);return;}
+fn buoyancy(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
+    let n=group.x;let b=rigids[n];
+    let candidate=p.extra.z!=0u||(b.motion.w>0.0&&b.details.w<0.5);
+    let top=i32(floor(b.pose.y-b.details.z))-1;
+    let rows=u32(max(0,i32(ceil(b.pose.y+b.details.z))+2-top));
+    var wet_count=0u;
+    if candidate {
+        for(var row=lane;row<min(rows,2048u);row+=64u){
+            let y=top+i32(row);
+            let a=vec2<i32>(i32(floor(b.pose.x-b.details.y-1.5)),y);
+            let c=vec2<i32>(i32(floor(b.pose.x+b.details.y+1.5)),y);
+            let wet=max(hull_water(a,-1),hull_water(c,1));
+            hydro_wet_rows[row]=wet;wet_count+=u32(wet>0.0);
+        }
+    }
+    hydro_wet[lane]=wet_count;workgroupBarrier();
+    for(var stride=32u;stride>0u;stride/=2u){
+        if lane<stride{hydro_wet[lane]+=hydro_wet[lane+stride];}workgroupBarrier();
+    }
     var area=0.0;var moment=0.0;
     let nx=u32(ceil(b.shape.x*0.5));let ny=u32(ceil(b.shape.y*0.5));
-    for(var yy=0u;yy<ny;yy++){for(var xx=0u;xx<nx;xx++){
-        let part=min(vec2<f32>(2),b.shape.xy-vec2<f32>(f32(xx*2u),f32(yy*2u)));
-        let local=-b.shape.xy*0.5+vec2<f32>(f32(xx*2u),f32(yy*2u))+part*0.5;
-        let world=b.pose.xy+vec2<f32>(local.x*b.pose.z-local.y*b.pose.w,local.x*b.pose.w+local.y*b.pose.z);
-        if !rigid_inside(b,world){continue;}
-        // Sample fluid outside the displaced silhouette. Reading the emptied
-        // interior would make Archimedes' force disappear as soon as a box floats.
-        let a=vec2<i32>(floor(vec2<f32>(b.pose.x-b.details.y-1.5,world.y)));
-        let c=vec2<i32>(floor(vec2<f32>(b.pose.x+b.details.y+1.5,world.y)));
-        let wet=max(hull_water(a,-1),hull_water(c,1));let volume=part.x*part.y*wet;
-        area+=volume;moment+=volume*(world.x-b.pose.x);
-    }}hydro[n]=vec4<f32>(area,moment,0,0);
+    if candidate&&(hydro_wet[0]>0u||rows>2048u){
+        for(var sample=lane;sample<nx*ny;sample+=64u){
+            let xx=sample%nx;let yy=sample/nx;
+            let part=min(vec2<f32>(2),b.shape.xy-vec2<f32>(f32(xx*2u),f32(yy*2u)));
+            let local=-b.shape.xy*0.5+vec2<f32>(f32(xx*2u),f32(yy*2u))+part*0.5;
+            let world=b.pose.xy+vec2<f32>(local.x*b.pose.z-local.y*b.pose.w,local.x*b.pose.w+local.y*b.pose.z);
+            let row=i32(floor(world.y))-top;var wet=0.0;
+            if row>=0&&row<i32(min(rows,2048u)){wet=hydro_wet_rows[u32(row)];}
+            else {let a=vec2<i32>(floor(vec2<f32>(b.pose.x-b.details.y-1.5,world.y)));let c=vec2<i32>(floor(vec2<f32>(b.pose.x+b.details.y+1.5,world.y)));wet=max(hull_water(a,-1),hull_water(c,1));}
+            if wet<=0.0||!rigid_inside(b,world){continue;}
+            let volume=part.x*part.y*wet;area+=volume;moment+=volume*(world.x-b.pose.x);
+        }
+    }
+    hydro_area[lane]=area;hydro_moment[lane]=moment;workgroupBarrier();
+    for(var stride=32u;stride>0u;stride/=2u){
+        if lane<stride{hydro_area[lane]+=hydro_area[lane+stride];hydro_moment[lane]+=hydro_moment[lane+stride];}workgroupBarrier();
+    }
+    if lane==0u{hydro[n]=vec4<f32>(hydro_area[0],hydro_moment[0],0,0);}
 }
+
 fn supported(pos:vec2<i32>)->bool {
     let below=pos+vec2<i32>(0,1);
     if !valid(below){return true;}
@@ -232,4 +257,27 @@ fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
     h=clamp(h,-4.0,4.0);v=clamp(v,-100.0,100.0);
     if abs(h)<0.0001&&abs(v)<0.0001 {h=0.0;v=0.0;}
     water[FIELD*3u+i]=bitcast<u32>(h);water[FIELD*4u+i]=bitcast<u32>(v);
+}
+
+// Diagnostic reference for numerical parity and measured speedups.
+@compute @workgroup_size(64)
+fn buoyancy_serial(@builtin(global_invocation_id) id:vec3<u32>) {
+    let n=id.x;if n>=p.extra.x{return;}
+    let b=rigids[n];
+    // Fixed cliffs still displace water, but cannot receive buoyant forces.
+    if p.extra.z==0u&&(b.motion.w<=0.0||b.details.w>0.5){hydro[n]=vec4<f32>(0);return;}
+    var area=0.0;var moment=0.0;
+    let nx=u32(ceil(b.shape.x*0.5));let ny=u32(ceil(b.shape.y*0.5));
+    for(var yy=0u;yy<ny;yy++){for(var xx=0u;xx<nx;xx++){
+        let part=min(vec2<f32>(2),b.shape.xy-vec2<f32>(f32(xx*2u),f32(yy*2u)));
+        let local=-b.shape.xy*0.5+vec2<f32>(f32(xx*2u),f32(yy*2u))+part*0.5;
+        let world=b.pose.xy+vec2<f32>(local.x*b.pose.z-local.y*b.pose.w,local.x*b.pose.w+local.y*b.pose.z);
+        if !rigid_inside(b,world){continue;}
+        // Sample fluid outside the displaced silhouette. Reading the emptied
+        // interior would make Archimedes' force disappear as soon as a box floats.
+        let a=vec2<i32>(floor(vec2<f32>(b.pose.x-b.details.y-1.5,world.y)));
+        let c=vec2<i32>(floor(vec2<f32>(b.pose.x+b.details.y+1.5,world.y)));
+        let wet=max(hull_water(a,-1),hull_water(c,1));let volume=part.x*part.y*wet;
+        area+=volume;moment+=volume*(world.x-b.pose.x);
+    }}hydro[n]=vec4<f32>(area,moment,0,0);
 }

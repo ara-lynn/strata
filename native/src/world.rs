@@ -1,15 +1,15 @@
+use crate::shared_map::SharedMap;
 use crate::terrain::{CHUNK, Chunk, HEIGHT, Terrain, WIDTH};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::mpsc,
-    thread,
-};
+use std::sync::Arc;
+use std::{collections::HashSet, sync::mpsc, thread};
 pub type Key = (i32, i32);
 pub struct World {
     pub terrain: Terrain,
-    pub chunks: HashMap<Key, Chunk>,
-    pub water_momentum: HashMap<Key, Vec<u32>>,
-    pub colors: HashMap<Key, Vec<u32>>,
+    pub(crate) archive: crate::world_archive::Archive,
+    pub archive_error: Option<String>,
+    pub chunks: SharedMap<Key, Chunk>,
+    pub water_momentum: SharedMap<Key, Vec<u32>>,
+    pub colors: SharedMap<Key, Vec<u32>>,
     pub structural_changes: Vec<(i32, i32)>,
     pending: HashSet<Key>,
     request: Option<mpsc::Sender<Key>>,
@@ -39,9 +39,11 @@ impl World {
             .expect("terrain worker");
         Self {
             terrain,
-            chunks: HashMap::new(),
-            water_momentum: HashMap::new(),
-            colors: HashMap::new(),
+            archive: crate::world_archive::Archive::new(),
+            archive_error: None,
+            chunks: SharedMap::new(),
+            water_momentum: SharedMap::new(),
+            colors: SharedMap::new(),
             structural_changes: Vec::new(),
             pending: HashSet::new(),
             request: Some(tx),
@@ -50,9 +52,66 @@ impl World {
             stopped,
         }
     }
+    fn install_archived(&mut self, p: crate::world_archive::Payload) {
+        if self.chunks.contains_key(&p.key) {
+            return;
+        }
+        if let Some(colors) = p.colors {
+            self.colors.insert(
+                p.key,
+                Arc::try_unwrap(colors).unwrap_or_else(|v| (*v).clone()),
+            );
+        }
+        if let Some(momentum) = p.momentum {
+            self.water_momentum.insert(
+                p.key,
+                Arc::try_unwrap(momentum).unwrap_or_else(|v| (*v).clone()),
+            );
+        }
+        self.chunks.insert(
+            p.key,
+            Arc::try_unwrap(p.chunk).unwrap_or_else(|v| (*v).clone()),
+        );
+    }
+    pub(crate) fn restore_chunk(
+        &mut self,
+        key: Key,
+        chunk: Chunk,
+        camera: [f32; 2],
+    ) -> anyhow::Result<()> {
+        let centre = (
+            (camera[0] as i32 + 200) / CHUNK,
+            (camera[1] as i32 + 150) / CHUNK,
+        );
+        if (key.0 - centre.0).abs() <= 5 && (key.1 - centre.1).abs() <= 5 {
+            self.chunks.insert(key, chunk);
+            return Ok(());
+        }
+        let p = crate::world_archive::Payload {
+            key,
+            chunk: Arc::new(chunk),
+            colors: self.colors.remove(&key).map(Arc::new),
+            momentum: self.water_momentum.remove(&key).map(Arc::new),
+        };
+        self.archive.store_now(p)
+    }
     pub fn bootstrap(&mut self, x: i32, y: i32) {
         for cy in (y - 24).div_euclid(CHUNK)..=(y + 24).div_euclid(CHUNK) {
             for cx in (x - 24).div_euclid(CHUNK)..=(x + 24).div_euclid(CHUNK) {
+                let key = (cx, cy);
+                if !self.chunks.contains_key(&key) {
+                    match self.archive.read(key) {
+                        Ok(Some(p)) => {
+                            self.install_archived(p);
+                            continue;
+                        }
+                        Err(error) => {
+                            self.archive_error = Some(error.to_string());
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 let terrain = self.terrain;
                 self.chunks
                     .entry((cx, cy))
@@ -61,6 +120,32 @@ impl World {
         }
     }
     pub fn stream(&mut self, camera: [f32; 2]) {
+        for reply in self.archive.collect() {
+            match reply {
+                crate::world_archive::Reply::Stored(p, Ok(path)) => {
+                    if self.chunks.is_current(&p.key, &p.chunk) && !p.chunk.water_on_gpu {
+                        self.archive.files.insert(p.key, path);
+                        if (p.key.0 - (camera[0] as i32 + 200) / CHUNK).abs() > 5
+                            || (p.key.1 - (camera[1] as i32 + 150) / CHUNK).abs() > 5
+                        {
+                            self.chunks.remove(&p.key);
+                            self.colors.remove(&p.key);
+                            self.water_momentum.remove(&p.key);
+                        }
+                    }
+                }
+                crate::world_archive::Reply::Stored(_, Err(error)) => {
+                    self.archive_error = Some(error.to_string())
+                }
+                crate::world_archive::Reply::Loaded(key, result) => {
+                    self.pending.remove(&key);
+                    match result {
+                        Ok(p) => self.install_archived(p),
+                        Err(error) => self.archive_error = Some(error.to_string()),
+                    }
+                }
+            }
+        }
         // Only a bounded number of completed jobs are integrated per frame.
         for _ in 0..4 {
             match self.ready.try_recv() {
@@ -89,13 +174,33 @@ impl World {
                     if self.pending.len() < 96
                         && !self.chunks.contains_key(&key)
                         && self.pending.insert(key)
+                        && !self.archive.loading(key)
                     {
                         let _ = self.request.as_ref().unwrap().send(key);
                     }
                 }
             }
         }
-        // Untouched distant chunks are reproducible. Edited chunks stay in RAM in this milestone.
+        let cold: Vec<_> = self
+            .chunks
+            .iter()
+            .filter(|(key, c)| {
+                c.modified
+                    && !c.water_on_gpu
+                    && ((key.0 - centre.0).abs() > 5 || (key.1 - centre.1).abs() > 5)
+            })
+            .map(|(&key, _)| key)
+            .take(2)
+            .collect();
+        for key in cold {
+            self.archive.store(crate::world_archive::Payload {
+                key,
+                chunk: self.chunks.shared(&key).unwrap(),
+                colors: self.colors.shared(&key),
+                momentum: self.water_momentum.shared(&key),
+            });
+        }
+        // Unmodified terrain is reproducible; edits are evicted after archive acknowledgement.
         if self.chunks.len() > 160 {
             self.chunks.retain(|&(x, y), c| {
                 c.modified

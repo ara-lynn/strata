@@ -51,10 +51,7 @@ fn scene() -> Simulation {
 fn advance(gpu: &mut Renderer, s: &mut Simulation, frames: u64) -> Result<()> {
     for _ in 0..frames {
         s.tick += 1;
-        gpu.prepare(s, [300.0, 100.0], 0.0)?;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        gpu.water.encode(&mut encoder);
-        gpu.submit(encoder.finish());
+        gpu.prepare_with_environment(s, [300.0, 100.0], 0.0)?;
     }
     Ok(())
 }
@@ -99,7 +96,7 @@ fn total(s: &Simulation) -> u64 {
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     for object in [false, true] {
-        gpu.reset_world();
+        gpu.reset_world(0);
         let mut s = scene();
         let initial = total(&s);
         advance(&mut gpu, &mut s, 3)?;
@@ -200,7 +197,7 @@ pub fn run() -> Result<()> {
         ("feet leave water", 110.0, -120.0, -120.0),
         ("deep underwater", 150.0, -120.0, 0.0),
     ] {
-        gpu.reset_world();
+        gpu.reset_world(0);
         let mut s = scene();
         s.player.vy = warm_velocity;
         advance(&mut gpu, &mut s, 3)?;

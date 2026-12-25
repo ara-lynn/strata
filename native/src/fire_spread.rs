@@ -16,7 +16,11 @@ fn dry(world: &World, p: [f32; 2]) -> bool {
     let x = p[0].floor() as i32;
     let y = p[1].floor() as i32;
     let (key, i) = World::location(x, y);
-    world.get(x, y) == Some(0) && world.chunks.get(&key).is_some_and(|c| c.water[i] < 0.15)
+    world.get(x, y) == Some(0)
+        && world
+            .chunks
+            .get(&key)
+            .is_some_and(|c| c.water_on_gpu || c.water[i] < 0.15)
 }
 fn clear(
     world: &World,
@@ -177,4 +181,24 @@ pub(crate) fn neighbors(
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn spread_does_not_read_a_gpu_owned_checkpoint_as_live_water() {
+        let mut world = World::new(137);
+        world.bootstrap(10, 10);
+        world.set(10, 10, 0);
+        let (key, i) = World::location(10, 10);
+        for water in [0.0, 1.0] {
+            let c = world.chunks.get_mut(&key).unwrap();
+            c.water[i] = water;
+            c.water_on_gpu = true;
+            assert!(dry(&world, [10.5, 10.5]));
+        }
+        world.chunks.get_mut(&key).unwrap().water_on_gpu = false;
+        assert!(!dry(&world, [10.5, 10.5]));
+    }
 }

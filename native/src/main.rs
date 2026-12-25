@@ -1,6 +1,7 @@
 mod actor_checks;
 mod app_editor;
 mod app_storage;
+mod audit_checks;
 mod body_checks;
 mod canopy_checks;
 mod capture;
@@ -110,6 +111,7 @@ struct App {
     test_snapshot: Option<strata_native::save::Snapshot>,
     pending_test: bool,
     editor_region: Option<(i32, i32)>,
+    occluded: bool,
 }
 impl App {
     fn new() -> Self {
@@ -144,6 +146,7 @@ impl App {
             test_snapshot: None,
             pending_test: false,
             editor_region: None,
+            occluded: false,
         }
     }
     fn paint(&mut self) {
@@ -159,14 +162,49 @@ impl App {
     fn aim(&self) -> [f32; 2] {
         self.layout().world(self.mouse_logical(), self.sim.camera)
     }
+    fn advance_fixed_ticks(&mut self, dt: f32) -> Result<()> {
+        self.sim.world.stream(self.sim.camera);
+        if let Some(error) = self.sim.world.archive_error.take() {
+            self.status = format!("Не удалось прочитать/выгрузить чанк: {error}");
+        }
+        self.sim.physics.stream_bodies(self.sim.camera);
+        self.prepare_edit_region();
+        if let Some(warning) = self.renderer.as_mut().unwrap().environment_warning.take() {
+            self.status = format!("Повторяем чтение воды: {warning}");
+        }
+        self.accumulator = (self.accumulator + dt).min(8.0 / 60.0);
+        let aim = self.aim();
+        while self.accumulator >= 1.0 / 60.0 {
+            if !self.editor.enabled || !self.editor.paused {
+                if !self
+                    .renderer
+                    .as_mut()
+                    .unwrap()
+                    .environment_ready(&mut self.sim)?
+                {
+                    break;
+                }
+                self.sim.step(&self.input, aim, 1.0 / 60.0);
+                self.renderer
+                    .as_mut()
+                    .unwrap()
+                    .advance_environment(&mut self.sim)?;
+            }
+            self.accumulator -= 1.0 / 60.0;
+        }
+        Ok(())
+    }
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        if self.renderer.is_none() {
+        if self.renderer.is_none() || self.occluded {
             return;
         }
         if self.editor.waiting && !self.storage_blocks_input() {
             let r = self.renderer.as_mut().unwrap();
-            if r.water.collect(&r.device, &mut self.sim.world).is_ok() && r.water.checkpoint_ready()
-            {
+            if let Err(error) = r.water.collect(&r.device, &mut self.sim.world) {
+                self.status = format!("Повторяем чтение воды: {error}");
+                r.water.retry_failed();
+            }
+            if r.water.checkpoint_ready() {
                 self.editor.waiting = false;
                 self.start_pending_test();
             }
@@ -184,19 +222,18 @@ impl App {
         let dt = begin.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = begin;
         self.editor_update(dt);
-        self.sim.world.stream(self.sim.camera);
-        self.prepare_edit_region();
-        self.accumulator = (self.accumulator + dt).min(8.0 / 60.0);
-        let aim = self.aim();
-        while self.accumulator >= 1.0 / 60.0 {
-            if !self.editor.enabled || !self.editor.paused {
-                self.sim.step(&self.input, aim, 1.0 / 60.0);
-            }
-            self.accumulator -= 1.0 / 60.0;
+        if let Err(error) = self.advance_fixed_ticks(dt) {
+            self.error = Some(error.to_string());
+            event_loop.exit();
+            return;
         }
+        let aim = self.aim();
         self.editor_present();
         let renderer = self.renderer.as_mut().unwrap();
-        if let Err(e) = renderer.prepare(&mut self.sim, aim, self.start.elapsed().as_secs_f32()) {
+        if let Err(e) = renderer
+            .synchronize_environment(&mut self.sim)
+            .and_then(|()| renderer.prepare(&self.sim, aim, self.start.elapsed().as_secs_f32()))
+        {
             self.error = Some(e.to_string());
             event_loop.exit();
             return;
@@ -263,6 +300,10 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::Occluded(hidden) => {
+                self.occluded = hidden;
+                self.last = Instant::now();
+            }
             WindowEvent::Focused(false) => {
                 self.input = Input::default();
                 self.right_down = false;
@@ -465,17 +506,33 @@ impl ApplicationHandler for App {
             self.request_map_action(MapAction::Close);
         }
         self.poll_storage();
+        if self.occluded
+            && self.renderer.is_some()
+            && !self.storage_blocks_input()
+            && !self.editor.waiting
+        {
+            let now = Instant::now();
+            let dt = now.duration_since(self.last).as_secs_f32().min(0.1);
+            self.last = now;
+            if let Err(error) = self.advance_fixed_ticks(dt) {
+                self.error = Some(error.to_string());
+                event_loop.exit();
+                return;
+            }
+        }
         if self.map_request == Some(MapRequest::Exit) {
             event_loop.exit();
             return;
         }
         // A minimized window might not redraw while an asynchronous file operation finishes.
-        event_loop.set_control_flow(if matches!(self.storage, Storage::Idle) {
+        event_loop.set_control_flow(if !self.occluded && matches!(self.storage, Storage::Idle) {
             ControlFlow::Wait
         } else {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
         });
-        if let Some(w) = &self.window {
+        if !self.occluded
+            && let Some(w) = &self.window
+        {
             w.request_redraw();
         }
     }
@@ -818,7 +875,7 @@ fn save_test() -> Result<()> {
     }
     for tick in 1..=30 {
         sim.tick = tick;
-        gpu.prepare(&mut sim, [120.0, 140.0], tick as f32 / 60.0)?;
+        gpu.prepare_with_environment(&mut sim, [120.0, 140.0], tick as f32 / 60.0)?;
         let mut e = gpu.device.create_command_encoder(&Default::default());
         gpu.water.encode(&mut e);
         gpu.gas.encode(&mut e);
@@ -851,10 +908,10 @@ fn save_test() -> Result<()> {
     strata_native::save::Snapshot::capture(&sim)?.write(&path)?;
     let mut restored = strata_native::save::Snapshot::read(&path)?.restore()?;
     anyhow::ensure!(volume(&restored) == before, "saved GPU water changed");
-    gpu.reset_world();
+    gpu.reset_world(restored.tick);
     restored.camera = [0.0, 0.0];
     restored.tick += 1;
-    gpu.prepare(&mut restored, [120.0, 140.0], 1.0)?;
+    gpu.prepare_with_environment(&mut restored, [120.0, 140.0], 1.0)?;
     let mut e = gpu.device.create_command_encoder(&Default::default());
     gpu.water.encode(&mut e);
     gpu.gas.encode(&mut e);
@@ -1164,6 +1221,15 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--layer-test") {
         return layer_checks::run();
+    }
+    if std::env::args().any(|a| a == "--audit-test") {
+        return audit_checks::run();
+    }
+    if std::env::args().any(|a| a == "--state-bench") {
+        return audit_checks::state_bench();
+    }
+    if std::env::args().any(|a| a == "--audit-bench") {
+        return audit_checks::bench();
     }
     if std::env::args().any(|a| a == "--actor-test") {
         return actor_checks::run();

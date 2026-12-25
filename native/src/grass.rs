@@ -236,6 +236,14 @@ impl Grass {
         tick: u64,
     ) -> Vec<[f32; 4]> {
         self.refresh(world, camera, tick);
+        self.render_pixels(world, physics, camera)
+    }
+    pub fn render_pixels(
+        &self,
+        world: &World,
+        physics: &Physics,
+        camera: [f32; 2],
+    ) -> Vec<[f32; 4]> {
         let mut pixels = Vec::with_capacity(self.roots.len() * 16);
         let mut last = None;
         let mut add = |x: i32, y: i32, color: u32| {

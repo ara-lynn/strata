@@ -57,8 +57,20 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
             "DPI mapping changed world coordinates"
         );
         ensure!((l.scale * dpi).fract() == 0.0, "scene scale is fractional");
+        let camera = [100.9, 200.8];
+        let picked = l.world(
+            [
+                l.viewport.x + 10.75 * l.scale,
+                l.viewport.y + 20.75 * l.scale,
+            ],
+            camera,
+        );
+        ensure!(
+            picked.map(f32::floor) == [110.0, 220.0],
+            "fractional camera picking disagrees with rendered cell: {picked:?}"
+        );
     }
-    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
+    let mut frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
     for dpi in [1.0, 2.0] {
         let layout = Layout::new([(1000.0 * dpi) as u32, (800.0 * dpi) as u32], dpi, true);
         let toolbar = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
@@ -83,7 +95,7 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     gpu.set_viewport([layout.area.x, layout.area.y, layout.area.w, layout.area.h]);
     gpu.ui.prepare(
         &gpu.queue,
-        frame,
+        &mut frame,
         [1600, 1000],
         editor.preview.as_ref(),
         editor.revision,
@@ -105,10 +117,10 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
         "UI text is not antialiased at window resolution"
     );
     editor.choose_asset(Asset::Tree);
-    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
+    let mut frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
     gpu.ui.prepare(
         &gpu.queue,
-        frame,
+        &mut frame,
         [1600, 1000],
         editor.preview.as_ref(),
         editor.revision,
@@ -117,7 +129,7 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     let pixels = capture::read_frame(&mut gpu, &mut sim, aim)?;
     capture::write_ppm("/tmp/strata-editor-objects.ppm", 1600, 1000, &pixels)?;
     editor.tab = 2;
-    let frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
+    let mut frame = editor_ui::build(&editor, &sim, &layout, mouse, "Тестовый мир", "", None);
     for action in [
         Action::FogZone(true),
         Action::FogColor(0),
@@ -131,7 +143,7 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     }
     gpu.ui.prepare(
         &gpu.queue,
-        frame,
+        &mut frame,
         [1600, 1000],
         editor.preview.as_ref(),
         editor.revision,

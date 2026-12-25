@@ -25,10 +25,7 @@ fn amount(world: &World, x: i32, y: i32) -> u32 {
 fn advance(gpu: &mut Renderer, sim: &mut Simulation, frames: u64) -> Result<()> {
     for _ in 0..frames {
         sim.tick += 1;
-        gpu.prepare(sim, [160.0, 120.0], 0.0)?;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        gpu.water.encode(&mut encoder);
-        gpu.submit(encoder.finish());
+        gpu.prepare_with_environment(sim, [160.0, 120.0], 0.0)?;
     }
     Ok(())
 }
@@ -39,7 +36,7 @@ fn checkpoint(gpu: &mut Renderer, sim: &mut Simulation) -> Result<()> {
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     falling_stream(&mut gpu)?;
-    gpu.reset_world();
+    gpu.reset_world(0);
     let mut sim = Simulation::new(137);
     sim.weather.enabled = false;
     sim.world.chunks.clear();
@@ -134,10 +131,10 @@ pub fn run() -> Result<()> {
 
     advance(&mut gpu, &mut sim, 4)?;
     sim.camera = [1152.0, 0.0];
-    gpu.prepare(&mut sim, [0.0, 0.0], 0.0)?;
+    gpu.prepare_with_environment(&mut sim, [0.0, 0.0], 0.0)?;
     // Reverse immediately, without waiting for the outgoing map callbacks.
     sim.camera = [80.0, 0.0];
-    gpu.prepare(&mut sim, [0.0, 0.0], 0.0)?;
+    gpu.prepare_with_environment(&mut sim, [0.0, 0.0], 0.0)?;
     checkpoint(&mut gpu, &mut sim)?;
     ensure!(
         volume(&sim.world) == initial,

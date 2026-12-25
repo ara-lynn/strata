@@ -11,6 +11,14 @@ use strata_native::{
     terrain::AREA,
     world::{Key, World},
 };
+#[derive(Debug)]
+pub(crate) struct CheckpointReadError(pub String);
+impl std::fmt::Display for CheckpointReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for CheckpointReadError {}
 pub const UNIT: u32 = 4096;
 const SLOTS: usize = 64;
 const TILE_BYTES: u64 = AREA as u64 * 4;
@@ -26,7 +34,7 @@ const SCHEDULE: [[u32; 3]; PHASES] = [
     [1, 16, 1],
 ];
 type Snapshot = (Key, std::result::Result<Vec<u32>, String>);
-type HydroResult = std::result::Result<Vec<FluidSample>, String>;
+type HydroResult = (u64, std::result::Result<Vec<FluidSample>, String>);
 pub struct GpuWater {
     pub reference_fixed_buoyancy: bool,
     pub buffer: wgpu::Buffer,
@@ -39,17 +47,24 @@ pub struct GpuWater {
     pour_pipeline: wgpu::ComputePipeline,
     stamp_pipeline: wgpu::ComputePipeline,
     hydro_pipeline: wgpu::ComputePipeline,
+    serial_hydro_pipeline: wgpu::ComputePipeline,
     impact_pipeline: wgpu::ComputePipeline,
     wave_pipeline: wgpu::ComputePipeline,
-    hydro: wgpu::Buffer,
+    pub(crate) hydro: wgpu::Buffer,
     hydro_tx: mpsc::Sender<HydroResult>,
     hydro_rx: mpsc::Receiver<HydroResult>,
     hydro_inflight: usize,
+    hydro_pending: std::collections::BTreeSet<u64>,
     hydro_ready: bool,
+    pub(crate) feedback_requests: u64,
+    #[cfg(debug_assertions)]
+    pub(crate) fail_next_checkpoint: bool,
     body_info: Vec<BodyInstance>,
     bind: Vec<wgpu::BindGroup>,
     slots: HashMap<usize, Key>,
     pending: HashSet<Key>,
+    readbacks: HashMap<Key, wgpu::Buffer>,
+    failed: HashSet<Key>,
     tx: mpsc::Sender<Snapshot>,
     rx: mpsc::Receiver<Snapshot>,
     tag_data: [[i32; 4]; SLOTS],
@@ -61,6 +76,7 @@ pub struct GpuWater {
     editor_overrides: HashMap<Key, HashMap<usize, f32>>,
     pour_count: u32,
     previous_player_velocity: Option<f32>,
+    last_hydro_tick: u64,
 }
 impl GpuWater {
     pub fn new(
@@ -186,6 +202,7 @@ impl GpuWater {
         let pour_pipeline = make("pour");
         let stamp_pipeline = make("stamp");
         let hydro_pipeline = make("buoyancy");
+        let serial_hydro_pipeline = make("buoyancy_serial");
         let impact_pipeline = make("impact_sources");
         let wave_pipeline = make("surface_waves");
         let view = atlas.create_view(&Default::default());
@@ -253,12 +270,17 @@ impl GpuWater {
             hydro,
             stamp_pipeline,
             hydro_pipeline,
+            serial_hydro_pipeline,
             impact_pipeline,
             wave_pipeline,
             hydro_tx,
             hydro_rx,
             hydro_inflight: 0,
+            hydro_pending: Default::default(),
             hydro_ready: false,
+            feedback_requests: 0,
+            #[cfg(debug_assertions)]
+            fail_next_checkpoint: false,
             body_info: Vec::new(),
             support,
             params,
@@ -268,6 +290,8 @@ impl GpuWater {
             bind,
             slots: HashMap::new(),
             pending: HashSet::new(),
+            readbacks: HashMap::new(),
+            failed: HashSet::new(),
             tx,
             rx,
             tag_data: [[0; 4]; SLOTS],
@@ -279,6 +303,7 @@ impl GpuWater {
             editor_overrides: HashMap::new(),
             pour_count: 0,
             previous_player_velocity: None,
+            last_hydro_tick: 0,
         }
     }
     fn slot(key: Key) -> usize {
@@ -286,8 +311,17 @@ impl GpuWater {
     }
     pub fn collect(&mut self, device: &wgpu::Device, world: &mut World) -> Result<()> {
         device.poll(wgpu::PollType::Poll)?;
+        let mut error = None;
         while let Ok((key, result)) = self.rx.try_recv() {
-            let units = result.map_err(anyhow::Error::msg)?;
+            self.pending.remove(&key);
+            let units = match result {
+                Ok(units) => units,
+                Err(message) => {
+                    self.failed.insert(key);
+                    error = Some(anyhow::Error::new(CheckpointReadError(message)));
+                    continue;
+                }
+            };
             let c = world
                 .chunks
                 .get_mut(&key)
@@ -313,9 +347,14 @@ impl GpuWater {
                 }
             }
             c.water_on_gpu = false;
-            self.pending.remove(&key);
+            self.readbacks.remove(&key);
+            self.failed.remove(&key);
         }
-        Ok(())
+        if let Some(error) = error {
+            Err(error)
+        } else {
+            Ok(())
+        }
     }
     fn capture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, key: Key) {
         let read = device.create_buffer(&wgpu::BufferDescriptor {
@@ -335,9 +374,15 @@ impl GpuWater {
             );
         }
         queue.submit([encoder.finish()]);
+        self.readbacks.insert(key, read.clone());
+        self.map_checkpoint(key, read);
+    }
+    fn map_checkpoint(&mut self, key: Key, read: wgpu::Buffer) {
         self.pending.insert(key);
         let tx = self.tx.clone();
         let copy = read.clone();
+        #[cfg(debug_assertions)]
+        let fail = std::mem::take(&mut self.fail_next_checkpoint);
         read.slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let result = result.map_err(|e| e.to_string()).and_then(|()| {
@@ -355,6 +400,13 @@ impl GpuWater {
                     copy.unmap();
                     Ok(units)
                 });
+                #[cfg(debug_assertions)]
+                let result = if fail {
+                    copy.unmap();
+                    Err("injected checkpoint readback error".to_string())
+                } else {
+                    result
+                };
                 let _ = tx.send((key, result));
             });
     }
@@ -376,7 +428,7 @@ impl GpuWater {
         }
         // A rapid camera reversal can revisit a slot before its callback. Do not
         // upload an old CPU checkpoint over the newer GPU state in that case.
-        if self.pending.contains(&key) {
+        if self.readbacks.contains_key(&key) {
             return;
         }
         let Some(c) = world.chunks.get_mut(&key) else {
@@ -449,7 +501,7 @@ impl GpuWater {
         if self.pour_count != 0 {
             queue.write_buffer(&self.pours, 0, bytemuck::cast_slice(&self.queued_pours));
         }
-        let mut data = vec![0u8; PHASES * 256];
+        let mut data = [0u8; PHASES * 256];
         for (i, phase) in SCHEDULE.into_iter().enumerate() {
             data[i * 256..i * 256 + 16].copy_from_slice(bytemuck::cast_slice(&self.rect));
             data[i * 256 + 16..i * 256 + 32].copy_from_slice(bytemuck::cast_slice(&[
@@ -475,13 +527,15 @@ impl GpuWater {
         let steps = self.desired_tick.saturating_sub(self.last_tick).min(8);
         let gx = ((self.rect[2] - self.rect[0]) as u32).div_ceil(8);
         let gy = ((self.rect[3] - self.rect[1]) as u32).div_ceil(8);
-        encoder.copy_buffer_to_buffer(
-            &self.buffer,
-            0,
-            &self.support,
-            0,
-            TILE_BYTES * SLOTS as u64 * 5,
-        );
+        if steps != 0 {
+            encoder.copy_buffer_to_buffer(
+                &self.buffer,
+                0,
+                &self.support,
+                0,
+                TILE_BYTES * SLOTS as u64 * 5,
+            );
+        }
         if steps != 0 {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("water entry impacts"),
@@ -517,14 +571,14 @@ impl GpuWater {
                 0,
                 TILE_BYTES * SLOTS as u64,
             );
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("conservative liquid exchanges"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
             for _ in 0..4 {
-                for phase in 0..PHASES {
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("conservative liquid exchange"),
-                        timestamp_writes: None,
-                    });
-                    pass.set_pipeline(&self.pipeline);
-                    pass.set_bind_group(0, &self.bind[phase], &[]);
+                for bind in &self.bind {
+                    pass.set_bind_group(0, bind, &[]);
                     pass.dispatch_workgroups(gx, gy, 1);
                 }
             }
@@ -547,8 +601,11 @@ impl GpuWater {
             );
         }
         if steps != 0
-            && !self.body_info.is_empty()
-            && self.desired_tick.is_multiple_of(2)
+            && self
+                .body_info
+                .iter()
+                .any(|b| self.reference_fixed_buoyancy || b.motion[3] > 0.0 && b.meta[3] < 0.5)
+            && self.desired_tick.saturating_sub(self.last_hydro_tick) >= 2
             && self.hydro_inflight < 2
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -557,12 +614,36 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.hydro_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
-            pass.dispatch_workgroups((self.body_info.len() as u32).div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(self.body_info.len() as u32, 1, 1);
             self.hydro_ready = true;
+            self.last_hydro_tick = self.desired_tick;
         }
         self.last_tick = self.desired_tick;
         self.pour_count = 0;
         self.queued_pours.clear();
+    }
+    pub(crate) fn diagnostic_hydro(&self, encoder: &mut wgpu::CommandEncoder, serial: bool) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("buoyancy diagnostic"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(if serial {
+            &self.serial_hydro_pipeline
+        } else {
+            &self.hydro_pipeline
+        });
+        pass.set_bind_group(0, &self.bind[0], &[]);
+        if !self.body_info.is_empty() {
+            pass.dispatch_workgroups(
+                if serial {
+                    (self.body_info.len() as u32).div_ceil(64)
+                } else {
+                    self.body_info.len() as u32
+                },
+                1,
+                1,
+            );
+        }
     }
     pub fn request_feedback(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if !self.hydro_ready {
@@ -570,6 +651,7 @@ impl GpuWater {
         }
         self.hydro_ready = false;
         self.hydro_inflight += 1;
+        self.feedback_requests += 1;
         let bytes = (self.body_info.len() * 16) as u64;
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("asynchronous buoyancy feedback"),
@@ -584,6 +666,7 @@ impl GpuWater {
         let tx = self.hydro_tx.clone();
         let info = self.body_info.clone();
         let tick = self.desired_tick;
+        self.hydro_pending.insert(tick);
         read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let result = r.map_err(|e| e.to_string()).and_then(|()| {
                 let data = copy
@@ -608,13 +691,19 @@ impl GpuWater {
                 copy.unmap();
                 Ok(out)
             });
-            let _ = tx.send(result);
+            let _ = tx.send((tick, result));
         });
+    }
+    pub fn feedback_due(&self, target: u64) -> bool {
+        self.hydro_pending.first().is_some_and(|tick| {
+            tick.saturating_add(strata_native::simulation::ENVIRONMENT_FEEDBACK_DELAY) <= target
+        })
     }
     pub fn collect_feedback(&mut self) -> Result<Vec<FluidSample>> {
         let mut out = Vec::new();
-        while let Ok(result) = self.hydro_rx.try_recv() {
+        while let Ok((tick, result)) = self.hydro_rx.try_recv() {
             self.hydro_inflight -= 1;
+            self.hydro_pending.remove(&tick);
             out.extend(result.map_err(anyhow::Error::msg)?);
         }
         Ok(out)
@@ -622,7 +711,7 @@ impl GpuWater {
     pub fn editor_upload(&mut self, queue: &wgpu::Queue, world: &World, cells: &[(i32, i32)]) {
         for &(x, y) in cells {
             let (key, i) = World::location(x, y);
-            if self.pending.contains(&key)
+            if self.readbacks.contains_key(&key)
                 && let Some(c) = world.chunks.get(&key)
             {
                 self.editor_overrides
@@ -654,7 +743,17 @@ impl GpuWater {
             }
         }
     }
+    pub fn retry_failed(&mut self) {
+        let failed: Vec<_> = self.failed.drain().collect();
+        for key in failed {
+            if let Some(read) = self.readbacks.get(&key).cloned() {
+                read.unmap();
+                self.map_checkpoint(key, read);
+            }
+        }
+    }
     pub fn begin_checkpoint(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.retry_failed();
         if self.desired_tick > self.last_tick || self.pour_count != 0 {
             let mut encoder = device.create_command_encoder(&Default::default());
             self.encode(&mut encoder);
@@ -669,20 +768,24 @@ impl GpuWater {
         self.tags_dirty = true;
     }
     pub fn checkpoint_ready(&self) -> bool {
-        self.pending.is_empty()
+        self.readbacks.is_empty()
     }
-    pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
         self.slots.clear();
         self.pending.clear();
+        self.readbacks.clear();
+        self.failed.clear();
         (self.tx, self.rx) = mpsc::channel();
         (self.hydro_tx, self.hydro_rx) = mpsc::channel();
         self.hydro_inflight = 0;
+        self.hydro_pending.clear();
         self.hydro_ready = false;
         self.body_info.clear();
         self.tag_data = [[0; 4]; SLOTS];
         self.tags_dirty = true;
-        self.last_tick = 0;
-        self.desired_tick = 0;
+        self.last_tick = tick;
+        self.desired_tick = tick;
+        self.last_hydro_tick = tick;
         self.previous_player_velocity = None;
         self.queued_pours.clear();
         self.editor_overrides.clear();

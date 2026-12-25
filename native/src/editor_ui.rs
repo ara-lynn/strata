@@ -146,12 +146,14 @@ impl Layout {
         }
     }
     pub fn world(&self, p: [f32; 2], camera: [f32; 2]) -> [f32; 2] {
+        let camera = strata_native::camera::origin(camera);
         [
             camera[0] + (p[0] - self.viewport.x) / self.scale,
             camera[1] + (p[1] - self.viewport.y) / self.scale,
         ]
     }
     pub fn point(&self, p: [f32; 2], camera: [f32; 2]) -> [f32; 2] {
+        let camera = strata_native::camera::origin(camera);
         [
             self.viewport.x + (p[0] - camera[0]) * self.scale,
             self.viewport.y + (p[1] - camera[1]) * self.scale,
@@ -1376,7 +1378,7 @@ impl UiRenderer {
     pub fn prepare(
         &mut self,
         queue: &wgpu::Queue,
-        mut frame: Frame,
+        frame: &mut Frame,
         size: [u32; 2],
         raster: Option<&Raster>,
         revision: u64,
@@ -1435,7 +1437,7 @@ impl UiRenderer {
                 }
             }
         }
-        for text in frame.texts {
+        for text in &frame.texts {
             let mut x = text.p[0] * frame.dpi;
             let y = text.p[1] * frame.dpi;
             let glyphs = text.value.chars().filter_map(|ch| {

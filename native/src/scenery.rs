@@ -75,8 +75,7 @@ impl Scenery {
     }
     pub fn populate(&mut self, world: &mut World, physics: &mut Physics, camera: [f32; 2]) {
         crate::outcrops::populate(world, physics, camera, &mut self.rock_sectors);
-        self.lamps
-            .retain(|id| physics.props.iter().any(|p| p.id == *id));
+        self.lamps.retain(|id| physics.has_prop(*id));
         let cx = (camera[0] as i32).div_euclid(128);
         let cy = (camera[1] as i32).div_euclid(128);
         let n = Noise(world.terrain.seed ^ 0xc451);

@@ -12,7 +12,7 @@ use strata_native::{
 fn warm(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
-        gpu.prepare(s, [350.0, 250.0], 0.0)?;
+        gpu.prepare_with_environment(s, [350.0, 250.0], 0.0)?;
         let center = s.camera.map(|v| (v * 0.78).floor() as i32 / 128);
         if (center[1]..=center[1] + 2).all(|y| {
             (center[0]..=center[0] + 3).all(|x| {
@@ -118,7 +118,7 @@ pub fn run() -> Result<()> {
         "far object was not rendered above the general background"
     );
     capture::write_ppm("/tmp/strata-far-plane.ppm", 800, 600, &a)?;
-    gpu.reset_world();
+    gpu.reset_world(0);
     let mut demo = Simulation::new(137);
     demo.camera = [70.0, 1010.0];
     demo.night = false;

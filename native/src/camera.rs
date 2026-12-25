@@ -1,6 +1,9 @@
 //! Vertical following keeps terrain/footstep noise inside a quiet screen band.
 const QUIET_BAND: f32 = 6.0;
 const SNAP_DISTANCE: f32 = 120.0;
+pub fn origin(camera: [f32; 2]) -> [f32; 2] {
+    camera.map(f32::floor)
+}
 /// Follow large height changes without chasing every subpixel/step underfoot.
 /// Camera position is the filter state, so saving/restoring needs no extra data.
 pub fn follow_y(current: f32, target: f32, vertical_speed: f32, dt: f32) -> f32 {

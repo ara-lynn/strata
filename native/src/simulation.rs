@@ -9,6 +9,7 @@ use crate::{
     weapons::{Charge, Shot, Spark, Weapon},
     world::World,
 };
+pub const ENVIRONMENT_FEEDBACK_DELAY: u64 = 2;
 pub const VIEW: [f32; 2] = [400.0, 300.0];
 #[derive(Default)]
 pub struct Input {
@@ -74,6 +75,7 @@ pub struct Simulation {
     pub weather: crate::weather::Weather,
     pub weapon: Weapon,
     pub shots: Vec<Shot>,
+    shot_buffer: Vec<Shot>,
     pub charges: Vec<Charge>,
     pub sparks: Vec<Spark>,
     pub effects: crate::effects::Effects,
@@ -99,6 +101,14 @@ impl Simulation {
         let dy = aim[1] - source[1];
         let length = dx.hypot(dy).max(0.001);
         let dir = [dx / length, dy / length];
+        let muzzle = [source[0] + dir[0] * 13.0, source[1] + dir[1] * 13.0];
+        let muzzle = crate::raycast::trace(source, muzzle, |c| self.world.solid(c[0], c[1]))
+            .map_or(muzzle, |hit| {
+                [
+                    hit.point[0] + hit.normal[0] * 0.01,
+                    hit.point[1] + hit.normal[1] * 0.01,
+                ]
+            });
         self.cooldown = weapon.cooldown();
         self.tool_animation = 0.2;
         match weapon {
@@ -114,8 +124,8 @@ impl Simulation {
                 );
                 for n in 0..2 {
                     self.sparks.push(Spark {
-                        x: source[0] + dir[0] * 12.0,
-                        y: source[1] + dir[1] * 12.0,
+                        x: muzzle[0],
+                        y: muzzle[1],
                         vx: dir[0] * (105.0 + n as f32 * 14.0),
                         vy: dir[1] * 105.0 - 5.0,
                         life: 0.35,
@@ -130,8 +140,8 @@ impl Simulation {
             Weapon::Dynamite => {
                 if self.charges.len() < 12 {
                     self.charges.push(Charge {
-                        x: source[0] + dir[0] * 13.0,
-                        y: source[1] + dir[1] * 13.0,
+                        x: muzzle[0],
+                        y: muzzle[1],
                     });
                 }
             }
@@ -144,9 +154,9 @@ impl Simulation {
                     } else {
                         210.0
                     };
-                    self.effects
-                        .muzzle([source[0] + dir[0] * 13.0, source[1] + dir[1] * 13.0]);
+                    self.effects.muzzle(muzzle);
                     self.shots.push(Shot {
+                        barrel: Some(source),
                         x: source[0] + dir[0] * 10.0,
                         y: source[1] + dir[1] * 10.0,
                         vx: dir[0] * speed,
@@ -321,17 +331,24 @@ impl Simulation {
             self.physics.compact_rocks(&mut self.world, 48, true);
         }
         let mut explosions = Vec::new();
-        let shots = std::mem::take(&mut self.shots);
-        for mut shot in shots {
+        let mut shots = std::mem::take(&mut self.shot_buffer);
+        std::mem::swap(&mut shots, &mut self.shots);
+        for mut shot in shots.drain(..) {
             shot.life -= dt;
             if shot.kind == Weapon::Grenade {
                 shot.vy += 250.0 * dt;
             }
-            let steps = (shot.vx.hypot(shot.vy) * dt / 0.65).ceil().max(1.0) as usize;
+            let end = [shot.x + shot.vx * dt, shot.y + shot.vy * dt];
+            if let Some(source) = shot.barrel.take() {
+                shot.x = source[0];
+                shot.y = source[1];
+            }
+            let movement = [end[0] - shot.x, end[1] - shot.y];
+            let steps = (movement[0].hypot(movement[1]) / 0.65).ceil().max(1.0) as usize;
             let mut hit = false;
             for _ in 0..steps {
-                let nx = shot.x + shot.vx * dt / steps as f32;
-                let ny = shot.y + shot.vy * dt / steps as f32;
+                let nx = shot.x + movement[0] / steps as f32;
+                let ny = shot.y + movement[1] / steps as f32;
                 if let Some(id) = shot.target
                     && self.buildings.hit_target(id, nx, ny)
                 {
@@ -367,9 +384,16 @@ impl Simulation {
                     hit = true;
                     break;
                 }
-                if self.world.solid(nx.floor() as i32, ny.floor() as i32)
-                    || self.physics.point_solid(nx, ny)
-                {
+                let terrain_hit = crate::raycast::trace([shot.x, shot.y], [nx, ny], |c| {
+                    self.world.solid(c[0], c[1])
+                });
+                if terrain_hit.is_some() || self.physics.point_solid(nx, ny) {
+                    if shot.kind != Weapon::Grenade
+                        && let Some(contact) = terrain_hit
+                    {
+                        shot.x = contact.cell[0] as f32 + 0.5;
+                        shot.y = contact.cell[1] as f32 + 0.5;
+                    }
                     if shot.kind == Weapon::Grenade {
                         if self.world.solid(nx.floor() as i32, shot.y.floor() as i32)
                             || self.physics.point_solid(nx, shot.y)
@@ -405,6 +429,7 @@ impl Simulation {
                 self.shots.push(shot);
             }
         }
+        self.shot_buffer = shots;
         for (x, y, radius) in explosions {
             self.blast(x, y, radius);
         }
@@ -454,6 +479,7 @@ impl Simulation {
             weather: crate::weather::Weather::default(),
             weapon: Weapon::Launcher,
             shots: Vec::new(),
+            shot_buffer: Vec::new(),
             charges: Vec::new(),
             sparks: Vec::new(),
             effects: crate::effects::Effects::default(),
@@ -769,6 +795,10 @@ impl Simulation {
         }
     }
     pub fn step(&mut self, input: &Input, aim: [f32; 2], dt: f32) {
+        if !self.free_camera && !self.physics.scene.bodies[self.physics.player].is_enabled() {
+            self.world
+                .bootstrap(self.player.x as i32, self.player.y as i32);
+        }
         if !self.free_camera {
             self.facing.update(
                 input.right as i32 - input.left as i32,
@@ -776,6 +806,7 @@ impl Simulation {
                 aim[0] - self.player.x,
             );
         }
+        self.physics.stream_bodies(self.camera);
         self.physics.stream_grains(&mut self.grains, self.camera);
         if self.tick.is_multiple_of(15) {
             self.physics

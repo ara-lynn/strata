@@ -407,7 +407,10 @@ impl FireSystem {
             let (key, i) = World::location(g.x.floor() as i32, g.y.floor() as i32);
             let rain = rain_moisture(&self.rain_wet, self.clock, [g.x, g.y]);
             let heated = rain > 0.6 && self.jets.iter().any(|j| (j.x - g.x).hypot(j.y - g.y) < 8.0);
-            let wet = world.chunks.get(&key).is_some_and(|c| c.water[i] > 0.15)
+            let wet = world
+                .chunks
+                .get(&key)
+                .is_some_and(|c| !c.water_on_gpu && c.water[i] > 0.15)
                 || self.wet_leaves.contains_key(&(
                     (g.x.floor() as i32).div_euclid(4),
                     (g.y.floor() as i32).div_euclid(4),
@@ -842,7 +845,10 @@ impl FireSystem {
             }
             let rain = rain_moisture(&self.rain_wet, self.clock, [g.x, g.y]);
             let (key, i) = World::location(g.x.floor() as i32, g.y.floor() as i32);
-            let wet = world.chunks.get(&key).is_some_and(|c| c.water[i] > 0.15)
+            let wet = world
+                .chunks
+                .get(&key)
+                .is_some_and(|c| !c.water_on_gpu && c.water[i] > 0.15)
                 || self.wet_leaves.contains_key(&(
                     (g.x.floor() as i32).div_euclid(4),
                     (g.y.floor() as i32).div_euclid(4),
