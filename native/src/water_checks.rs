@@ -38,6 +38,8 @@ fn checkpoint(gpu: &mut Renderer, sim: &mut Simulation) -> Result<()> {
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     falling_stream(&mut gpu)?;
+    connected_levels(&mut gpu, true)?;
+    connected_levels(&mut gpu, false)?;
     gpu.reset_world(0);
     let mut sim = Simulation::new(137);
     sim.weather.enabled = false;
@@ -242,5 +244,86 @@ fn falling_stream(gpu: &mut Renderer) -> Result<()> {
     );
     crate::capture::write_ppm("/tmp/strata-water-stream.ppm", 800, 600, &image)?;
     println!("PASS falling stream: no airborne wide exchange, no periodic gaps, exact volume");
+    Ok(())
+}
+
+// A small hull intersects the surface but leaves an open passage underneath.
+// The two arms are communicating vessels, not separate sealed pools.
+fn connected_levels(gpu: &mut Renderer, high_left: bool) -> Result<()> {
+    use strata_native::physics::{BodyKind, Physics};
+    gpu.reset_world(0);
+    let mut s = Simulation::new(137);
+    s.physics = Physics::new(20.0, 20.0);
+    s.world.chunks.clear();
+    s.camera = [0.0; 2];
+    s.free_camera = true;
+    s.weather.enabled = false;
+    for cy in 0..3 {
+        for cx in 0..4 {
+            let mut c = s.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.background.fill(0);
+            c.anchors.fill(0);
+            c.water.fill(0.0);
+            s.world.chunks.insert((cx, cy), c);
+        }
+    }
+    for x in 130..=230 {
+        s.world.set(x, 190, 2);
+    }
+    for y in 95..190 {
+        for x in [130, 230] {
+            s.world.set(x, y, 2);
+        }
+    }
+    // A held item isolates the surface while water can pass below its hull.
+    s.physics
+        .spawn_custom(BodyKind::Crate, 180.0, 124.0, [12.0, 28.0])
+        .unwrap();
+    for x in 131..230 {
+        let top = if (x < 180) == high_left { 116 } else { 128 };
+        for y in top..190 {
+            let (k, i) = World::location(x, y);
+            s.world.chunks.get_mut(&k).unwrap().water[i] = 1.0;
+        }
+    }
+    let initial = volume(&s.world);
+    advance(gpu, &mut s, 240)?;
+    checkpoint(gpu, &mut s)?;
+    let height = |x| {
+        (95..190)
+            .map(|y| amount(&s.world, x, y) as f64 / UNIT as f64)
+            .sum::<f64>()
+    };
+    let left = (140..165).map(height).sum::<f64>() / 25.0;
+    let right = (195..220).map(height).sum::<f64>() / 25.0;
+    let surface = |x| {
+        (95..190)
+            .find_map(|y| {
+                let v = amount(&s.world, x, y);
+                (v >= UNIT / 4).then_some(y as f64 + 1.0 - (v as f64 / UNIT as f64).min(1.0))
+            })
+            .unwrap_or(190.0)
+    };
+    let surface_left = (140..165).map(surface).sum::<f64>() / 25.0;
+    let surface_right = (195..220).map(surface).sum::<f64>() / 25.0;
+    ensure!(
+        (surface_left - surface_right).abs() < 0.5,
+        "visible surfaces differ: {surface_left:.3} vs {surface_right:.3}"
+    );
+    let pixels = crate::capture::read_frame(gpu, &mut s, [300.0, 50.0])?;
+    crate::capture::write_ppm("/tmp/strata-water-connected.ppm", 800, 600, &pixels)?;
+    ensure!(
+        volume(&s.world) == initial,
+        "communicating pool lost volume"
+    );
+    ensure!(
+        (left - right).abs() < 0.5,
+        "small hull retains unequal levels: left={left:.3}, right={right:.3}"
+    );
+    println!(
+        "PASS communicating pool: small hull, open passage underneath, level difference {:.4} cells, exact volume · high_left={high_left}",
+        (left - right).abs()
+    );
     Ok(())
 }

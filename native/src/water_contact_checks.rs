@@ -255,3 +255,74 @@ pub fn floating_rest() -> Result<()> {
     );
     Ok(())
 }
+
+pub fn rain_lighting() -> Result<()> {
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = scene();
+    s.world.chunks.clear();
+    s.camera = [0.0, 1024.0];
+    s.free_camera = false;
+    s.night = true;
+    s.teleport(20.0, 20.0); // No cave flashlight; test the lamp independently.
+    for cy in 8..12 {
+        for cx in 0..4 {
+            let mut c = s.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.background.fill(0);
+            c.anchors.fill(0);
+            c.water.fill(0.0);
+            s.world.chunks.insert((cx, cy), c);
+        }
+    }
+    for x in 0..400 {
+        for y in 1096..1100 {
+            s.world.set(x, y, 2);
+        }
+    }
+    s.weather
+        .drops
+        .push(serde_json::from_value(serde_json::json!({
+            "x":180.5,"y":1150.5,"vx":0.0,"vy":180.0,"life":3.0
+        }))?);
+    s.weather.surface.impact([205.5, 1150.5], 0.0);
+    let pixel = |frame: &[u8], x: usize| -> [u8; 3] {
+        let i = (126 * 2 * 800 + x * 2) * 3;
+        frame[i..i + 3].try_into().unwrap()
+    };
+    let dark = capture::read_frame(&mut gpu, &mut s, [300.0, 1150.0])?;
+    s.scenery.add_lamp(&mut s.physics, 230, 1150).unwrap();
+    let lit = capture::read_frame(&mut gpu, &mut s, [300.0, 1150.0])?;
+    for x in [180, 205] {
+        let a = pixel(&dark, x);
+        let b = pixel(&lit, x);
+        ensure!(
+            b.iter().map(|&v| v as u32).sum::<u32>()
+                > a.iter().map(|&v| v as u32).sum::<u32>() + 35,
+            "rain/splash ignores lighting at {x}: dark={a:?}, lit={b:?}"
+        );
+        ensure!(
+            u32::from(b[0]) * u32::from(a[2]) > u32::from(a[0]) * u32::from(b[2]),
+            "rain/splash lost warm light color at {x}: dark={a:?}, lit={b:?}"
+        );
+    }
+    capture::write_ppm("/tmp/strata-rain-dark.ppm", 800, 600, &dark)?;
+    capture::write_ppm("/tmp/strata-rain-lit.ppm", 800, 600, &lit)?;
+    for x in 218..222 {
+        for y in 1100..1324 {
+            s.world.set(x, y, 2);
+        }
+    }
+    let shadow = capture::read_frame(&mut gpu, &mut s, [300.0, 1150.0])?;
+    let brightness = |c: [u8; 3]| c.into_iter().map(u32::from).sum::<u32>();
+    ensure!(
+        brightness(pixel(&shadow, 180)) + 30 < brightness(pixel(&lit, 180)),
+        "rain receives light through opaque wall"
+    );
+    println!(
+        "GPU RAIN LIGHT PASS: cave drops and splashes · dark {:?} · warm lamp {:?} · wall shadow {:?}",
+        pixel(&dark, 180),
+        pixel(&lit, 180),
+        pixel(&shadow, 180)
+    );
+    Ok(())
+}

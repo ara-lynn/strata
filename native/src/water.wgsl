@@ -296,3 +296,56 @@ fn buoyancy_serial(@builtin(global_invocation_id) id:vec3<u32>) {
         area+=volume;moment+=volume*(world.x-b.pose.x);
     }}hydro[n]=vec4<f32>(area,moment,0,0);
 }
+
+// Relax communicating free surfaces without making liquid compressible. Each
+// invocation owns two entire columns, so surface writes cannot overlap. The
+// frozen support field proves a flooded route; terrain and hulls are checked
+// against their current masks. No readback or global flood fill is needed.
+fn column_surface(x:i32)->vec2<i32> {
+    for(var y=max(0,p.rect.y);y<p.rect.w;y++){
+        let q=vec2<i32>(x,y);
+        if valid(q)&&!solid(q)&&water[index(q)]>=UNIT/4u {
+            let above=q-vec2<i32>(0,1);
+            if !valid(above)||solid(above)||water[index(above)]>=UNIT/4u{continue;}
+            return q;
+        }
+    }
+    return vec2<i32>(-1);
+}
+@compute @workgroup_size(64)
+fn connected_surface(@builtin(global_invocation_id) id:vec3<u32>) {
+    let stride=i32(p.mode.y);let lane=i32(id.x);
+    let x=p.rect.x+lane+(lane& ~(stride-1))+stride*i32(p.mode.z);
+    if x<p.rect.x||x+stride>=p.rect.z{return;}
+    let a=column_surface(x);let b=column_surface(x+stride);
+    if a.x<0||b.x<0{return;}
+    let ia=index(a);let ib=index(b);
+    let va=water[ia];let vb=water[ib];
+    let ha=f32(a.y)+1.0-min(1.0,f32(va)/f32(UNIT));
+    let hb=f32(b.y)+1.0-min(1.0,f32(vb)/f32(UNIT));
+    if abs(ha-hb)<0.02{return;}
+    var connected=false;
+    let start=max(a.y,b.y);
+    for(var y=min(a.y,b.y);y<=min(start+64,p.rect.w-1);y++){
+        let qa=vec2<i32>(a.x,y);let qb=vec2<i32>(b.x,y);
+        if y>=a.y&&(!valid(qa)||solid(qa)||water[index(qa)]<UNIT/4u){break;}
+        if y>=b.y&&(!valid(qb)||solid(qb)||water[index(qb)]<UNIT/4u){break;}
+        if y<start+2{continue;}
+        var open=true;
+        for(var dx=1;dx<stride;dx++){
+            let q=vec2<i32>(x+dx,y);
+            if !valid(q)||solid(q)||support[index(q)]<UNIT/2u{open=false;break;}
+        }
+        if open{connected=true;break;}
+    }
+    if !connected{return;}
+    var src=a;var dst=b;
+    if hb<ha{src=b;dst=a;}
+    let si=index(src);let sv=water[si];
+    if water[index(dst)]>=UNIT{dst-=vec2<i32>(0,1);}
+    if !valid(dst)||solid(dst){return;}
+    let di=index(dst);let dv=water[di];
+    let amount=min(min(sv,UNIT-min(UNIT,dv)),u32(min(0.5,abs(ha-hb)*0.5)*f32(UNIT)));
+    transport_momentum(si,di,sv,dv,i32(amount));
+    water[si]=sv-amount;water[di]=dv+amount;
+}

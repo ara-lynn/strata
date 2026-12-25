@@ -511,7 +511,8 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
     let ndc=(pixel*scale+offset)/p.camera.zw*2.0-1.0;
-    let material=u32(grains[ii].data.z);var color=palette(material)*lamp(world,false);
+    let material=u32(grains[ii].data.z);var color=palette(material);
+    if material<49u {color*=lamp(world,false);}
     if (material==14u||material==16u)&&grains[ii].data.w>255.0 {let rgb=u32(grains[ii].data.w);color=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0*lamp(world,false);}
     if material==17u {let heat=clamp(grains[ii].data.w,0.0,1.0);color=mix(color,vec3<f32>(1.0,0.22,0.025),heat*heat);}
     if material==49u {color=mix(vec3<f32>(0.7,0.08,0.015),vec3<f32>(1,0.93,0.53),clamp(grains[ii].data.w*2.5,0.0,1.0));}
@@ -519,7 +520,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     if material==56u||material==57u {color=vec3<f32>(0.58,0.77,0.85);}
     if is_bubble {color=select(select(vec3<f32>(0.68,0.86,0.92),vec3<f32>(1,0.62,0.22),material==54u),vec3<f32>(0.75,0.94,0.35),material==55u);}
     var leaf=select(select(0u,1u+u32(grains[ii].data.w)%4u,is_leaf),9u+material-53u,is_bubble);
-    if material==56u {leaf=12u;}
+    if material==56u||material==57u {leaf=12u+material-56u;}
     if is_leaf {
         let rgb=u32(grains[ii].data.w);
         if rgb==0x111b13u||rgb==0x1d2b1du||rgb==0x2d3e2au||rgb==0x415439u||rgb==0x586b49u||rgb==0x70815au||rgb==0x8c9a70u||rgb==0xa9b48bu {leaf+=4u;}
@@ -591,5 +592,13 @@ fn foreground_covers(position:vec2<f32>)->bool {
         color*=select(0.8,1.2,q.y==0u);
     }
     if foreground_covers(in.pos.xy){discard;}
+    // Light surviving weather pixels, not all six quad vertices. Shared lamp()
+    // includes the cave flashlight, colored sources, skylight and occlusion.
+    if in.leaf>=12u {
+        let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
+        let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
+        let world=floor(p.camera.xy)+floor((in.pos.xy-offset)/scale);
+        color=display_to_linear(vec3<f32>(0.58,0.77,0.85)*lamp(world,false));
+    }
     return ScenePixel(vec4<f32>(color,alpha),vec4<f32>(in.emission.rgb*alpha,in.emission.a));
 }

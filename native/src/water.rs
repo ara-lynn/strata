@@ -22,7 +22,7 @@ impl std::error::Error for CheckpointReadError {}
 pub const UNIT: u32 = 4096;
 const SLOTS: usize = 64;
 const TILE_BYTES: u64 = AREA as u64 * 4;
-const PHASES: usize = 8;
+const PHASES: usize = 10;
 const SCHEDULE: [[u32; 3]; PHASES] = [
     [0, 1, 0],
     [0, 1, 1],
@@ -32,6 +32,8 @@ const SCHEDULE: [[u32; 3]; PHASES] = [
     [1, 4, 1],
     [1, 16, 0],
     [1, 16, 1],
+    [1, 32, 0],
+    [1, 32, 1],
 ];
 type Snapshot = (Key, std::result::Result<Vec<u32>, String>);
 type HydroResult = (u64, std::result::Result<Vec<FluidSample>, String>);
@@ -48,6 +50,7 @@ pub struct GpuWater {
     pours: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     pour_pipeline: wgpu::ComputePipeline,
+    level_pipeline: wgpu::ComputePipeline,
     stamp_pipeline: wgpu::ComputePipeline,
     hydro_pipeline: wgpu::ComputePipeline,
     serial_hydro_pipeline: wgpu::ComputePipeline,
@@ -205,6 +208,7 @@ impl GpuWater {
         };
         let pipeline = make("exchange");
         let pour_pipeline = make("pour");
+        let level_pipeline = make("connected_surface");
         let stamp_pipeline = make("stamp");
         let hydro_pipeline = make("buoyancy");
         let serial_hydro_pipeline = make("buoyancy_serial");
@@ -295,6 +299,7 @@ impl GpuWater {
             pours,
             pipeline,
             pour_pipeline,
+            level_pipeline,
             bind,
             slots: HashMap::new(),
             pending: HashSet::new(),
@@ -595,7 +600,7 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.pipeline);
             for _ in 0..4 {
-                for (phase, bind) in self.bind.iter().enumerate() {
+                for (phase, bind) in self.bind.iter().take(8).enumerate() {
                     pass.set_bind_group(0, bind, &[]);
                     let compact = !self.reference_full_exchange;
                     let width = (self.rect[2] - self.rect[0]) as u32
@@ -612,6 +617,17 @@ impl GpuWater {
                         };
                     pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
                 }
+            }
+            // Disjoint column pairs exchange their surface volume only after
+            // verifying a submerged route; this also levels around small hulls.
+            pass.set_pipeline(&self.level_pipeline);
+            for bind in &self.bind[2..] {
+                pass.set_bind_group(0, bind, &[]);
+                pass.dispatch_workgroups(
+                    ((self.rect[2] - self.rect[0]) as u32 / 2).div_ceil(64),
+                    1,
+                    1,
+                );
             }
         }
         for _ in 0..steps {

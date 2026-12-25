@@ -1298,6 +1298,9 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--float-rest-test") {
         return water_contact_checks::floating_rest();
     }
+    if std::env::args().any(|a| a == "--rain-light-test") {
+        return water_contact_checks::rain_lighting();
+    }
     if std::env::args().any(|a| a == "--rain-water-test") {
         return water_contact_checks::rain();
     }

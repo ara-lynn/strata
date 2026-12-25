@@ -80,3 +80,6 @@ git merge --ff-only origin/main
 - `--lava-bubble-test`: сравнивает одну и ту же частицу с эмиссией и без неё на неизменном фоне лавы. Кадр `/tmp/strata-lava-bubble-glow.ppm`.
 - `--float-rest-test`: 660 шагов всплытия ящика и наклонённой доски, затем оценка высоты и скорости в последних 120 шагах. Кадр `/tmp/strata-floating-rest.ppm`.
 - `./native/run.sh test --locked --test bubbles --test rain_contacts --test floating_rest`: распределённые источники, размер входа, течение и обход корпуса, тонкая вода, прогноз и устойчивость с задержкой. Старые карты не нужно пересоздавать.
+
+- `--water-test`: дополнительно проверяет выравнивание сообщающегося водоёма под небольшим предметом в обеих ориентациях начального перепада. Кадр `/tmp/strata-water-connected.ppm`.
+- `--rain-light-test`: яркость капель/брызг в тёмной пещере, цвет лампы и тень стены; кадры `/tmp/strata-rain-dark.ppm`, `/tmp/strata-rain-lit.ppm`.
