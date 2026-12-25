@@ -598,7 +598,20 @@ fn foreground_covers(position:vec2<f32>)->bool {
         let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
         let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
         let world=floor(p.camera.xy)+floor((in.pos.xy-offset)/scale);
-        color=display_to_linear(vec3<f32>(0.58,0.77,0.85)*lamp(world,false));
+        let water_tint=select(vec3<f32>(0.58,0.77,0.85),vec3<f32>(0.8,0.92,1.0),in.leaf==14u);
+        color=display_to_linear(water_tint*lamp(world,false));
     }
     return ScenePixel(vec4<f32>(color,alpha),vec4<f32>(in.emission.rgb*alpha,in.emission.a));
+}
+
+
+@group(0) @binding(19) var<storage,read> water_impacts:array<vec4<f32>>;
+@vertex fn splash_vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->ParticleOut {
+    let state=water_impacts[513u+ii*2u];
+    let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
+    let size=vec2<f32>(state.w);let local=corners[vi]*size;
+    let pixel=floor(state.xy)-floor(p.camera.xy)+local;
+    var ndc=pixel/vec2<f32>(400,300)*2.0-1.0;
+    if state.z<=0.0||any(pixel<vec2<f32>(-2))||any(pixel>vec2<f32>(402,302)){ndc=vec2<f32>(-4);}
+    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),vec3<f32>(0),corners[vi],14u,vec4<f32>(0,0,0,-1),local,vec2<f32>(0),smoothstep(0.0,0.15,state.z)*0.85,size);
 }

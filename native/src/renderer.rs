@@ -64,6 +64,7 @@ pub struct Renderer {
     pub(crate) disable_bloom: bool,
     last_fire_tick: Option<u64>,
     particles: wgpu::RenderPipeline,
+    splashes: wgpu::RenderPipeline,
     upscale: wgpu::RenderPipeline,
     upscale_bind: wgpu::BindGroup,
     output_size: wgpu::Buffer,
@@ -229,6 +230,16 @@ impl Renderer {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world bindings"),
             entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 19,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 18,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -426,6 +437,10 @@ impl Renderer {
             layout: &layout,
             entries: &[
                 wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: environment.water.hydro.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
                     binding: 18,
                     resource: wgpu::BindingResource::TextureView(
                         &far_layer.atlas.create_view(&Default::default()),
@@ -592,6 +607,7 @@ impl Renderer {
         };
         let pipeline = make("terrain and lighting", "vertex", "fragment");
         let particles = make("pixel debris", "particle_vertex", "particle_fragment");
+        let splashes = make("water impact spray", "splash_vertex", "particle_fragment");
         // Shade exactly 400×300 pixels, regardless of Retina/fullscreen window size.
         let virtual_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("400x300 virtual framebuffer"),
@@ -721,6 +737,7 @@ impl Renderer {
             disable_bloom: false,
             last_fire_tick: None,
             particles,
+            splashes,
             upscale,
             upscale_bind,
             output_size,
@@ -1328,6 +1345,8 @@ impl Renderer {
                 pass.set_pipeline(&self.particles);
                 pass.draw(0..6, 0..self.particle_upload.len() as u32);
             }
+            pass.set_pipeline(&self.splashes);
+            pass.draw(0..6, 0..crate::water::SPLASH_COUNT as u32);
         }
         self.bloom.encode(&mut encoder);
         {

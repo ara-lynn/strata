@@ -20,6 +20,8 @@ impl std::fmt::Display for CheckpointReadError {
 }
 impl std::error::Error for CheckpointReadError {}
 pub const UNIT: u32 = 4096;
+pub const SPLASH_BASE: usize = MAX_BODIES * 2 + 1;
+pub const SPLASH_COUNT: usize = (MAX_BODIES + 1) * 24;
 const SLOTS: usize = 64;
 const TILE_BYTES: u64 = AREA as u64 * 4;
 const PHASES: usize = 10;
@@ -55,6 +57,7 @@ pub struct GpuWater {
     hydro_pipeline: wgpu::ComputePipeline,
     serial_hydro_pipeline: wgpu::ComputePipeline,
     impact_pipeline: wgpu::ComputePipeline,
+    splash_pipeline: wgpu::ComputePipeline,
     wave_pipeline: wgpu::ComputePipeline,
     pub(crate) hydro: wgpu::Buffer,
     hydro_tx: mpsc::Sender<HydroResult>,
@@ -101,8 +104,10 @@ impl GpuWater {
         });
         let hydro = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU buoyancy samples"),
-            size: ((MAX_BODIES * 2 + 1) * 16) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            size: ((SPLASH_BASE + SPLASH_COUNT * 2) * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -213,6 +218,7 @@ impl GpuWater {
         let hydro_pipeline = make("buoyancy");
         let serial_hydro_pipeline = make("buoyancy_serial");
         let impact_pipeline = make("impact_sources");
+        let splash_pipeline = make("splash_step");
         let wave_pipeline = make("surface_waves");
         let view = atlas.create_view(&Default::default());
         let bind = (0..PHASES)
@@ -284,6 +290,7 @@ impl GpuWater {
             hydro_pipeline,
             serial_hydro_pipeline,
             impact_pipeline,
+            splash_pipeline,
             wave_pipeline,
             hydro_tx,
             hydro_rx,
@@ -564,6 +571,9 @@ impl GpuWater {
                 label: Some("water entry impacts"),
                 timestamp_writes: None,
             });
+            pass.set_pipeline(&self.splash_pipeline);
+            pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.dispatch_workgroups((SPLASH_COUNT as u32).div_ceil(64), 1, 1);
             pass.set_pipeline(&self.impact_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
             pass.dispatch_workgroups((self.body_info.len() as u32 + 1).div_ceil(64), 1, 1);
@@ -842,6 +852,7 @@ impl GpuWater {
         // A previous world's occupancy must not suppress entry kicks in a fresh
         // scene that advances before its first paused synchronization.
         encoder.clear_buffer(&self.dynamic_mask, 0, None);
+        encoder.clear_buffer(&self.hydro, 0, None);
         queue.submit([encoder.finish()]);
     }
     /// Explicit checkpoint for tests/future saves. The interactive path never waits.

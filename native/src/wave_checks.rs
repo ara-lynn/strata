@@ -93,6 +93,23 @@ fn total(s: &Simulation) -> u64 {
         .map(|&v| (v * UNIT as f32).round() as u64)
         .sum()
 }
+fn spray(gpu: &Renderer) -> Result<Vec<[f32; 4]>> {
+    let bytes = capture::read_storage(
+        &gpu.device,
+        &gpu.queue,
+        &gpu.environment.water.hydro,
+        ((crate::water::SPLASH_BASE + crate::water::SPLASH_COUNT * 2) * 16) as u64,
+    )?;
+    Ok(bytes[crate::water::SPLASH_BASE * 16..]
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|chunk| {
+            std::array::from_fn(|i| f32::from_le_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap()))
+        })
+        .filter(|s: &[f32; 4]| s[2] > 0.0)
+        .collect())
+}
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     for object in [false, true] {
@@ -117,7 +134,7 @@ pub fn run() -> Result<()> {
         let impact = waves(&gpu)?;
         let initial_peak = peak(&impact, 140, 180);
         ensure!(
-            initial_peak > 0.1,
+            initial_peak > if object { 1.8 } else { 0.1 },
             "no wave from water entry: object={object}, peak={initial_peak}"
         );
         ensure!(
@@ -139,7 +156,31 @@ pub fn run() -> Result<()> {
         for p in &s.physics.props {
             s.physics.scene.bodies[p.handle].set_linvel(Vector::ZERO, true);
         }
-        advance(&mut gpu, &mut s, 70)?;
+        let born = spray(&gpu)?;
+        ensure!(
+            born.len() >= 10,
+            "water entry produced no spray: {}",
+            born.len()
+        );
+        advance(&mut gpu, &mut s, 8)?;
+        let flying = spray(&gpu)?;
+        ensure!(
+            flying.iter().any(|drop| drop[1] < 122.0),
+            "spray failed to rise above water"
+        );
+        let splash_image = capture::read_frame(&mut gpu, &mut s, [300.0, 100.0])?;
+        capture::write_ppm(
+            if object {
+                "/tmp/strata-object-water-splash.ppm"
+            } else {
+                "/tmp/strata-player-water-splash.ppm"
+            },
+            800,
+            600,
+            &splash_image,
+        )?;
+        ensure!(spray(&gpu)? == flying, "paused presentation advanced spray");
+        advance(&mut gpu, &mut s, 62)?;
         let spread = waves(&gpu)?;
         let distant = peak(&spread, 60, 90).max(peak(&spread, 230, 239));
         ensure!(
@@ -163,6 +204,7 @@ pub fn run() -> Result<()> {
         )?;
         advance(&mut gpu, &mut s, 400)?;
         let settled = waves(&gpu)?;
+        ensure!(spray(&gpu)?.is_empty(), "impact spray failed to expire");
         ensure!(
             peak(&settled, 33, 239) < initial_peak * 0.15,
             "surface waves failed to decay"
@@ -189,8 +231,10 @@ pub fn run() -> Result<()> {
             total(&s) == initial,
             "surface waves changed integer water volume"
         );
+        ensure!(spray(&gpu)?.is_empty(), "submerged motion restarted spray");
         println!(
-            "PASS water entry: object={object}, initial={initial_peak:.3}px, distant={distant:.3}px · walls · damping · exact volume"
+            "PASS water entry: object={object}, initial={initial_peak:.3}px, distant={distant:.3}px · {} spray drops · ballistic rise · pause · walls · damping · exact volume",
+            born.len()
         );
     }
     for (name, y, velocity, warm_velocity) in [

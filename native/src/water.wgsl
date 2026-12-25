@@ -181,6 +181,26 @@ fn exchange(@builtin(global_invocation_id) id:vec3<u32>) {
 // Extra fields are a transient free-surface displacement and its velocity.
 // Integer liquid volume remains solely in field 0 and is never created here.
 const IMPACT_BASE:u32=256u;
+const SPLASH_BASE:u32=513u;
+const SPLASH_COUNT:u32=6168u;
+fn splash_random(seed:u32)->f32 {
+    var n=seed*747796405u+2891336453u;n=((n>>((n>>28u)+4u))^n)*277803737u;
+    return f32((n>>22u)^n)/4294967295.0;
+}
+@compute @workgroup_size(64)
+fn splash_step(@builtin(global_invocation_id) id:vec3<u32>) {
+    if id.x>=SPLASH_COUNT{return;}
+    let slot=SPLASH_BASE+id.x*2u;var state=hydro[slot];var motion=hydro[slot+1u];
+    if state.z<=0.0{return;}
+    let dt=f32(p.extra.y)/60.0;state.z-=dt;
+    motion=vec4<f32>(motion.xy*exp(-dt*0.45),motion.zw);motion.y+=280.0*dt;
+    let delta=motion.xy*dt;let steps=u32(clamp(ceil(length(delta)),1.0,32.0));
+    for(var j=1u;j<=steps;j++){
+        let q=vec2<i32>(floor(state.xy+delta*f32(j)/f32(steps)));
+        if !valid(q)||solid(q)||liquid(q)>0.2 {state.z=0.0;break;}
+    }
+    state=vec4<f32>(state.xy+delta,state.zw);hydro[slot]=state;hydro[slot+1u]=motion;
+}
 fn old_liquid(pos:vec2<i32>)->f32 {
     if !valid(pos){return 0.0;}
     return min(1.0,f32(support[index(pos)])/4096.0);
@@ -222,8 +242,25 @@ fn impact_sources(@builtin(global_invocation_id) id:vec3<u32>) {
         if found{break;}
     }
     if found {
-        let energy=clamp(abs(motion.y)/100.0*clamp(sqrt(mass/70.0),0.45,2.0),0.3,4.0);
+        let gain=select(select(1.6,4.0,n<p.extra.x),1.0,rising);
+        let size=clamp(pow(half.x/8.0,0.3),0.75,1.7);
+        let energy=clamp(abs(motion.y)/100.0*clamp(sqrt(mass/70.0),0.45,2.0)*gain*size,0.3,7.0);
         hydro[IMPACT_BASE+n]=vec4<f32>(centre.x,surface_y,energy,clamp(half.x+3.0,6.0,24.0)*select(1.0,-1.0,rising));
+        if !rising {
+            let count=u32(clamp(8.0+energy*3.0,10.0,24.0));
+            let seed=u32(max(0.0,centre.x))*317u+u32(max(0.0,surface_y))*911u;
+            for(var j=0u;j<count;j++){
+                let slot=SPLASH_BASE+(n*24u+j)*2u;
+                let r=splash_random(seed+j*17u);let t=splash_random(seed+j*53u+1u);
+                let side=select(-1.0,1.0,j%2u==0u);
+                let origin=vec2<f32>(centre.x+side*(half.x+1.5+r*3.0),surface_y-1.5-t*1.5);
+                let q=vec2<i32>(floor(origin));
+                if !valid(q)||solid(q){continue;}
+                let speed=clamp(sqrt(energy)*54.0,40.0,150.0);
+                hydro[slot]=vec4<f32>(origin,0.85+t*0.25,select(1.0,2.0,j<4u&&energy>2.0));
+                hydro[slot+1u]=vec4<f32>(side*speed*(0.25+r*0.5)+motion.x*0.2,-speed*(0.6+t*0.65),0,0);
+            }
+        }
     }
 }
 fn free_surface(pos:vec2<i32>)->bool {
@@ -269,7 +306,7 @@ fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
     }
     for(var n=0u;n<p.mode.w;n++){let source=pours[n];if source.z!=0||source.w<=0||source.w>512||abs(f32(pos.y-source.y))>2.0{continue;}
         let d=f32(pos.x-source.x)/1.6;h+=0.055*(exp(-d*d*0.5)-0.5*exp(-d*d*0.125))/f32(max(1u,p.extra.y));}
-    h=clamp(h,-4.0,4.0);v=clamp(v,-100.0,100.0);
+    h=clamp(h,-6.0,6.0);v=clamp(v,-100.0,100.0);
     if abs(h)<0.0001&&abs(v)<0.0001 {h=0.0;v=0.0;}
     water[FIELD*3u+i]=bitcast<u32>(h);water[FIELD*4u+i]=bitcast<u32>(v);
 }
