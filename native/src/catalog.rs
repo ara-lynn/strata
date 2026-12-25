@@ -16,6 +16,8 @@ static CATALOG: OnceLock<Catalog> = OnceLock::new();
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
     #[serde(default)]
+    pub liquid: Option<crate::reactive_liquids::LiquidParams>,
+    #[serde(default)]
     pub spark_contact: Option<crate::spark_physics::SparkContact>,
     pub id: u8,
     pub key: String,
@@ -40,6 +42,7 @@ pub struct MaterialDef {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct MaterialParams {
+    pub liquid: Option<crate::reactive_liquids::LiquidParams>,
     pub spark_contact: crate::spark_physics::SparkContact,
     pub density: f32,
     pub cohesive: bool,
@@ -112,24 +115,35 @@ fn positive(v: f32, max: f32) -> bool {
 }
 impl Catalog {
     pub fn parse(materials: &str, objects: &str) -> Result<Self> {
-        let m: MaterialFile = serde_json::from_str(materials).context("materials.json")?;
+        let mut m: MaterialFile = serde_json::from_str(materials).context("materials.json")?;
         let mut o: ObjectFile = serde_json::from_str(objects).context("objects.json")?;
         ensure!(
             m.version == 1 && o.version == 1,
             "unsupported catalog version"
         );
         ensure!(o.fire_glow.valid(), "invalid fire glow");
+        let builtins: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
+        for d in builtins
+            .materials
+            .iter()
+            .filter(|d| matches!(d.id, 18..=20))
+        {
+            if !m.materials.iter().any(|v| v.id == d.id) {
+                m.materials.push(d.clone());
+            }
+        }
         let ids: HashSet<_> = m.materials.iter().map(|v| v.id).collect();
         let keys: HashSet<_> = m.materials.iter().map(|v| &v.key).collect();
         ensure!(
-            m.materials.len() == 19
-                && ids.len() == 19
-                && keys.len() == 19
-                && (0..18).all(|id| ids.contains(&id))
+            m.materials.len() == 22
+                && ids.len() == 22
+                && keys.len() == 22
+                && (0..21).all(|id| ids.contains(&id))
                 && ids.contains(&255),
-            "material IDs 0..17 and water tool 255 must remain stable and unique"
+            "material IDs 0..20 and water tool 255 must remain stable and unique"
         );
         let mut params = std::array::from_fn(|i| MaterialParams {
+            liquid: None,
             spark_contact: crate::spark_physics::SparkContact::for_material(i as u8),
             density: 45.0,
             cohesive: false,
@@ -193,7 +207,14 @@ impl Catalog {
                 d.key
             );
             ensure!(d.glow.valid(), "invalid material glow for {}", d.key);
+            ensure!(
+                d.liquid.is_none_or(|l| l.valid())
+                    && (matches!(d.id, 18 | 19) == d.liquid.is_some()),
+                "invalid liquid parameters for {}",
+                d.key
+            );
             params[d.id as usize] = MaterialParams {
+                liquid: d.liquid,
                 spark_contact: d
                     .spark_contact
                     .unwrap_or_else(|| crate::spark_physics::SparkContact::for_material(d.id)),
@@ -210,7 +231,7 @@ impl Catalog {
             };
         }
         ensure!(
-            m.editor_palette.len() <= 16
+            m.editor_palette.len() <= 24
                 && !m.editor_palette.is_empty()
                 && m.editor_palette.iter().all(|id| ids.contains(id))
                 && m.editor_palette
@@ -338,25 +359,25 @@ impl Catalog {
     /// Shader constants are compiled once, preserving constant-folding in hot pixel code.
     pub fn shader_constants(&self) -> String {
         let mut out =
-            String::from("const catalog_visual:array<vec4<f32>,18> = array<vec4<f32>,18>(\n");
-        for id in 0..18 {
+            String::from("const catalog_visual:array<vec4<f32>,21> = array<vec4<f32>,21>(\n");
+        for id in 0..21 {
             let m = self.definition(id);
             out.push_str(&format!(
                 "vec4<f32>({}.0,{}.0,{}.0,{:?}),\n",
                 m.color[0], m.color[1], m.color[2], m.absorption
             ));
         }
-        out.push_str(");\nconst catalog_shadow:array<f32,18> = array<f32,18>(");
-        for id in 0..18 {
+        out.push_str(");\nconst catalog_shadow:array<f32,21> = array<f32,21>(");
+        for id in 0..21 {
             out.push_str(&format!("{:?},", self.definition(id).shadow_opacity));
         }
-        out.push_str(");\nconst catalog_sun_shadow:array<f32,18> = array<f32,18>(");
-        for id in 0..18 {
+        out.push_str(");\nconst catalog_sun_shadow:array<f32,21> = array<f32,21>(");
+        for id in 0..21 {
             out.push_str(&format!("{:?},", self.definition(id).sun_opacity));
         }
         out.push_str(");\n");
-        out.push_str("const catalog_glow:array<vec4<f32>,18> = array<vec4<f32>,18>(");
-        for id in 0..18 {
+        out.push_str("const catalog_glow:array<vec4<f32>,21> = array<vec4<f32>,21>(");
+        for id in 0..21 {
             let g = self.definition(id).glow;
             let c = g.radiance();
             out.push_str(&format!(

@@ -72,3 +72,5 @@ pub mod water_tiles;
 pub mod spark_physics;
 
 pub mod leaf_water;
+
+pub mod reactive_liquids;

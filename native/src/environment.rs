@@ -69,7 +69,9 @@ impl GpuEnvironment {
             .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
         {
             for sample in self.pending_heat.pop_first().unwrap().1 {
-                if let Some(leaf) = sample.leaf {
+                if let Some(chemical) = sample.chemical {
+                    sim.reactive_liquids.accept(chemical);
+                } else if let Some(leaf) = sample.leaf {
                     sim.leaf_water.accept(strata_native::leaf_water::Sample {
                         position: leaf.position,
                         water: sample.water,
@@ -106,6 +108,8 @@ impl GpuEnvironment {
         sim: &mut Simulation,
         bodies: &[BodyInstance],
     ) {
+        sim.reactive_liquids
+            .prepare(&mut sim.world, sim.camera, sim.tick);
         let cx = (sim.camera[0] as i32).div_euclid(CHUNK);
         let cy = (sim.camera[1] as i32).div_euclid(CHUNK);
         for y in cy - 1..=cy + 3 {
@@ -131,7 +135,11 @@ impl GpuEnvironment {
             sim.camera,
             sim.tick,
             &sim.fire.sources,
-            [&sim.fire.probes, &sim.leaf_water.probes],
+            [
+                &sim.fire.probes,
+                &sim.leaf_water.probes,
+                &sim.reactive_liquids.probes,
+            ],
             [sim.wind, 0.0],
         );
     }

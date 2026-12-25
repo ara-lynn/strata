@@ -759,6 +759,50 @@ impl Physics {
             }
         }
     }
+    /// Chemical contact includes standing wood and metal pixels, independently of aiming.
+    pub fn chemical_at(&self, x: f32, y: f32) -> Option<(u32, i32, i32, u8)> {
+        self.props
+            .iter()
+            .find_map(|p| self.chemical_at_prop(p, x, y))
+    }
+    pub(crate) fn chemical_at_prop(&self, p: &Prop, x: f32, y: f32) -> Option<(u32, i32, i32, u8)> {
+        if !p.destructible {
+            return None;
+        }
+        let b = &self.scene.bodies[p.handle];
+        let centre = b.translation() * PX;
+        let extent = p.size[0].hypot(p.size[1]) * 0.5
+            + p.skeleton.as_ref().map_or(0.0, |s| s.displacement_extent());
+        if (centre.x - x).abs() > extent || (centre.y - y).abs() > extent {
+            return None;
+        }
+        let local = b
+            .position()
+            .inverse_transform_point(Vector::new(x / PX, y / PX))
+            * PX;
+        let q = p.unbend([local.x, local.y]);
+        let lx = (q[0] + p.size[0] * 0.5).floor() as i32;
+        let ly = (q[1] + p.size[1] * 0.5).floor() as i32;
+        let mat = p.raster.as_ref().map_or_else(
+            || {
+                if lx >= 0
+                    && ly >= 0
+                    && (lx as f32) < p.size[0]
+                    && (ly as f32) < p.size[1]
+                    && matches!(
+                        p.kind,
+                        BodyKind::Crate | BodyKind::Beam | BodyKind::WoodFragment
+                    )
+                {
+                    8
+                } else {
+                    0
+                }
+            },
+            |r| r.at(q[0], q[1]),
+        );
+        matches!(mat, 8 | 14 | 15 | 20).then_some((p.id, lx, ly, mat))
+    }
     pub fn wood_at(&self, x: f32, y: f32) -> Option<(u32, i32, i32)> {
         self.wood_matching(x, y, false, |_| true)
     }
@@ -988,7 +1032,7 @@ impl Physics {
                         if r.cells[i] == 14 {
                             r.cells[i] = 0;
                             leaves += 1;
-                        } else if matches!(r.cells[i], 8 | 15) {
+                        } else if matches!(r.cells[i], 8 | 15 | 20) {
                             wood.push((x, y));
                         }
                     }
@@ -1041,7 +1085,7 @@ impl Physics {
         let mut damage = p.wood_damage.clone();
         let mut removed = Vec::new();
         let half = Vector::new(raster.width as f32 * 0.5, raster.height as f32 * 0.5);
-        let released_at = |x: i32, y: i32, color: u32| {
+        let released_at = |x: i32, y: i32, color: u32, mat: u8| {
             let local = (Vector::new(x as f32 + 0.5, y as f32 + 0.5) - half) / PX;
             let local = Vector::from(p.bend([local.x * PX, local.y * PX])) / PX;
             let world = pose.transform_point(local);
@@ -1053,7 +1097,7 @@ impl Physics {
                 y: world.y * PX,
                 vx: v.x,
                 vy: v.y,
-                mat: 8,
+                mat,
             }
         };
         for &(x, y) in cuts {
@@ -1061,9 +1105,10 @@ impl Physics {
                 continue;
             }
             let i = y as usize * raster.width + x as usize;
-            if !matches!(raster.cells[i], 8 | 15) {
+            if !matches!(raster.cells[i], 8 | 15 | 20) {
                 continue;
             }
+            let removed_material = raster.cells[i];
             raster.cells[i] = 0;
             let scar = [x as u16, y as u16];
             if !damage.contains(&scar) {
@@ -1076,6 +1121,7 @@ impl Physics {
                 x,
                 y,
                 raster.colors.get(i).copied().unwrap_or(0),
+                removed_material,
             ));
         }
         if fixed
@@ -1090,7 +1136,7 @@ impl Physics {
                     .get(y as usize * raster.width + x as usize)
                     .copied()
                     .unwrap_or(0);
-                removed.push(released_at(x, y, color));
+                removed.push(released_at(x, y, color, 8));
             }
         }
         if removed.is_empty() {
@@ -1099,7 +1145,7 @@ impl Physics {
         let wood = raster
             .voxels()
             .into_iter()
-            .filter(|p| matches!(p.mat, 8 | 15))
+            .filter(|p| matches!(p.mat, 8 | 15 | 20))
             .collect();
         let groups = crate::fracture::components(wood);
         let mut labels = vec![usize::MAX; raster.cells.len()];
@@ -2143,12 +2189,12 @@ impl Physics {
                 let mut current = HashMap::new();
                 let mut x = 0;
                 while x < 32 {
-                    if materials[x as usize] == 0 {
+                    if !crate::reactive_liquids::solid_material(materials[x as usize]) {
                         x += 1;
                         continue;
                     }
                     let begin = x;
-                    while x < 32 && materials[x as usize] != 0 {
+                    while x < 32 && crate::reactive_liquids::solid_material(materials[x as usize]) {
                         x += 1;
                     }
                     let run = (begin, x - begin);

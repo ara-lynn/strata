@@ -776,6 +776,149 @@
       }
     },
     {
+      "id": 18,
+      "key": "lava",
+      "name": "Лава",
+      "color": [
+        238,
+        71,
+        18
+      ],
+      "editor_color": 15615762,
+      "density": 88,
+      "cohesive": false,
+      "debris": 18,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.34,
+      "shadow_opacity": 0.8,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.9,
+      "glow": {
+        "intensity": 2.2,
+        "color": [
+          255,
+          86,
+          20
+        ],
+        "radius": 14.0
+      },
+      "spark_contact": {
+        "restitution": 0.48,
+        "tangent_retention": 0.82
+      },
+      "liquid": {
+        "fall_interval": 2,
+        "fall_steps": 1,
+        "spread_interval": 8,
+        "spread_distance": 2,
+        "reaction_interval": 12
+      }
+    },
+    {
+      "id": 19,
+      "key": "acid",
+      "name": "Кислота",
+      "color": [
+        135,
+        218,
+        39
+      ],
+      "editor_color": 8903207,
+      "density": 35,
+      "cohesive": false,
+      "debris": 19,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.34,
+      "shadow_opacity": 0.2,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.2,
+      "glow": {
+        "intensity": 1.1,
+        "color": [
+          137,
+          255,
+          48
+        ],
+        "radius": 10.0
+      },
+      "spark_contact": {
+        "restitution": 0.48,
+        "tangent_retention": 0.82
+      },
+      "liquid": {
+        "fall_interval": 1,
+        "fall_steps": 4,
+        "spread_interval": 1,
+        "spread_distance": 16,
+        "reaction_interval": 8
+      }
+    },
+    {
+      "id": 20,
+      "key": "metal",
+      "name": "Металл",
+      "color": [
+        126,
+        147,
+        157
+      ],
+      "editor_color": 8295325,
+      "density": 150,
+      "cohesive": true,
+      "debris": 20,
+      "loose": false,
+      "slump_depth": 0,
+      "blast_resistance": 0.9,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        1150,
+        0
+      ],
+      "terminal_speed": [
+        600,
+        0
+      ],
+      "absorption": 0.34,
+      "shadow_opacity": 1,
+      "burn_seconds": 4.0,
+      "sun_opacity": 1,
+      "glow": {
+        "intensity": 0.0,
+        "color": [
+          255,
+          255,
+          255
+        ],
+        "radius": 10.0
+      },
+      "spark_contact": {
+        "restitution": 0.48,
+        "tangent_retention": 0.82
+      }
+    },
+    {
       "id": 255,
       "key": "water",
       "name": "Вода",
@@ -833,6 +976,9 @@
     17,
     12,
     255,
+    18,
+    19,
+    20,
     0
   ]
 }

@@ -13,6 +13,7 @@ pub struct HeatFeedback {
     pub water: f32,
     pub smoke: f32,
     pub leaf: Option<crate::leaf_feedback::LeafSample>,
+    pub chemical: Option<strata_native::reactive_liquids::WaterContact>,
 }
 pub struct GpuGas {
     pub field: wgpu::Buffer,
@@ -88,12 +89,12 @@ impl GpuGas {
         );
         let probes = make(
             "gas probes",
-            2560 * 16,
+            3072 * 16,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
         let feedback = make(
             "gas thermal feedback",
-            2560 * 16,
+            3072 * 16,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -254,7 +255,7 @@ impl GpuGas {
         camera: [f32; 2],
         tick: u64,
         sources: &[GasSource],
-        probe_sets: [&[[i32; 4]]; 2],
+        probe_sets: [&[[i32; 4]]; 3],
         wind: [f32; 2],
     ) {
         self.next_origin = [
@@ -305,12 +306,14 @@ impl GpuGas {
             }
         }
         queue.write_buffer(&self.sources, 0, bytemuck::cast_slice(table));
-        let [probes, leaves] = probe_sets;
+        let [probes, leaves, chemicals] = probe_sets;
         self.probe_ids.clear();
         self.probe_ids
             .extend_from_slice(&probes[..probes.len().min(512)]);
         self.probe_ids
             .extend_from_slice(&leaves[..leaves.len().min(2048)]);
+        self.probe_ids
+            .extend_from_slice(&chemicals[..chemicals.len().min(512)]);
         let probes = &self.probe_ids;
         if !probes.is_empty() {
             queue.write_buffer(&self.probes, 0, bytemuck::cast_slice(probes));
@@ -415,7 +418,15 @@ impl GpuGas {
                             heat: if meta[3] == 0 { a } else { 0.0 },
                             water: if meta[3] == 0 { c } else { a },
                             smoke: if meta[3] == 0 { d } else { 0.0 },
-                            leaf: if meta[3] != 0 {
+                            chemical: (meta[3] == 2).then_some(
+                                strata_native::reactive_liquids::WaterContact {
+                                    position: [meta[0], meta[1]],
+                                    water_position: [c as i32, d as i32],
+                                    amount: a,
+                                    tick,
+                                },
+                            ),
+                            leaf: if meta[3] == 1 {
                                 Some(crate::leaf_feedback::LeafSample {
                                     position: [meta[0], meta[1]],
                                     surface: c,

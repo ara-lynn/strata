@@ -13,7 +13,10 @@ pub fn deposit(
     let blocked = |xx: i32, yy: i32| {
         world.solid(xx, yy) || physics.point_solid(xx as f32 + 0.5, yy as f32 + 0.5)
     };
-    let embedded = world.get(x, y).is_some_and(|m| m != 0) || physics.point_solid(px, py);
+    let embedded = world
+        .get(x, y)
+        .is_some_and(crate::reactive_liquids::solid_material)
+        || physics.point_solid(px, py);
     let noise = Noise(world.terrain.seed);
     let mut best = None;
     let mut score = f32::MAX;

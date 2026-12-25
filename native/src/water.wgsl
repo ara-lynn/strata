@@ -108,11 +108,11 @@ fn supported(pos:vec2<i32>)->bool {
 @compute @workgroup_size(8,8)
 fn pour(@builtin(global_invocation_id) id:vec3<u32>) {
     let pos=p.rect.xy+vec2<i32>(id.xy);
-    if any(pos>=p.rect.zw)||!valid(pos)||solid(pos){return;}
+    if any(pos>=p.rect.zw)||!valid(pos){return;}
     let i=index(pos);var v=water[i];
     for(var n=0u;n<p.mode.w;n++){
         let source=pours[n];let d=pos-source.xy;
-        if dot(vec2<f32>(d),vec2<f32>(d))<=f32(source.z*source.z){v+=min(u32(source.w),UNIT-min(UNIT,v));}
+        if dot(vec2<f32>(d),vec2<f32>(d))<=f32(source.z*source.z){if source.w<0 {v-=min(v,u32(-source.w));} else if !solid(pos) {v+=min(u32(source.w),UNIT-min(UNIT,v));}}
     }
     water[i]=v;
 }

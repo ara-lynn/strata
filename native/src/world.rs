@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::{collections::HashSet, sync::mpsc, thread};
 pub type Key = (i32, i32);
 pub struct World {
+    pub liquid_changes: Vec<(i32, i32)>,
     pub terrain: Terrain,
     pub(crate) archive: crate::world_archive::Archive,
     pub archive_error: Option<String>,
@@ -39,6 +40,7 @@ impl World {
             .expect("terrain worker");
         Self {
             terrain,
+            liquid_changes: Vec::new(),
             archive: crate::world_archive::Archive::new(),
             archive_error: None,
             chunks: SharedMap::new(),
@@ -273,7 +275,8 @@ impl World {
         true
     }
     pub fn solid(&self, x: i32, y: i32) -> bool {
-        self.get(x, y).is_none_or(|m| m != 0)
+        self.get(x, y)
+            .is_none_or(crate::reactive_liquids::solid_material)
     }
     pub fn anchored(&self, x: i32, y: i32) -> bool {
         let (k, i) = Self::location(x, y);
@@ -296,12 +299,23 @@ impl World {
             {
                 self.structural_changes.push((x, y));
             }
+            if crate::reactive_liquids::is_liquid(mat)
+                || crate::reactive_liquids::is_liquid(c.cells[i])
+            {
+                self.liquid_changes.push((x, y));
+            }
+            let collision_changed = (!crate::reactive_liquids::is_liquid(mat)
+                && !crate::reactive_liquids::is_liquid(c.cells[i]))
+                || crate::reactive_liquids::solid_material(mat)
+                    != crate::reactive_liquids::solid_material(c.cells[i]);
             c.cells[i] = mat;
             if let Some(colors) = self.colors.get_mut(&key) {
                 colors[i] = 0;
             }
             let tile = (y.rem_euclid(CHUNK) / 32 * 4 + x.rem_euclid(CHUNK) / 32) as usize;
-            c.collision_revision[tile] = c.collision_revision[tile].wrapping_add(1);
+            if collision_changed {
+                c.collision_revision[tile] = c.collision_revision[tile].wrapping_add(1);
+            }
             c.dirty = true;
             c.modified = true;
             true

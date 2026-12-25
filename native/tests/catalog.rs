@@ -143,6 +143,9 @@ fn default_material_tables_preserve_previous_physics() {
             6 | 7 => 63.0,
             1 | 10 | 12 | 5 => 51.0,
             8 | 15 => 18.0,
+            18 => 88.0,
+            19 => 35.0,
+            20 => 150.0,
             14 => 0.0,
             17 => 12.0,
             _ => 45.0,
@@ -156,7 +159,10 @@ fn default_material_tables_preserve_previous_physics() {
         };
         assert_eq!(c.material(id).density, old_density, "density for {id}");
         assert_eq!(c.material(id).debris, old_debris, "debris for {id}");
-        assert_eq!(c.material(id).cohesive, matches!(id, 1 | 2 | 6 | 10 | 12));
+        assert_eq!(
+            c.material(id).cohesive,
+            matches!(id, 1 | 2 | 6 | 10 | 12 | 20)
+        );
     }
 }
 #[test]
@@ -183,4 +189,23 @@ fn spark_contact_is_configurable_validated_and_optional_for_old_catalogs() {
     }
     let c = parse(&m, &o).unwrap();
     assert!(c.material(5).spark_contact.restitution < c.material(2).spark_contact.restitution);
+}
+#[test]
+fn liquid_catalog_validates_flow_and_upgrades_previous_catalogs() {
+    let (mut m, o) = files();
+    m.materials
+        .iter_mut()
+        .find(|m| m.id == 18)
+        .unwrap()
+        .liquid
+        .as_mut()
+        .unwrap()
+        .fall_interval = 0;
+    assert!(parse(&m, &o).is_err());
+    let (mut m, o) = files();
+    m.materials.retain(|m| !matches!(m.id, 18..=20));
+    m.editor_palette.retain(|m| !matches!(m, 18..=20));
+    let c = parse(&m, &o).unwrap();
+    assert!(c.material(18).liquid.is_some());
+    assert!(c.definition(19).glow.intensity > 0.0);
 }

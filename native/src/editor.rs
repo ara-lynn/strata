@@ -430,6 +430,9 @@ impl Editor {
         }
     }
     fn paint_cell(&mut self, s: &mut Simulation, x: i32, y: i32, erase: bool) {
+        if self.background && crate::reactive_liquids::is_liquid(self.material) {
+            return;
+        }
         let Some(before) = cell(s, x, y) else {
             return;
         };

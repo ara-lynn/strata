@@ -79,6 +79,7 @@ pub struct Simulation {
     pub charges: Vec<Charge>,
     pub sparks: Vec<Spark>,
     pub leaf_water: crate::leaf_water::LeafWater,
+    pub reactive_liquids: crate::reactive_liquids::ReactiveLiquids,
     pub effects: crate::effects::Effects,
     pub hp: f32,
     pub breath: f32,
@@ -218,7 +219,7 @@ impl Simulation {
             if self
                 .world
                 .get(x.floor() as i32, y.floor() as i32)
-                .is_some_and(|m| m != 0)
+                .is_some_and(crate::reactive_liquids::solid_material)
             {
                 hit = Some([x, y]);
                 break;
@@ -267,7 +268,9 @@ impl Simulation {
                 let Some(mat) = self.world.get(x, y) else {
                     continue;
                 };
-                if mat == 0 || (!pick && matches!(mat, 1 | 2 | 6 | 8 | 9)) {
+                if !crate::reactive_liquids::solid_material(mat)
+                    || (!pick && matches!(mat, 1 | 2 | 6 | 8 | 9 | 20))
+                {
                     continue;
                 }
                 if self.world.set(x, y, 0) {
@@ -476,6 +479,7 @@ impl Simulation {
             charges: Vec::new(),
             sparks: Vec::new(),
             leaf_water: Default::default(),
+            reactive_liquids: Default::default(),
             effects: crate::effects::Effects::default(),
             hp: 100.0,
             breath: 10.0,
@@ -604,7 +608,7 @@ impl Simulation {
                     continue;
                 }
                 if let Some(mat) = self.world.get(xx, yy)
-                    && mat != 0
+                    && crate::reactive_liquids::solid_material(mat)
                 {
                     let resistance = material_table[mat as usize].blast_resistance;
                     if 1.0 - d / radius < resistance {
@@ -945,6 +949,14 @@ impl Simulation {
         } else {
             (self.tool_animation - dt).max(0.0)
         };
+        self.reactive_liquids.step(
+            &mut self.world,
+            &mut self.physics,
+            &mut self.fire,
+            &mut self.water_pours,
+            self.camera,
+            self.tick,
+        );
         self.fire.step_with_grass(
             &mut self.world,
             &mut self.physics,
@@ -953,6 +965,14 @@ impl Simulation {
             self.camera,
             [self.player.x, self.player.y + 8.0],
             dt,
+        );
+        let liquid_room = 256usize.saturating_sub(self.fire.sources.len());
+        self.fire.sources.extend(
+            self.reactive_liquids
+                .sources
+                .iter()
+                .copied()
+                .take(liquid_room),
         );
         let room = 256usize.saturating_sub(self.fire.sources.len());
         self.fire
@@ -1128,7 +1148,7 @@ impl Simulation {
             if self
                 .world
                 .get(g.x.floor() as i32, g.y.floor() as i32)
-                .is_some_and(|m| m != 0)
+                .is_some_and(crate::reactive_liquids::solid_material)
                 || contacts.point_solid(g.x, g.y)
             {
                 let mut clear = false;

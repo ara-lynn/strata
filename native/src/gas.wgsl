@@ -44,7 +44,7 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
             let lobes=sin(wx*0.77+wy*0.43+t*7.0)+0.5*sin(wy*1.13-wx*0.39-t*5.0);
             let radius=source.position.z*(0.85+0.1*lobes);
             let weight=1.0-smoothstep(0.0,radius,length(d));
-            gas.x=max(gas.x,weight*0.95);gas.y=max(gas.y,source.position.w*weight);gas=vec4<f32>(gas.xy,mix(gas.zw,source.flow.xy,weight*0.8));
+            gas.x=max(gas.x,weight*0.95);if source.position.w<0.0 {gas.y=min(gas.y,source.position.w*weight);}else{gas.y=max(gas.y,source.position.w*weight);}gas=vec4<f32>(gas.xy,mix(gas.zw,source.flow.xy,weight*0.8));
         }
     }
     if wet(world)>0.12 {if gas.y>0.0{if gas.y>0.05{gas.x=max(gas.x,0.3);}gas.y=-min(0.25,gas.y);}gas.z*=0.3;gas.w*=0.3;}
@@ -53,7 +53,13 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
 @compute @workgroup_size(64)
 fn query(@builtin(global_invocation_id) id:vec3<u32>){
     if id.x>=u32(p.time.w){return;}let world=probes[id.x].xy;let local=world-p.origins.zw;
-    if probes[id.x].w!=0 {
+    if probes[id.x].w==2 {
+        var amount=0.0;var point=world;
+        let offsets=array<vec2<i32>,5>(vec2<i32>(0),vec2<i32>(0,-1),vec2<i32>(-1,0),vec2<i32>(1,0),vec2<i32>(0,1));
+        for(var i=0u;i<5u;i++){let q=world+offsets[i];let v=wet(q);if v>amount{amount=v;point=q;}}
+        feedback[id.x]=vec4<f32>(amount,vec2<f32>(point),0);return;
+    }
+    if probes[id.x].w==1 {
         var surface=-1.0;var distance=1e6;
         for(var y=-12;y<=8;y++) {let q=world+vec2<i32>(0,y);let volume=wet(q);
             if volume>0.02&&wet(q-vec2<i32>(0,1))<0.02&&!blocked(q) {

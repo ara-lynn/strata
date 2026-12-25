@@ -93,7 +93,7 @@ impl PackedRaster {
             origin: self.origin,
             cells: self
                 .cells
-                .unpack(self.width * self.height, 17)?
+                .unpack(self.width * self.height, 20)?
                 .into_iter()
                 .map(|v| v as u8)
                 .collect(),
@@ -316,7 +316,7 @@ impl Snapshot {
                 s.world.water_momentum.insert(c.key, data);
             }
             let bytes = |r: Runs| -> Result<Vec<u8>> {
-                Ok(r.unpack(AREA, 17)?.into_iter().map(|v| v as u8).collect())
+                Ok(r.unpack(AREA, 20)?.into_iter().map(|v| v as u8).collect())
             };
             ensure!(
                 !s.world.chunks.contains_key(&c.key) && !s.world.archive.files.contains_key(&c.key),

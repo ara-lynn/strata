@@ -21,11 +21,17 @@ pub struct ParticleContacts<'a> {
 }
 impl ParticleIndex {
     pub fn rebuild(&mut self, physics: &Physics) {
+        self.rebuild_for(physics, false);
+    }
+    pub fn rebuild_chemical(&mut self, physics: &Physics) {
+        self.rebuild_for(physics, true);
+    }
+    fn rebuild_for(&mut self, physics: &Physics, chemical: bool) {
         for bin in self.bins.values_mut() {
             bin.clear();
         }
         for (i, p) in physics.props.iter().enumerate() {
-            if p.passable || !p.physics_enabled {
+            if !chemical && (p.passable || !p.physics_enabled) {
                 continue;
             }
             let b = &physics.scene.bodies[p.handle];
@@ -65,6 +71,11 @@ impl ParticleContacts<'_> {
             .bins
             .get(&(((x / SIDE).floor() as i32), ((y / SIDE).floor() as i32)))
             .map_or(&[], Vec::as_slice)
+    }
+    pub fn chemical_at(&self, x: f32, y: f32) -> Option<(u32, i32, i32, u8)> {
+        self.candidates(x, y)
+            .iter()
+            .find_map(|&i| self.physics.chemical_at_prop(&self.physics.props[i], x, y))
     }
     pub fn rain_solid(&self, x: f32, y: f32) -> bool {
         self.candidates(x, y).iter().any(|&i| {

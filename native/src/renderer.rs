@@ -967,6 +967,13 @@ impl Renderer {
                 sources.push([x, y, 65.0, heat * 2.2, 1.0, 0.37, 0.08, 2.0]);
             }
         }
+        sources.extend(
+            sim.reactive_liquids
+                .lights
+                .iter()
+                .copied()
+                .take(16usize.saturating_sub(sources.len())),
+        );
         let mut source_bodies = [0.0f32; 16];
         for p in &sim.physics.props {
             if sources.len() >= 16 {
@@ -1007,8 +1014,10 @@ impl Renderer {
         let fire_recent = self
             .last_fire_tick
             .is_some_and(|t| sim.tick.saturating_sub(t) < 120);
-        self.bloom.active =
-            !self.disable_bloom && (fire_recent || self.bodies.iter().any(|b| b.glow[3] > 0.0));
+        self.bloom.active = !self.disable_bloom
+            && (fire_recent
+                || sim.reactive_liquids.glowing
+                || self.bodies.iter().any(|b| b.glow[3] > 0.0));
         let mut lighting = [0.0f32; 4 + 16 * 12];
         lighting[0] = sources.len() as f32;
         for (i, source) in sources.iter().enumerate() {

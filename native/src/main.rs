@@ -27,6 +27,7 @@ mod light_pass_checks;
 mod macos_quit;
 mod motion_checks;
 mod outcrop_checks;
+mod reactive_checks;
 mod renderer;
 mod skylight;
 mod spark_checks;
@@ -1291,6 +1292,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--atmosphere-test") {
         return atmosphere_test();
+    }
+    if std::env::args().any(|a| a == "--reactive-test") {
+        return reactive_checks::run();
     }
     if std::env::args().any(|a| a == "--spark-test") {
         return spark_checks::run();

@@ -28,7 +28,7 @@ fn display_to_linear(color:vec3<f32>)->vec3<f32>{
     let c=clamp(color,vec3<f32>(0),vec3<f32>(1));
     return select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));
 }
-fn opacity(m:u32)->f32{if m<18u{return catalog_shadow[m];}return 1.0;}
+fn opacity(m:u32)->f32{if m<21u{return catalog_shadow[m];}return 1.0;}
 struct House {position:vec4<f32>,state:vec4<f32>};
 @group(0) @binding(7) var buildings:texture_2d_array<u32>;
 @group(0) @binding(8) var<uniform> houses:array<House,8>;
@@ -128,7 +128,7 @@ fn cell(pos:vec2<i32>)->vec4<u32> {
     return data;
 }
 fn palette(m:u32)->vec3<f32> {
-    if m<18u{return catalog_visual[m].xyz/255.0;}
+    if m<21u{return catalog_visual[m].xyz/255.0;}
     return vec3<f32>(133,106,68)/255.0;
 }
 fn hash(pos:vec2<i32>)->f32 {
@@ -159,7 +159,7 @@ fn rock_face(ip:vec2<i32>)->RockFace {
 // Optical coefficients from lighting.js, integrated in world-pixel distance.
 // Using a minimum attenuation per sample made nearby light stop after one pixel.
 fn material_absorption(m:u32)->f32 {
-    if m<18u{return catalog_visual[m].w;}
+    if m<21u{return catalog_visual[m].w;}
     return 0.18;
 }
 fn optical_density(ip:vec2<i32>)->f32 {
@@ -398,6 +398,15 @@ fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->Scen
         let rgb=vec3<f32>(f32((data.b>>16u)&255u),f32((data.b>>8u)&255u),f32(data.b&255u))/255.0;
         color=rgb*max(vec3<f32>(0.06),surface_light(world,rock_normal(data.r,world),false));
     }
+    if data.r==18u||data.r==19u {
+        let m=data.r;let t=p.player.w;let lava=m==18u;
+        let flow=sin(world.x*0.12+world.y*0.07-t*select(1.8,0.35,lava))+sin(world.x*0.035-world.y*0.09+t*0.24);
+        let crust=smoothstep(0.2,1.3,flow+hash(ip/3)*0.4);
+        let base=palette(m);
+        color=select(base*(0.70+0.18*flow),mix(vec3<f32>(0.32,0.035,0.018),base,crust),lava);
+        if cell(ip-vec2<i32>(0,1)).r!=m {color=mix(color,select(vec3<f32>(0.78,1,0.38),vec3<f32>(1,0.73,0.16),lava),0.6);}
+        let g=catalog_glow[m];emission=g.rgb*select(0.7,0.35+0.65*crust,lava);emit_radius=g.w;
+    }
     let amount=water_density(ip);
     // Inverse sampling at pixel centres avoids forward-raster holes and blurred
     // rotated textures. Grain/bark coordinates stay attached to the physical body.
@@ -513,7 +522,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         if rgb==0x111b13u||rgb==0x1d2b1du||rgb==0x2d3e2au||rgb==0x415439u||rgb==0x586b49u||rgb==0x70815au||rgb==0x8c9a70u||rgb==0xa9b48bu {leaf+=4u;}
     }
     var glow=vec4<f32>(0,0,0,-1);
-    if material<18u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
+    if material<21u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
     if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
     return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow,local,trail);
 }
