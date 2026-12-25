@@ -40,6 +40,15 @@ impl Weapon {
             Self::Dynamite => 0.45,
         }
     }
+    pub fn blast_radius(self) -> f32 {
+        match self {
+            Self::Grenade => 32.0,
+            Self::Dynamite => 48.0,
+            Self::Launcher => 20.0,
+            Self::MachineGun => 2.6,
+            _ => 0.0,
+        }
+    }
     pub fn cycle(self, delta: i32) -> Self {
         let index = Self::ALL.iter().position(|&x| x == self).unwrap() as i32;
         Self::ALL[(index + delta).rem_euclid(7) as usize]
@@ -69,4 +78,8 @@ pub struct Spark {
     pub vy: f32,
     pub life: f32,
     pub kind: u8,
+}
+/// Additional impulse for larger charges; existing launcher/bullet blasts stay unchanged.
+pub fn blast_impulse(radius: f32) -> f32 {
+    (radius / 22.0).clamp(1.0, 2.0)
 }

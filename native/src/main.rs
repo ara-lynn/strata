@@ -20,6 +20,8 @@ mod gas;
 mod gas_checks;
 mod glow_checks;
 mod layer_checks;
+mod leaf_feedback;
+mod leaf_water_checks;
 mod light_pass_checks;
 #[cfg(target_os = "macos")]
 mod macos_quit;
@@ -27,10 +29,12 @@ mod motion_checks;
 mod outcrop_checks;
 mod renderer;
 mod skylight;
+mod spark_checks;
 mod surface;
 mod surface_checks;
 mod water;
 mod water_checks;
+mod water_edge_checks;
 mod water_pass_checks;
 mod wave_checks;
 use anyhow::Result;
@@ -1288,6 +1292,9 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--atmosphere-test") {
         return atmosphere_test();
     }
+    if std::env::args().any(|a| a == "--spark-test") {
+        return spark_checks::run();
+    }
     if std::env::args().any(|a| a == "--motion-test") {
         return motion_checks::run();
     }
@@ -1320,6 +1327,12 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--water-pass-test") {
         return water_pass_checks::run();
+    }
+    if std::env::args().any(|a| a == "--water-edge-test") {
+        return water_edge_checks::run();
+    }
+    if std::env::args().any(|a| a == "--leaf-water-test") {
+        return leaf_water_checks::run();
     }
     if std::env::args().any(|a| a == "--water-test") {
         return water_checks::run();

@@ -190,6 +190,8 @@ pub struct Physics {
     pub props: Vec<Prop>,
     dormant: crate::shared_map::SharedMap<crate::world::Key, Vec<SavedProp>>,
     pub player: RigidBodyHandle,
+    terrain_needed: Vec<(i32, i32)>,
+    terrain_seen: std::collections::HashSet<(i32, i32)>,
     tiles: HashMap<(i32, i32), Tile>,
     next_id: u32,
     pub released_pixels: Vec<ReleasedPixel>,
@@ -1866,6 +1868,8 @@ impl Physics {
             dormant: Default::default(),
             player,
             tiles: HashMap::new(),
+            terrain_needed: Vec::new(),
+            terrain_seen: std::collections::HashSet::new(),
             next_id: 1,
             released_pixels: Vec::new(),
             debris_store: Default::default(),
@@ -2047,77 +2051,145 @@ impl Physics {
             .get(&key)
             .map(|c| c.collision_revision[(ty.rem_euclid(4) * 4 + tx.rem_euclid(4)) as usize])
     }
-    fn sync_terrain(&mut self, world: &World, camera: [f32; 2]) {
+    fn sync_terrain(&mut self, world: &World, camera: [f32; 2], dt: f32) {
         let x0 = (camera[0] as i32 - 96).div_euclid(32);
         let y0 = (camera[1] as i32 - 96).div_euclid(32);
+        self.terrain_needed.clear();
+        self.terrain_seen.clear();
+        let mut add = |key| {
+            if self.terrain_seen.insert(key) {
+                self.terrain_needed.push(key);
+            }
+        };
         for ty in y0..=y0 + 16 {
             for tx in x0..=x0 + 19 {
-                let key = (tx, ty);
-                let revision = Self::revision(world, tx, ty);
-                if self.tiles.get(&key).is_some_and(|t| t.revision == revision) {
+                add((tx, ty));
+            }
+        }
+        // Large trunks can reach well beyond the viewport's fixed safety apron.
+        // Keep ground under every enabled hard collider, including its next step.
+        for p in &self.props {
+            let body = &self.scene.bodies[p.handle];
+            if !p.physics_enabled || p.passable || !body.is_dynamic() {
+                continue;
+            }
+            let t = body.translation() * PX;
+            let a = body.rotation().angle();
+            let ex = a.cos().abs() * p.size[0] * 0.5 + a.sin().abs() * p.size[1] * 0.5;
+            let ey = a.sin().abs() * p.size[0] * 0.5 + a.cos().abs() * p.size[1] * 0.5;
+            let margin = p.skeleton.as_ref().map_or(0.0, |s| s.displacement_extent());
+            if t.x + ex + margin < camera[0] - 40.0
+                || t.x - ex - margin > camera[0] + 440.0
+                || t.y + ey + margin < camera[1] - 40.0
+                || t.y - ey - margin > camera[1] + 340.0
+            {
+                continue;
+            }
+            if world
+                .get((t.x - ex).floor() as i32, (t.y - ey).floor() as i32)
+                .is_none()
+                || world
+                    .get((t.x + ex).floor() as i32, (t.y + ey).floor() as i32)
+                    .is_none()
+            {
+                continue;
+            }
+            let sweep = (body.linvel().length() * PX * dt
+                + body.angvel().abs() * p.size[0].hypot(p.size[1]) * 0.5 * dt)
+                .min(64.0)
+                + 2.0;
+            for &handle in body.colliders() {
+                let c = &self.scene.colliders[handle];
+                if c.is_sensor() {
                     continue;
                 }
-                if let Some(old) = self.tiles.remove(&key) {
-                    for c in old.colliders {
-                        self.scene.remove_collider(c);
+                let pose = *body.position() * *c.position_wrt_parent().unwrap();
+                let aabb = c.shape().compute_aabb(&pose);
+                let minx = ((aabb.mins.x * PX - sweep).floor() as i32)
+                    .div_euclid(32)
+                    .clamp(-1, 512);
+                let maxx = ((aabb.maxs.x * PX + sweep).floor() as i32)
+                    .div_euclid(32)
+                    .clamp(-1, 512);
+                let miny = ((aabb.mins.y * PX - sweep).floor() as i32)
+                    .div_euclid(32)
+                    .clamp(-1, 160);
+                let maxy = ((aabb.maxs.y * PX + sweep).floor() as i32)
+                    .div_euclid(32)
+                    .clamp(-1, 160);
+                for ty in miny..=maxy {
+                    for tx in minx..=maxx {
+                        add((tx, ty));
                     }
                 }
-                let mut rows: HashMap<(i32, i32), usize> = HashMap::new();
-                let mut rects: Vec<[i32; 4]> = Vec::new();
-                let mut materials = [0; 32];
-                for y in 0..32 {
-                    world.material_row(tx * 32, ty * 32 + y, &mut materials, 2);
-                    let mut current = HashMap::new();
-                    let mut x = 0;
-                    while x < 32 {
-                        if materials[x as usize] == 0 {
-                            x += 1;
-                            continue;
-                        }
-                        let begin = x;
-                        while x < 32 && materials[x as usize] != 0 {
-                            x += 1;
-                        }
-                        let run = (begin, x - begin);
-                        let index = if let Some(&index) = rows.get(&run) {
-                            rects[index][3] += 1;
-                            index
-                        } else {
-                            rects.push([begin, y, x - begin, 1]);
-                            rects.len() - 1
-                        };
-                        current.insert(run, index);
-                    }
-                    rows = current;
-                }
-                let colliders = rects
-                    .into_iter()
-                    .map(|r| {
-                        self.scene.insert_collider(
-                            ColliderBuilder::cuboid(r[2] as f32 * 0.5 / PX, r[3] as f32 * 0.5 / PX)
-                                .translation(Vector::new(
-                                    (tx as f32 * 32.0 + r[0] as f32 + r[2] as f32 * 0.5) / PX,
-                                    (ty as f32 * 32.0 + r[1] as f32 + r[3] as f32 * 0.5) / PX,
-                                ))
-                                .friction(0.85)
-                                .restitution(0.0),
-                            None,
-                        )
-                    })
-                    .collect();
-                self.tiles.insert(
-                    key,
-                    Tile {
-                        revision,
-                        colliders,
-                    },
-                );
             }
+        }
+        for &(tx, ty) in &self.terrain_needed {
+            let key = (tx, ty);
+            let revision = Self::revision(world, tx, ty);
+            if self.tiles.get(&key).is_some_and(|t| t.revision == revision) {
+                continue;
+            }
+            if let Some(old) = self.tiles.remove(&key) {
+                for c in old.colliders {
+                    self.scene.remove_collider(c);
+                }
+            }
+            let mut rows: HashMap<(i32, i32), usize> = HashMap::new();
+            let mut rects: Vec<[i32; 4]> = Vec::new();
+            let mut materials = [0; 32];
+            for y in 0..32 {
+                world.material_row(tx * 32, ty * 32 + y, &mut materials, 2);
+                let mut current = HashMap::new();
+                let mut x = 0;
+                while x < 32 {
+                    if materials[x as usize] == 0 {
+                        x += 1;
+                        continue;
+                    }
+                    let begin = x;
+                    while x < 32 && materials[x as usize] != 0 {
+                        x += 1;
+                    }
+                    let run = (begin, x - begin);
+                    let index = if let Some(&index) = rows.get(&run) {
+                        rects[index][3] += 1;
+                        index
+                    } else {
+                        rects.push([begin, y, x - begin, 1]);
+                        rects.len() - 1
+                    };
+                    current.insert(run, index);
+                }
+                rows = current;
+            }
+            let colliders = rects
+                .into_iter()
+                .map(|r| {
+                    self.scene.insert_collider(
+                        ColliderBuilder::cuboid(r[2] as f32 * 0.5 / PX, r[3] as f32 * 0.5 / PX)
+                            .translation(Vector::new(
+                                (tx as f32 * 32.0 + r[0] as f32 + r[2] as f32 * 0.5) / PX,
+                                (ty as f32 * 32.0 + r[1] as f32 + r[3] as f32 * 0.5) / PX,
+                            ))
+                            .friction(0.85)
+                            .restitution(0.0),
+                        None,
+                    )
+                })
+                .collect();
+            self.tiles.insert(
+                key,
+                Tile {
+                    revision,
+                    colliders,
+                },
+            );
         }
         let obsolete: Vec<_> = self
             .tiles
             .keys()
-            .filter(|&&(x, y)| x < x0 || x > x0 + 19 || y < y0 || y > y0 + 16)
+            .filter(|key| !self.terrain_seen.contains(key))
             .copied()
             .collect();
         for key in obsolete {
@@ -2182,6 +2254,7 @@ impl Physics {
             } else {
                 [player.x - 200.0, player.y - 150.0]
             },
+            dt,
         );
         self.scene.integration_parameters.dt = dt;
         self.scene.bodies[self.player].set_enabled(!free_camera);
@@ -2467,7 +2540,7 @@ impl Physics {
             };
             if p.physics_enabled {
                 b.apply_impulse_at_point(
-                    normal * (strength * b.mass() * 7.0),
+                    normal * (strength * b.mass() * 7.0 * crate::weapons::blast_impulse(radius)),
                     Vector::new(x / PX, y / PX),
                     true,
                 );

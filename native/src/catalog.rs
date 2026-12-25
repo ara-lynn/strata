@@ -15,6 +15,8 @@ static CATALOG: OnceLock<Catalog> = OnceLock::new();
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
+    #[serde(default)]
+    pub spark_contact: Option<crate::spark_physics::SparkContact>,
     pub id: u8,
     pub key: String,
     pub name: String,
@@ -38,6 +40,7 @@ pub struct MaterialDef {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct MaterialParams {
+    pub spark_contact: crate::spark_physics::SparkContact,
     pub density: f32,
     pub cohesive: bool,
     pub debris: u8,
@@ -127,6 +130,7 @@ impl Catalog {
             "material IDs 0..17 and water tool 255 must remain stable and unique"
         );
         let mut params = std::array::from_fn(|i| MaterialParams {
+            spark_contact: crate::spark_physics::SparkContact::for_material(i as u8),
             density: 45.0,
             cohesive: false,
             debris: i as u8,
@@ -183,8 +187,16 @@ impl Catalog {
                 "invalid material parameters for {}",
                 d.key
             );
+            ensure!(
+                d.spark_contact.is_none_or(|c| c.valid()),
+                "invalid spark contact for {}",
+                d.key
+            );
             ensure!(d.glow.valid(), "invalid material glow for {}", d.key);
             params[d.id as usize] = MaterialParams {
+                spark_contact: d
+                    .spark_contact
+                    .unwrap_or_else(|| crate::spark_physics::SparkContact::for_material(d.id)),
                 density: d.density,
                 cohesive: d.cohesive,
                 debris: d.debris,

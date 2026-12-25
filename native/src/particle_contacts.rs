@@ -81,6 +81,42 @@ impl ParticleContacts<'_> {
     pub fn moving_contact(&self, x: f32, y: f32) -> bool {
         self.contact_velocity(x, y).is_some()
     }
+    pub fn spark_surface(&self, x: f32, y: f32) -> Option<(u8, [f32; 2])> {
+        self.candidates(x, y).iter().find_map(|&i| {
+            let p = &self.physics.props[i];
+            if !self.physics.prop_solid(p, x, y, false) {
+                return None;
+            }
+            let b = &self.physics.scene.bodies[p.handle];
+            let centre = b.translation() * PX;
+            let local = b
+                .position()
+                .inverse_transform_point(rapier2d::prelude::Vector::new(x / PX, y / PX))
+                * PX;
+            let material = if p.construction[0] > 0.0 {
+                p.construction[2] as u8
+            } else if let Some(r) = &p.raster {
+                let q = p.unbend([local.x, local.y]);
+                r.at(q[0], q[1])
+            } else if matches!(
+                p.kind,
+                crate::physics::BodyKind::Crate
+                    | crate::physics::BodyKind::Beam
+                    | crate::physics::BodyKind::WoodFragment
+            ) {
+                8
+            } else {
+                2
+            };
+            Some((
+                material,
+                [
+                    b.linvel().x * PX - b.angvel() * (y - centre.y),
+                    b.linvel().y * PX + b.angvel() * (x - centre.x),
+                ],
+            ))
+        })
+    }
 }
 impl SolidQuery for ParticleContacts<'_> {
     fn point_solid(&self, x: f32, y: f32) -> bool {

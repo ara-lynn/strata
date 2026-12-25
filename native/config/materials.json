@@ -38,6 +38,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.48,
+        "tangent_retention": 0.82
       }
     },
     {
@@ -77,6 +81,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.38,
+        "tangent_retention": 0.78
       }
     },
     {
@@ -116,6 +124,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.48,
+        "tangent_retention": 0.82
       }
     },
     {
@@ -155,6 +167,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -194,6 +210,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.3,
+        "tangent_retention": 0.72
       }
     },
     {
@@ -233,6 +253,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -272,6 +296,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -311,6 +339,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -350,6 +382,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.32,
+        "tangent_retention": 0.72
       }
     },
     {
@@ -389,6 +425,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.62,
+        "tangent_retention": 0.87
       }
     },
     {
@@ -428,6 +468,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -467,6 +511,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -506,6 +554,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -545,6 +597,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.52,
+        "tangent_retention": 0.88
       }
     },
     {
@@ -584,6 +640,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -623,6 +683,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.32,
+        "tangent_retention": 0.72
       }
     },
     {
@@ -662,6 +726,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.48,
+        "tangent_retention": 0.82
       }
     },
     {
@@ -701,6 +769,10 @@
           12
         ],
         "radius": 5
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
       }
     },
     {
@@ -740,6 +812,10 @@
           255
         ],
         "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.48,
+        "tangent_retention": 0.82
       }
     }
   ],

@@ -37,7 +37,7 @@ pub struct Player {
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Grain {
-    /// Remaining coal fuel after reignition; zero for ordinary grains/smoldering residue.
+    /// Coal fuel after reignition; for leaves, accumulated waterlogging time.
     #[serde(default)]
     pub ember: f32,
     /// Leaf burn age, or normalized retained temperature for coal (material 17).
@@ -78,6 +78,7 @@ pub struct Simulation {
     shot_buffer: Vec<Shot>,
     pub charges: Vec<Charge>,
     pub sparks: Vec<Spark>,
+    pub leaf_water: crate::leaf_water::LeafWater,
     pub effects: crate::effects::Effects,
     pub hp: f32,
     pub breath: f32,
@@ -413,18 +414,10 @@ impl Simulation {
             }
             if (hit || shot.life <= 0.0) && shot.kind != Weapon::Grenade {
                 if hit {
-                    explosions.push((
-                        shot.x,
-                        shot.y,
-                        if shot.kind == Weapon::MachineGun {
-                            2.6
-                        } else {
-                            20.0
-                        },
-                    ));
+                    explosions.push((shot.x, shot.y, shot.kind.blast_radius()));
                 }
             } else if shot.life <= 0.0 {
-                explosions.push((shot.x, shot.y, 22.0));
+                explosions.push((shot.x, shot.y, Weapon::Grenade.blast_radius()));
             } else {
                 self.shots.push(shot);
             }
@@ -482,6 +475,7 @@ impl Simulation {
             shot_buffer: Vec::new(),
             charges: Vec::new(),
             sparks: Vec::new(),
+            leaf_water: Default::default(),
             effects: crate::effects::Effects::default(),
             hp: 100.0,
             breath: 10.0,
@@ -563,22 +557,19 @@ impl Simulation {
                     7 => 2.0,
                     _ => 1.5,
                 };
-                let force = (1.0 - d / (radius * 3.0)) * 140.0 / mass;
+                let force = (1.0 - d / (radius * 3.0)) * 140.0 / mass
+                    * crate::weapons::blast_impulse(radius);
                 g.vx += dx / d * force;
                 g.vy += dy / d * force;
             }
         }
-        for n in 0..24 {
-            let angle = n as f32 * std::f32::consts::TAU / 24.0;
-            self.sparks.push(Spark {
-                x,
-                y,
-                vx: angle.cos() * 85.0,
-                vy: angle.sin() * 85.0 - 20.0,
-                life: 0.4 + (n % 7) as f32 * 0.06,
-                kind: 49,
-            });
-        }
+        crate::spark_physics::explosion(
+            &mut self.sparks,
+            [x, y],
+            radius,
+            self.world.terrain.seed,
+            self.tick,
+        );
         let distance = (self.player.x - x).hypot(self.player.y + 9.5 - y);
         if distance < radius * 1.8 {
             self.hp = (self.hp - (1.0 - distance / (radius * 1.8)) * 38.0).max(0.0);
@@ -621,7 +612,8 @@ impl Simulation {
                     }
                     // Every removed cell becomes debris; rock breaks into gravel.
                     if self.world.set(xx, yy, 0) {
-                        let speed = 45.0 + (1.0 - d / radius) * 85.0;
+                        let speed = (45.0 + (1.0 - d / radius) * 85.0)
+                            * (radius / 22.0).sqrt().clamp(1.0, 1.6);
                         if mat == 2 {
                             rock.push(Voxel { x: xx, y: yy, mat });
                             continue;
@@ -944,7 +936,7 @@ impl Simulation {
         if input.detonate && !self.charges.is_empty() {
             let charges = std::mem::take(&mut self.charges);
             for charge in charges {
-                self.blast(charge.x, charge.y, 28.0);
+                self.blast(charge.x, charge.y, Weapon::Dynamite.blast_radius());
             }
         }
         self.step_shots(dt);
@@ -991,36 +983,6 @@ impl Simulation {
         } else {
             self.breath = (self.breath + dt * 3.0).min(10.0);
         }
-        for spark in &mut self.sparks {
-            spark.life -= dt;
-            if spark.kind == 14 {
-                let curl = (spark.x * 0.09 + spark.y * 0.07 + self.tick as f32 * 0.05).sin();
-                spark.vx += (self.wind + curl * 14.0 - spark.vx) * dt * 2.0;
-                spark.vy += (10.0 + curl * 8.0 - spark.vy) * dt * 1.3;
-            } else {
-                spark.vx += self.wind * dt * 0.7;
-                spark.vy += 32.0 * dt;
-            }
-            let nx = spark.x + spark.vx * dt;
-            let ny = spark.y + spark.vy * dt;
-            if spark.kind == 49 && self.world.solid(nx.floor() as i32, ny.floor() as i32) {
-                if !self.world.solid(nx.floor() as i32, spark.y.floor() as i32) {
-                    spark.x = nx;
-                    spark.vy = -spark.vy.abs() * 0.22;
-                    spark.vx *= 0.65;
-                } else {
-                    spark.vx *= -0.25;
-                }
-                spark.life *= 0.8;
-            } else {
-                spark.x = nx;
-                spark.y = ny;
-            }
-        }
-        self.sparks.retain(|s| s.life > 0.0);
-        if self.sparks.len() > 2048 {
-            self.sparks.drain(..self.sparks.len() - 2048);
-        }
         self.physics
             .flush_debris(&mut self.grains, self.tick, self.world.terrain.seed);
         self.spawn_cooldown = (self.spawn_cooldown - dt).max(0.0);
@@ -1065,6 +1027,59 @@ impl Simulation {
         }
         self.particle_index.rebuild(&self.physics);
         let contacts = self.particle_index.contacts(&self.physics);
+        self.leaf_water
+            .prepare(&self.grains, &self.sparks, self.camera, self.tick);
+        for spark in &mut self.sparks {
+            spark.life -= dt;
+            if spark.kind == 14 {
+                if self.grains.len() < 24000 {
+                    let leaf = Grain {
+                        ember: 0.0,
+                        burning: 0.0,
+                        color: 0,
+                        seed: Noise(self.world.terrain.seed ^ self.tick as u32)
+                            .hash(spark.x as i32, spark.y as i32)
+                            .max(1),
+                        x: spark.x,
+                        y: spark.y,
+                        vx: spark.vx,
+                        vy: spark.vy,
+                        mat: 14,
+                    };
+                    if self.leaf_water.is_wet(&leaf, &self.world, self.tick) {
+                        self.grains.push(leaf);
+                        spark.life = 0.0;
+                        continue;
+                    }
+                }
+                let curl = (spark.x * 0.09 + spark.y * 0.07 + self.tick as f32 * 0.05).sin();
+                spark.vx += (self.wind + curl * 14.0 - spark.vx) * dt * 2.0;
+                spark.vy += (10.0 + curl * 8.0 - spark.vy) * dt * 1.3;
+            } else if spark.kind == 49 {
+                if spark.x < self.camera[0] - 64.0
+                    || spark.x > self.camera[0] + 464.0
+                    || spark.y < self.camera[1] - 64.0
+                    || spark.y > self.camera[1] + 364.0
+                {
+                    spark.life = 0.0;
+                    continue;
+                }
+                crate::spark_physics::step(spark, &self.world, &contacts, self.wind, dt);
+                continue;
+            } else {
+                spark.vx += self.wind * dt * 0.7;
+                spark.vy += 32.0 * dt;
+            }
+            let nx = spark.x + spark.vx * dt;
+            let ny = spark.y + spark.vy * dt;
+            spark.x = nx;
+            spark.y = ny;
+        }
+        self.sparks.retain(|s| s.life > 0.0);
+        if self.sparks.len() > 2048 {
+            self.sparks.drain(..self.sparks.len() - 2048);
+        }
+
         self.weather.step_with_objects(
             &self.world,
             |x, y| contacts.rain_solid(x, y),
@@ -1096,6 +1111,7 @@ impl Simulation {
             }
             let random = |salt: i32| Noise(g.seed).hash(salt, 71) as f32 / u32::MAX as f32;
             if g.mat == 14
+                && !self.leaf_water.is_wet(g, &self.world, self.tick)
                 && g.vx.abs() < 0.2
                 && g.vy.abs() < 0.2
                 && self.wind.abs() < 12.0
@@ -1160,6 +1176,10 @@ impl Simulation {
             }
             g.vx += (air - g.vx) * rates.air(g.mat, leaf_drag);
             g.vy = (g.vy + acceleration * dt).min(terminal);
+            if g.mat == 14 {
+                self.leaf_water
+                    .apply(g, &self.world, self.wind, self.tick, dt);
+            }
             let steps = ((g.vx.abs().max(g.vy.abs()) * dt / 0.45).ceil() as i32).max(1);
             let blocked = |x: f32, y: f32| {
                 self.world.solid(x.floor() as i32, y.floor() as i32) || contacts.point_solid(x, y)

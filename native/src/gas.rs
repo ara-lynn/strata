@@ -12,6 +12,7 @@ pub struct HeatFeedback {
     pub heat: f32,
     pub water: f32,
     pub smoke: f32,
+    pub leaf: Option<crate::leaf_feedback::LeafSample>,
 }
 pub struct GpuGas {
     pub field: wgpu::Buffer,
@@ -28,7 +29,7 @@ pub struct GpuGas {
     last_tick: u64,
     tick: u64,
     count: u32,
-    probe_ids: Vec<u32>,
+    probe_ids: Vec<[i32; 4]>,
     table: Vec<GasSource>,
     bins: Vec<Vec<u32>>,
     references: Vec<u32>,
@@ -87,12 +88,12 @@ impl GpuGas {
         );
         let probes = make(
             "gas probes",
-            512 * 16,
+            2560 * 16,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
         let feedback = make(
             "gas thermal feedback",
-            512 * 16,
+            2560 * 16,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -253,7 +254,7 @@ impl GpuGas {
         camera: [f32; 2],
         tick: u64,
         sources: &[GasSource],
-        probes: &[[i32; 4]],
+        probe_sets: [&[[i32; 4]]; 2],
         wind: [f32; 2],
     ) {
         self.next_origin = [
@@ -304,9 +305,13 @@ impl GpuGas {
             }
         }
         queue.write_buffer(&self.sources, 0, bytemuck::cast_slice(table));
-        let probes = &probes[..probes.len().min(512)];
+        let [probes, leaves] = probe_sets;
         self.probe_ids.clear();
-        self.probe_ids.extend(probes.iter().map(|p| p[2] as u32));
+        self.probe_ids
+            .extend_from_slice(&probes[..probes.len().min(512)]);
+        self.probe_ids
+            .extend_from_slice(&leaves[..leaves.len().min(2048)]);
+        let probes = &self.probe_ids;
         if !probes.is_empty() {
             queue.write_buffer(&self.probes, 0, bytemuck::cast_slice(probes));
         }
@@ -399,12 +404,27 @@ impl GpuGas {
                     .0
                     .iter()
                     .zip(ids)
-                    .map(|(b, id)| HeatFeedback {
-                        tick,
-                        id,
-                        heat: f32::from_le_bytes(b[0..4].try_into().unwrap()),
-                        water: f32::from_le_bytes(b[4..8].try_into().unwrap()),
-                        smoke: f32::from_le_bytes(b[8..12].try_into().unwrap()),
+                    .map(|(b, meta)| {
+                        let a = f32::from_le_bytes(b[0..4].try_into().unwrap());
+                        let c = f32::from_le_bytes(b[4..8].try_into().unwrap());
+                        let d = f32::from_le_bytes(b[8..12].try_into().unwrap());
+                        let e = f32::from_le_bytes(b[12..16].try_into().unwrap());
+                        HeatFeedback {
+                            tick,
+                            id: meta[2] as u32,
+                            heat: if meta[3] == 0 { a } else { 0.0 },
+                            water: if meta[3] == 0 { c } else { a },
+                            smoke: if meta[3] == 0 { d } else { 0.0 },
+                            leaf: if meta[3] != 0 {
+                                Some(crate::leaf_feedback::LeafSample {
+                                    position: [meta[0], meta[1]],
+                                    surface: c,
+                                    flow: [d, e],
+                                })
+                            } else {
+                                None
+                            },
+                        }
                     })
                     .collect();
                 drop(data);

@@ -74,11 +74,17 @@ fn surface_wave_height(pos:vec2<i32>)->f32 {
     // Most fragments are dry air, deep liquid or solid: avoid searching there.
     if cell(pos).r!=0u{return 0.0;}
     let wet=liquid(pos);
-    if wet<0.01&&liquid(pos+vec2<i32>(0,6))<0.01{return 0.0;}
+    if wet<0.01 {
+        var nearby=false;for(var d=1;d<=6;d++){if liquid(pos+vec2<i32>(0,d))>=0.01{nearby=true;break;}}
+        if !nearby{return 0.0;}
+    }
     if wet>0.99&&liquid(pos-vec2<i32>(0,6))>0.99{return 0.0;}
+    var up=true;var down=true;
     for(var offset=0;offset<=12;offset++) {
         let dy=select(-(offset+1)/2,offset/2,offset%2==0);
+        if (dy<0&&!up)||(dy>0&&!down){continue;}
         let q=pos+vec2<i32>(0,dy);
+        if cell(q).r!=0u {if dy<0{up=false;}else{down=false;}continue;}
         if any(q<vec2<i32>(0))||q.x>=16384||q.y>=5120{continue;}
         let c=q/128;let slot=(c.y%8)*8+c.x%8;
         let tag=water_tags[slot];if tag.z!=1||any(tag.xy!=c){continue;}
@@ -90,7 +96,13 @@ fn surface_wave_height(pos:vec2<i32>)->f32 {
 }
 fn water_density(pos:vec2<i32>)->f32 {
     if cell(pos).r!=0u{return 0.0;}
-    let h=surface_wave_height(pos);
+    var h=surface_wave_height(pos);
+    if abs(h)<0.001{return water_density_base(pos);}
+    // Pin the wetted bottom and taper only the free-surface reconstruction.
+    // Shifting an entire shallow column sampled solid ground and opened holes.
+    for(var depth=1;depth<=6;depth++) {
+        if cell(pos+vec2<i32>(0,depth)).r!=0u {h*=smoothstep(0.0,5.0,f32(depth-1));break;}
+    }
     if abs(h)<0.001{return water_density_base(pos);}
     let y=f32(pos.y)-h;let q=vec2<i32>(pos.x,i32(floor(y)));
     return mix(water_density_base(q),water_density_base(q+vec2<i32>(0,1)),fract(y));
@@ -474,6 +486,7 @@ if !tile_reference{break;}}}
     if p.hud.w<9.8&&screen.x>=8.0&&screen.x<90.0&&screen.y>=17.0&&screen.y<21.0{emission=vec3<f32>(0);blocked=true;color=vec3<f32>(0.07,0.1,0.13);if screen.x<8.0+p.hud.w*8.2{color=vec3<f32>(0.23,0.65,0.85);}}
     }
     if sky.sun.w>0.5 {color=vec3<f32>(sky_at(world).x);emission=vec3<f32>(0);}
+    if p.fx.w>0.5 {color=vec3<f32>(water_density(ip));emission=vec3<f32>(0);}
     // Palette values above are display colors. Surface sRGB performs the final encoding.
     return scene_pixel(color,emission,emit_radius,blocked);
 }

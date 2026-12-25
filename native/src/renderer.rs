@@ -70,6 +70,7 @@ pub struct Renderer {
     post_params: wgpu::Buffer,
     pub(crate) disable_motion_blur: bool,
     pub(crate) disable_shockwaves: bool,
+    pub(crate) debug_water_coverage: bool,
     pub ui: crate::editor_ui::UiRenderer,
     pub ui_visible: bool,
     pub editor_light: bool,
@@ -726,6 +727,7 @@ impl Renderer {
             post_params,
             disable_motion_blur: false,
             disable_shockwaves: false,
+            debug_water_coverage: false,
             virtual_view,
             bind,
             uniform,
@@ -1116,7 +1118,7 @@ impl Renderer {
                     })
                     .count() as f32,
                 0.0,
-                0.0,
+                f32::from(u8::from(self.debug_water_coverage)),
             ],
             far_tags: self.far_layer.tags,
             fog_forest: fog.forest.color_gpu(),
@@ -1232,23 +1234,6 @@ impl Renderer {
                     [s.x, s.y, s.kind as f32, s.life],
                     [s.vx, s.vy],
                 ));
-                if s.kind == 49 {
-                    for n in 1..=2 {
-                        let t = n as f32 * 0.009;
-                        let x = s.x - s.vx * t;
-                        let y = s.y - s.vy * t;
-                        if x >= camera[0]
-                            && x < camera[0] + 400.0
-                            && y >= camera[1]
-                            && y < camera[1] + 300.0
-                        {
-                            self.particle_upload.push(RenderParticle::new(
-                                [x, y, 49.0, s.life * (1.0 - n as f32 * 0.28)],
-                                [s.vx, s.vy],
-                            ));
-                        }
-                    }
-                }
             }
         }
         for s in &sim.shots {

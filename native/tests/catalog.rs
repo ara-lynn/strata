@@ -159,3 +159,28 @@ fn default_material_tables_preserve_previous_physics() {
         assert_eq!(c.material(id).cohesive, matches!(id, 1 | 2 | 6 | 10 | 12));
     }
 }
+#[test]
+fn spark_contact_is_configurable_validated_and_optional_for_old_catalogs() {
+    let (mut m, o) = files();
+    let soil = m.materials.iter_mut().find(|d| d.id == 5).unwrap();
+    soil.spark_contact = Some(strata_native::spark_physics::SparkContact {
+        restitution: 0.7,
+        tangent_retention: 0.4,
+    });
+    let c = parse(&m, &o).unwrap();
+    assert_eq!(c.material(5).spark_contact.restitution, 0.7);
+    m.materials
+        .iter_mut()
+        .find(|d| d.id == 5)
+        .unwrap()
+        .spark_contact
+        .as_mut()
+        .unwrap()
+        .restitution = 1.1;
+    assert!(parse(&m, &o).is_err());
+    for d in &mut m.materials {
+        d.spark_contact = None;
+    }
+    let c = parse(&m, &o).unwrap();
+    assert!(c.material(5).spark_contact.restitution < c.material(2).spark_contact.restitution);
+}
