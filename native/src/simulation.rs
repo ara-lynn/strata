@@ -54,6 +54,7 @@ pub struct Grain {
     pub mat: u8,
 }
 pub struct Simulation {
+    pub enemies: crate::kikimora::Kikimoras,
     pub insects: crate::insects::Insects,
     pub bubbles: crate::bubbles::Bubbles,
     particle_index: crate::particle_contacts::ParticleIndex,
@@ -190,6 +191,11 @@ impl Simulation {
             );
         }
         let origin = [self.player.x, self.player.y + 9.0];
+        self.enemies.strike(
+            [origin[0] + dir[0] * 22.0, origin[1] + dir[1] * 22.0],
+            if pick { 5.0 } else { 6.0 },
+            if pick { 14.0 } else { 5.0 },
+        );
         self.buildings.damage(
             &mut self.world,
             &mut self.physics,
@@ -356,6 +362,36 @@ impl Simulation {
             for _ in 0..steps {
                 let nx = shot.x + movement[0] / steps as f32;
                 let ny = shot.y + movement[1] / steps as f32;
+                let terrain_hit = crate::raycast::trace([shot.x, shot.y], [nx, ny], |c| {
+                    self.world.solid(c[0], c[1])
+                });
+                let prop_hit = self.physics.point_solid(nx, ny);
+                if let Some((id, point, t)) = self.enemies.trace([shot.x, shot.y], [nx, ny]) {
+                    let wall_first = terrain_hit.is_some_and(|h| {
+                        (h.point[0] - shot.x).hypot(h.point[1] - shot.y)
+                            <= ((nx - shot.x).hypot(ny - shot.y) * t) + 0.0001
+                    });
+                    if !wall_first && !prop_hit {
+                        shot.x = point[0];
+                        shot.y = point[1];
+                        if shot.kind == Weapon::Grenade {
+                            shot.vx *= -0.3;
+                            shot.vy = -shot.vy.abs() * 0.3;
+                            break;
+                        }
+                        self.enemies.damage(
+                            id,
+                            if shot.kind == Weapon::MachineGun {
+                                18.0
+                            } else {
+                                20.0
+                            },
+                            [shot.vx * 0.03, -12.0],
+                        );
+                        hit = true;
+                        break;
+                    }
+                }
                 if let Some(id) = shot.target
                     && self.buildings.hit_target(id, nx, ny)
                 {
@@ -391,10 +427,7 @@ impl Simulation {
                     hit = true;
                     break;
                 }
-                let terrain_hit = crate::raycast::trace([shot.x, shot.y], [nx, ny], |c| {
-                    self.world.solid(c[0], c[1])
-                });
-                if terrain_hit.is_some() || self.physics.point_solid(nx, ny) {
+                if terrain_hit.is_some() || prop_hit {
                     if shot.kind != Weapon::Grenade
                         && let Some(contact) = terrain_hit
                     {
@@ -458,6 +491,7 @@ impl Simulation {
             physics.spawn(kind, x as f32, floor - size[1] * 0.5 - 1.0);
         }
         Self {
+            enemies: Default::default(),
             insects: Default::default(),
             world,
             map_metadata: Default::default(),
@@ -520,6 +554,7 @@ impl Simulation {
         self.physics
             .wake_rocks(&mut self.world, [x, y], radius + 8.0, true);
         self.effects.impact([x, y], radius);
+        self.enemies.blast([x, y], radius);
         self.vegetation.blast(x, y, radius);
         self.grass.impulse(x, y, radius * 2.5, 1.0);
         let trees: Vec<_> = self
@@ -897,6 +932,16 @@ impl Simulation {
             .swim(self.fire.player_water, input.jump, input.down);
         self.physics
             .update_drag([self.player.x, self.player.y], input.grab, &self.world, dt);
+        self.enemies
+            .populate(&self.world, &self.physics, self.camera);
+        self.enemies.before_physics(
+            &self.world,
+            &mut self.physics,
+            (!self.free_camera).then_some(&self.player),
+            self.camera,
+            self.tick,
+            dt,
+        );
         let impact = self.player.vy;
         self.physics.step(
             &self.world,
@@ -910,6 +955,14 @@ impl Simulation {
                 dt,
             },
         );
+        let enemy_damage = self.enemies.after_physics(
+            &self.world,
+            &self.physics,
+            (!self.free_camera).then_some(&self.player),
+            self.camera,
+            self.tick,
+        );
+        self.hp = (self.hp - enemy_damage).max(0.0);
         self.bubbles.bodies(
             &self.world,
             &self.physics,

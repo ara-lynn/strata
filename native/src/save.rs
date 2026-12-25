@@ -115,6 +115,8 @@ pub(crate) struct SavedChunk {
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
+    enemies: crate::kikimora::Kikimoras,
+    #[serde(default)]
     insects: crate::insects::Insects,
     #[serde(default)]
     map_metadata: crate::editor::MapMetadata,
@@ -212,6 +214,7 @@ impl Snapshot {
             "water checkpoint is not complete"
         );
         let header = Self {
+            enemies: s.enemies.clone(),
             insects: s.insects.clone(),
             map_metadata: s.map_metadata.clone(),
             buildings: s.buildings.clone(),
@@ -274,6 +277,8 @@ impl Snapshot {
     }
     pub fn restore(mut self) -> Result<Simulation> {
         ensure!(self.insects.valid(), "invalid insect state");
+        ensure!(self.enemies.valid(), "invalid enemy state");
+        self.enemies.clear_runtime();
         ensure!(
             crate::terrain::Terrain::with_version(self.seed, self.generator).is_some(),
             "unsupported terrain generator"
@@ -459,6 +464,7 @@ impl Snapshot {
             }
         }
         s.insects = self.insects;
+        s.enemies = self.enemies;
         s.map_metadata = self.map_metadata;
         s.buildings = self.buildings;
         s.scenery = self.scenery;

@@ -91,6 +91,8 @@ pub struct MaterialFile {
 #[serde(deny_unknown_fields)]
 pub struct ObjectFile {
     #[serde(default)]
+    pub kikimora: crate::kikimora::Settings,
+    #[serde(default)]
     pub insects: crate::insects::Settings,
     pub version: u32,
     pub bodies: Vec<BodyDef>,
@@ -99,6 +101,7 @@ pub struct ObjectFile {
     pub fire_glow: crate::glow::Glow,
 }
 pub struct Catalog {
+    pub kikimora: crate::kikimora::Settings,
     pub insects: crate::insects::Settings,
     pub materials: Vec<MaterialDef>,
     pub palette: Vec<u8>,
@@ -125,6 +128,7 @@ impl Catalog {
             "unsupported catalog version"
         );
         ensure!(o.fire_glow.valid(), "invalid fire glow");
+        ensure!(o.kikimora.valid(), "invalid kikimora settings");
         ensure!(
             o.insects.fly.valid() && o.insects.firefly.valid(),
             "invalid insect settings"
@@ -328,6 +332,7 @@ impl Catalog {
             bodies: o.bodies,
             fire_glow: o.fire_glow,
             insects: o.insects,
+            kikimora: o.kikimora,
         })
     }
     pub fn load(dir: &Path) -> Result<Self> {

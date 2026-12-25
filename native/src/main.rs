@@ -21,6 +21,7 @@ mod gas;
 mod gas_checks;
 mod glow_checks;
 mod insect_checks;
+mod kikimora_checks;
 mod layer_checks;
 mod leaf_feedback;
 mod leaf_water_checks;
@@ -1290,6 +1291,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--grass-test") {
         return grass_test();
+    }
+    if std::env::args().any(|a| a == "--kikimora-test") {
+        return kikimora_checks::run();
     }
     if std::env::args().any(|a| a == "--insect-fire-test") {
         return insect_checks::combustion();

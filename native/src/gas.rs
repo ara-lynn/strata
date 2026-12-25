@@ -7,6 +7,7 @@ const BYTES: u64 = GAS_SIDE as u64 * GAS_SIDE as u64 * 16;
 pub use strata_native::fire::FireSource as GasSource;
 #[derive(Clone, Copy)]
 pub struct HeatFeedback {
+    pub enemy: Option<(u32, [f32; 2], f32, f32)>,
     pub insect: Option<(u32, [f32; 2], f32, f32)>,
     pub rain: Option<(u32, bool, [f32; 2])>,
     pub tick: u64,
@@ -92,12 +93,12 @@ impl GpuGas {
         );
         let probes = make(
             "gas probes",
-            3968 * 16,
+            4000 * 16,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
         let feedback = make(
             "gas thermal feedback",
-            3968 * 16,
+            4000 * 16,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
@@ -258,7 +259,7 @@ impl GpuGas {
         camera: [f32; 2],
         tick: u64,
         sources: &[GasSource],
-        probe_sets: [&[[i32; 4]]; 6],
+        probe_sets: [&[[i32; 4]]; 7],
         wind: [f32; 2],
     ) {
         self.next_origin = [
@@ -309,7 +310,7 @@ impl GpuGas {
             }
         }
         queue.write_buffer(&self.sources, 0, bytemuck::cast_slice(table));
-        let [probes, leaves, chemicals, bubbles, rain, insects] = probe_sets;
+        let [probes, leaves, chemicals, bubbles, rain, insects, enemies] = probe_sets;
         self.probe_ids.clear();
         self.probe_ids
             .extend_from_slice(&probes[..probes.len().min(512)]);
@@ -323,6 +324,8 @@ impl GpuGas {
             .extend_from_slice(&rain[..rain.len().min(512)]);
         self.probe_ids
             .extend_from_slice(&insects[..insects.len().min(128)]);
+        self.probe_ids
+            .extend_from_slice(&enemies[..enemies.len().min(32)]);
         let probes = &self.probe_ids;
         if !probes.is_empty() {
             queue.write_buffer(&self.probes, 0, bytemuck::cast_slice(probes));
@@ -422,6 +425,12 @@ impl GpuGas {
                         let d = f32::from_le_bytes(b[8..12].try_into().unwrap());
                         let e = f32::from_le_bytes(b[12..16].try_into().unwrap());
                         HeatFeedback {
+                            enemy: (meta[3] == 6).then_some((
+                                meta[2] as u32,
+                                [meta[0] as f32, meta[1] as f32],
+                                a,
+                                c,
+                            )),
                             insect: (meta[3] == 5).then_some((
                                 meta[2] as u32,
                                 [meta[0] as f32, meta[1] as f32],

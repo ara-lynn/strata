@@ -1,0 +1,262 @@
+use strata_native::{
+    kikimora::{Kikimoras, Mode},
+    physics::{Physics, PhysicsStep},
+    save::Snapshot,
+    simulation::{Input, Player, Simulation},
+    weapons::{Shot, Weapon},
+    world::World,
+};
+fn arena() -> (World, Physics, Player) {
+    let mut w = World::new(137);
+    for cy in 0..3 {
+        for cx in 0..4 {
+            let mut c = w.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.water.fill(0.0);
+            c.background.fill(0);
+            c.anchors.fill(0);
+            w.chunks.insert((cx, cy), c);
+        }
+    }
+    for x in 0..512 {
+        w.set(x, 180, 2);
+    }
+    let p = Player {
+        x: 100.0,
+        y: 161.0,
+        vx: 0.0,
+        vy: 0.0,
+        grounded: true,
+    };
+    let physics = Physics::new(p.x, p.y);
+    (w, physics, p)
+}
+fn tick(enemies: &mut Kikimoras, w: &World, physics: &mut Physics, p: &mut Player, n: u64) -> f32 {
+    enemies.before_physics(w, physics, Some(p), [0.0; 2], n, 1.0 / 60.0);
+    physics.step(
+        w,
+        p,
+        PhysicsStep {
+            camera: [0.0; 2],
+            direction: 0.0,
+            jump: false,
+            free_camera: false,
+            tick: n,
+            dt: 1.0 / 60.0,
+        },
+    );
+    enemies.after_physics(w, physics, Some(p), [0.0; 2], n)
+}
+#[test]
+fn all_provided_animations_use_their_source_frames() {
+    let mut k = Kikimoras::default();
+    k.spawn([200.0, 100.0]);
+    let e = &mut k.entities[0];
+    for (mode, age, frame) in [
+        (Mode::Walk, 1.75, 7),
+        (Mode::Idle, 0.75, 15),
+        (Mode::Attack, 0.2, 10),
+        (Mode::Rest, 1.5, 19),
+        (Mode::Dead, 50.0, 27),
+    ] {
+        e.mode = mode;
+        e.mode_age = age;
+        assert_eq!(e.frame(), frame);
+    }
+    let atlas = strata_native::kikimora::atlas();
+    assert_eq!(atlas.len(), 28 * 40 * 56);
+    for frame in atlas.chunks(2240) {
+        assert!(frame.iter().any(|p| p >> 24 != 0));
+    }
+    assert_eq!(
+        strata_native::actor::WIDTH * strata_native::actor::HEIGHT,
+        29120
+    );
+}
+#[test]
+fn enemy_walks_to_player_and_attacks_on_cooldown() {
+    let (w, mut physics, mut p) = arena();
+    let mut k = Kikimoras::default();
+    k.spawn([220.0, 138.0]);
+    let mut damage = 0.0;
+    for n in 1..=420 {
+        damage += tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    assert!(k.entities[0].position[0] < 150.0);
+    assert!((8.0..=32.0).contains(&damage), "damage={damage}");
+    assert!(k.entities[0].position[1] + 42.0 < 181.0);
+    assert!(physics.props.is_empty());
+}
+#[test]
+fn melee_has_windup_and_one_hit_per_swing() {
+    let (w, mut physics, mut p) = arena();
+    let mut k = Kikimoras::default();
+    k.spawn([122.0, 138.0]);
+    let mut damage = 0.0;
+    for n in 1..=10 {
+        damage += tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    assert_eq!(damage, 0.0);
+    for n in 11..=40 {
+        damage += tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    assert_eq!(damage, 8.0);
+}
+#[test]
+fn walls_block_detection_attacks_and_motion() {
+    let (mut w, mut physics, mut p) = arena();
+    for y in 0..180 {
+        w.set(160, y, 2);
+    }
+    let mut k = Kikimoras::default();
+    k.spawn([185.0, 138.0]);
+    let mut damage = 0.0;
+    for n in 1..=240 {
+        damage += tick(&mut k, &w, &mut physics, &mut p, n);
+        assert!(k.entities[0].position[0] > 164.0);
+    }
+    assert_eq!(damage, 0.0);
+    assert_eq!(k.entities[0].alert, 0.0);
+}
+fn shoot(wall: bool) -> f32 {
+    let (w, physics, p) = arena();
+    let mut s = Simulation::new(137);
+    s.world = w;
+    s.physics = physics;
+    s.player = p;
+    s.camera = [0.0; 2];
+    s.free_camera = true;
+    s.weather.enabled = false;
+    s.enemies.spawn([160.0, 138.0]);
+    if wall {
+        for y in 140..180 {
+            s.world.set(132, y, 2);
+        }
+    }
+    s.shots.push(Shot {
+        barrel: None,
+        x: 110.0,
+        y: 169.0,
+        vx: 460.0,
+        vy: 0.0,
+        life: 1.0,
+        kind: Weapon::MachineGun,
+        target: None,
+    });
+    for _ in 0..20 {
+        s.step(&Input::default(), [200.0, 169.0], 1.0 / 60.0);
+    }
+    s.enemies.entities[0].health
+}
+#[test]
+fn bullets_damage_enemy_and_do_not_pass_through_terrain() {
+    assert!((shoot(false) - 46.0).abs() < 0.01);
+    assert_eq!(shoot(true), 64.0);
+}
+#[test]
+fn explosives_and_tools_kill_and_death_does_not_loop() {
+    let mut k = Kikimoras::default();
+    let id = k.spawn([160.0, 138.0]).unwrap();
+    k.strike([160.0, 165.0], 4.0, 14.0);
+    assert_eq!(k.entities[0].health, 50.0);
+    k.blast([170.0, 170.0], 32.0);
+    assert_eq!(k.entities[0].mode, Mode::Dead);
+    assert!(!k.damage(id, 10.0, [0.0; 2]));
+    k.entities[0].mode_age = 2.0;
+    assert_eq!(k.entities[0].frame(), 27);
+    assert_eq!(k.entities[0].opacity(), 1.0);
+    k.entities[0].mode_age = 7.0;
+    assert!((k.entities[0].opacity() - 0.5).abs() < 0.001);
+}
+#[test]
+fn gpu_heat_feedback_can_kill_enemy() {
+    let (w, mut physics, mut p) = arena();
+    let mut k = Kikimoras::default();
+    let id = k.spawn([200.0, 138.0]).unwrap();
+    for n in 1..=120 {
+        let e = &k.entities[0];
+        k.feedback(id, [e.position[0], e.position[1] + 21.0], 1.5, 0.0, n);
+        tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    assert_eq!(k.entities[0].mode, Mode::Dead);
+}
+#[test]
+fn streaming_releases_bodies_and_return_preserves_actor() {
+    let (w, mut physics, p) = arena();
+    let mut k = Kikimoras::default();
+    let id = k.spawn([200.0, 138.0]).unwrap();
+    k.before_physics(&w, &mut physics, Some(&p), [0.0; 2], 1, 1.0 / 60.0);
+    assert_eq!(physics.scene.bodies.len(), 2);
+    let age = k.entities[0].age;
+    k.before_physics(&w, &mut physics, None, [2048.0, 0.0], 2, 1.0 / 60.0);
+    assert_eq!(physics.scene.bodies.len(), 1);
+    assert_eq!(k.entities[0].age, age);
+    k.before_physics(&w, &mut physics, Some(&p), [0.0; 2], 3, 1.0 / 60.0);
+    assert_eq!(physics.scene.bodies.len(), 2);
+    assert_eq!(k.entities[0].id, id);
+}
+#[test]
+fn saves_restore_without_reusing_old_rapier_handles() {
+    let (w, physics, p) = arena();
+    let mut s = Simulation::new(137);
+    s.world = w;
+    s.physics = physics;
+    s.player = p;
+    s.camera = [0.0; 2];
+    s.enemies.spawn([200.0, 138.0]);
+    s.enemies.before_physics(
+        &s.world,
+        &mut s.physics,
+        Some(&s.player),
+        s.camera,
+        1,
+        1.0 / 60.0,
+    );
+    s.enemies.entities[0].health = 31.0;
+    let expected = serde_json::to_value(&s.enemies).unwrap();
+    let snapshot = Snapshot::capture(&s).unwrap();
+    let mut json = serde_json::to_value(&snapshot).unwrap();
+    let mut restored = snapshot.restore().unwrap();
+    assert_eq!(serde_json::to_value(&restored.enemies).unwrap(), expected);
+    restored.enemies.before_physics(
+        &restored.world,
+        &mut restored.physics,
+        Some(&restored.player),
+        [0.0; 2],
+        2,
+        1.0 / 60.0,
+    );
+    assert_eq!(
+        restored.physics.scene.bodies[restored.physics.player].user_data,
+        0
+    );
+    assert_eq!(restored.physics.scene.bodies.len(), 2);
+    json.as_object_mut().unwrap().remove("enemies");
+    let old: Snapshot = serde_json::from_value(json).unwrap();
+    assert!(old.restore().unwrap().enemies.entities.is_empty());
+}
+#[test]
+fn surface_population_is_once_and_config_is_backward_compatible() {
+    let mut w = World::new(137);
+    let y = w.terrain.surface(200);
+    w.bootstrap(200, y - 25);
+    let physics = Physics::new(20.0, y as f32 - 19.0);
+    let mut k = Kikimoras::default();
+    k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
+    assert_eq!(k.entities.len(), 1);
+    let snapshot = serde_json::to_value(&k).unwrap();
+    k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
+    assert_eq!(serde_json::to_value(&k).unwrap(), snapshot);
+    use strata_native::catalog::{Catalog, MATERIALS_JSON, OBJECTS_JSON};
+    let mut cfg: serde_json::Value = serde_json::from_str(OBJECTS_JSON).unwrap();
+    cfg["kikimora"]["attack_cooldown"] = 0.01.into();
+    assert!(Catalog::parse(MATERIALS_JSON, &cfg.to_string()).is_err());
+    cfg.as_object_mut().unwrap().remove("kikimora");
+    assert_eq!(
+        Catalog::parse(MATERIALS_JSON, &cfg.to_string())
+            .unwrap()
+            .kikimora
+            .health,
+        64.0
+    );
+}

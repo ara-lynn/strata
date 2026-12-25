@@ -196,9 +196,11 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mut actor_pixels = strata_native::actor::atlas();
+        actor_pixels.extend(strata_native::kikimora::atlas());
         let actor = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Guide pixel actor atlas"),
-            contents: bytemuck::cast_slice(&strata_native::actor::atlas()),
+            contents: bytemuck::cast_slice(&actor_pixels),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let house_texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1277,6 +1279,23 @@ impl Renderer {
             });
         }
 
+        for enemy in sim
+            .enemies
+            .entities
+            .iter()
+            .filter(|e| e.visible(camera, 28.0))
+        {
+            self.particle_upload.push(RenderParticle {
+                data: [
+                    enemy.position[0],
+                    enemy.position[1]
+                        + strata_native::kikimora::FOOT_ADJUST[enemy.frame() as usize] as f32,
+                    62.0,
+                    (enemy.frame() + if enemy.facing_right { 0 } else { 32 }) as f32,
+                ],
+                motion: [0.0, 0.0, enemy.hurt, enemy.opacity()],
+            });
+        }
         for g in &sim.grains {
             if g.x >= camera[0] - 14.0
                 && g.x < camera[0] + 414.0

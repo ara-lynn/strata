@@ -378,5 +378,14 @@
       "burn_seconds": 0.9,
       "shelter_radius": 180
     }
+  },
+  "kikimora": {
+    "health": 64,
+    "speed": 25,
+    "notice_radius": 150,
+    "damage": 8,
+    "attack_cooldown": 1.2,
+    "jump_speed": 205,
+    "attack_range": 24
   }
 }
