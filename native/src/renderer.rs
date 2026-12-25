@@ -1291,7 +1291,7 @@ impl Renderer {
                     enemy.position[1]
                         + strata_native::kikimora::FOOT_ADJUST[enemy.frame() as usize] as f32,
                     62.0,
-                    (enemy.frame() + if enemy.facing_right { 0 } else { 32 }) as f32,
+                    enemy.sprite_code() as f32,
                 ],
                 motion: [0.0, 0.0, enemy.hurt, enemy.opacity()],
             });

@@ -556,9 +556,9 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     if p.fx.x>0.5&&speed>90.0 {trail=velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);}
     var size=select(select(vec2<f32>(1),vec2<f32>(3),is_leaf||is_insect),vec2<f32>(clamp(grains[ii].motion.z,1.0,3.0)),is_bubble);
     if is_insect&&u32(grains[ii].data.z)%2u==0u {size=vec2<f32>(2);}
-    if is_enemy{size=vec2<f32>(40,56);}
+    if is_enemy{size=vec2<f32>(20,28);}
     let local=min(vec2<f32>(0),-trail)+corners[vi]*(size+abs(trail));
-    let sprite_offset=select(select(select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf),vec2<f32>(-1),is_insect),vec2<f32>(-20,-14),is_enemy);
+    let sprite_offset=select(select(select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf),vec2<f32>(-1),is_insect),vec2<f32>(-10,-7),is_enemy);
     let pixel=floor(world)-floor(p.camera.xy)+sprite_offset+local;
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
@@ -668,9 +668,9 @@ fn foreground_covers(position:vec2<f32>)->bool {
     }
     if in.leaf>=32u {
         let code=in.leaf-32u;let frame=code&31u;if frame>=28u{discard;}
-        var q=vec2<u32>(floor(local));if any(q>=vec2<u32>(40,56)){discard;}
-        if (code&32u)!=0u{q.x=39u-q.x;}
-        let rgba=actor_atlas[u32(p.actor.y)*56u+frame*2240u+q.y*40u+q.x];
+        var q=vec2<u32>(floor(local));if any(q>=vec2<u32>(20,28)){discard;}
+        if (code&32u)!=0u{q.x=19u-q.x;}
+        let rgba=actor_atlas[u32(p.actor.y)*56u+frame*560u+q.y*20u+q.x];
         if (rgba>>24u)==0u{discard;}
         let rgb=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;
         color=mix(rgb,vec3<f32>(1,0.55,0.42),min(0.75,in.color.r));alpha*=f32(rgba>>24u)/255.0;

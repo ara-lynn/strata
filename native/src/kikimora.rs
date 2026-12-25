@@ -7,16 +7,16 @@ use crate::{
 use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
-pub const FRAME_WIDTH: usize = 40;
-pub const FRAME_HEIGHT: usize = 56;
+pub const FRAME_WIDTH: usize = 20;
+pub const FRAME_HEIGHT: usize = 28;
 pub const FRAMES: usize = 28;
 pub const FOOT_ADJUST: [u8; 28] = [
-    0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 0, 1, 6,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1,
 ];
 const TAG: u128 = 0x6b696b696d6f7261u128 << 64;
-pub const BODY_WIDTH: f32 = 20.0;
+pub const BODY_WIDTH: f32 = 10.0;
 const HALF: f32 = BODY_WIDTH * 0.5;
-pub const BODY_HEIGHT: f32 = 42.0;
+pub const BODY_HEIGHT: f32 = 21.0;
 const HEIGHT: f32 = BODY_HEIGHT;
 pub fn atlas() -> Vec<u32> {
     include_bytes!("../assets/kikimora.rgba")
@@ -114,6 +114,9 @@ impl Enemy {
         } else {
             n % count
         }
+    }
+    pub fn sprite_code(&self) -> u32 {
+        self.frame() + if self.facing_right { 32 } else { 0 }
     }
     pub fn opacity(&self) -> f32 {
         if self.mode == Mode::Dead {
@@ -250,13 +253,13 @@ impl Kikimoras {
             for offset in [0, 16, -16, 32, -32] {
                 let x = x + offset;
                 let Some(floor) = ((surface - 30)..surface + 65)
-                    .find(|&y| [-8, 0, 8].into_iter().any(|dx| world.solid(x + dx, y)))
+                    .find(|&y| [-4, 0, 4].into_iter().any(|dx| world.solid(x + dx, y)))
                 else {
                     continue;
                 };
                 let top = floor - HEIGHT as i32 - 1;
                 if (top..floor).all(|y| {
-                    [-10, 0, 10].into_iter().all(|dx| {
+                    [-5, 0, 5].into_iter().all(|dx| {
                         world.get(x + dx, y) == Some(0)
                             && !physics.point_actor_solid((x + dx) as f32, y as f32)
                     })
@@ -426,7 +429,7 @@ impl Kikimoras {
                     continue;
                 }
                 let corpse = e.mode == Mode::Dead;
-                let offset = if corpse { HEIGHT - 4.0 } else { HEIGHT * 0.5 };
+                let offset = if corpse { HEIGHT - 2.0 } else { HEIGHT * 0.5 };
                 let builder = RigidBodyBuilder::dynamic()
                     .translation(Vector::new(
                         e.position[0] / PX,
@@ -438,11 +441,11 @@ impl Kikimoras {
                     .gravity_scale(650.0 / 1200.0)
                     .user_data(TAG | e.id as u128);
                 let collider = if corpse {
-                    ColliderBuilder::cuboid(14.0 / PX, 4.0 / PX)
+                    ColliderBuilder::cuboid(7.0 / PX, 2.0 / PX)
                 } else {
                     ColliderBuilder::capsule_y((HEIGHT * 0.5 - HALF) / PX, HALF / PX)
                 }
-                .mass(110.0)
+                .mass(55.0)
                 .friction(0.0)
                 .restitution(0.0)
                 .collision_groups(InteractionGroups::new(
@@ -504,7 +507,7 @@ impl Kikimoras {
                 let delta = [p.x - e.position[0], p.y - e.position[1]];
                 let distance = delta[0].hypot(delta[1]);
                 let clear = crate::raycast::trace(
-                    [e.position[0], e.position[1] + 16.0],
+                    [e.position[0], e.position[1] + 8.0],
                     [p.x, p.y + 8.0],
                     |q| {
                         world.solid(q[0], q[1])
@@ -563,7 +566,7 @@ impl Kikimoras {
             if direction != 0.0 {
                 e.facing_right = direction > 0.0;
             }
-            e.grounded = [-6.0, 0.0, 6.0].into_iter().any(|dx| {
+            e.grounded = [-3.0, 0.0, 3.0].into_iter().any(|dx| {
                 world.solid(
                     (e.position[0] + dx) as i32,
                     (e.position[1] + HEIGHT + 0.7) as i32,
@@ -571,7 +574,7 @@ impl Kikimoras {
             });
             let front = e.position[0] + direction * (HALF + 1.0);
             let obstacle = direction != 0.0
-                && [6.0, 20.0, 34.0].into_iter().any(|dy| {
+                && [3.0, 10.0, 17.0].into_iter().any(|dy| {
                     world.solid(front as i32, (e.position[1] + dy) as i32)
                         || physics.point_actor_solid(front, e.position[1] + dy)
                 });
@@ -620,7 +623,7 @@ impl Kikimoras {
                 let v = body.linvel() * PX;
                 e.position = [
                     t.x,
-                    t.y - if a.corpse { HEIGHT - 4.0 } else { HEIGHT * 0.5 },
+                    t.y - if a.corpse { HEIGHT - 2.0 } else { HEIGHT * 0.5 },
                 ];
                 e.velocity = [v.x, v.y];
             }
@@ -634,7 +637,7 @@ impl Kikimoras {
                         < crate::catalog::get().kikimora.attack_range + 3.0
                     && (p.y + 19.0 - e.position[1] - HEIGHT).abs() < 14.0
                     && crate::raycast::trace(
-                        [e.position[0], e.position[1] + 16.0],
+                        [e.position[0], e.position[1] + 8.0],
                         [p.x, p.y + 8.0],
                         |q| {
                             world.solid(q[0], q[1])

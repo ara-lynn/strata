@@ -64,8 +64,8 @@ fn all_provided_animations_use_their_source_frames() {
         assert_eq!(e.frame(), frame);
     }
     let atlas = strata_native::kikimora::atlas();
-    assert_eq!(atlas.len(), 28 * 40 * 56);
-    for frame in atlas.chunks(2240) {
+    assert_eq!(atlas.len(), 28 * 20 * 28);
+    for frame in atlas.chunks(560) {
         assert!(frame.iter().any(|p| p >> 24 != 0));
     }
     assert_eq!(
@@ -77,21 +77,21 @@ fn all_provided_animations_use_their_source_frames() {
 fn enemy_walks_to_player_and_attacks_on_cooldown() {
     let (w, mut physics, mut p) = arena();
     let mut k = Kikimoras::default();
-    k.spawn([220.0, 138.0]);
+    k.spawn([220.0, 159.0]);
     let mut damage = 0.0;
     for n in 1..=420 {
         damage += tick(&mut k, &w, &mut physics, &mut p, n);
     }
     assert!(k.entities[0].position[0] < 150.0);
     assert!((8.0..=32.0).contains(&damage), "damage={damage}");
-    assert!(k.entities[0].position[1] + 42.0 < 181.0);
+    assert!(k.entities[0].position[1] + 21.0 < 181.0);
     assert!(physics.props.is_empty());
 }
 #[test]
 fn melee_has_windup_and_one_hit_per_swing() {
     let (w, mut physics, mut p) = arena();
     let mut k = Kikimoras::default();
-    k.spawn([122.0, 138.0]);
+    k.spawn([113.0, 159.0]);
     let mut damage = 0.0;
     for n in 1..=10 {
         damage += tick(&mut k, &w, &mut physics, &mut p, n);
@@ -109,7 +109,7 @@ fn walls_block_detection_attacks_and_motion() {
         w.set(160, y, 2);
     }
     let mut k = Kikimoras::default();
-    k.spawn([185.0, 138.0]);
+    k.spawn([185.0, 159.0]);
     let mut damage = 0.0;
     for n in 1..=240 {
         damage += tick(&mut k, &w, &mut physics, &mut p, n);
@@ -127,7 +127,7 @@ fn shoot(wall: bool) -> f32 {
     s.camera = [0.0; 2];
     s.free_camera = true;
     s.weather.enabled = false;
-    s.enemies.spawn([160.0, 138.0]);
+    s.enemies.spawn([160.0, 159.0]);
     if wall {
         for y in 140..180 {
             s.world.set(132, y, 2);
@@ -156,7 +156,7 @@ fn bullets_damage_enemy_and_do_not_pass_through_terrain() {
 #[test]
 fn explosives_and_tools_kill_and_death_does_not_loop() {
     let mut k = Kikimoras::default();
-    let id = k.spawn([160.0, 138.0]).unwrap();
+    let id = k.spawn([160.0, 159.0]).unwrap();
     k.strike([160.0, 165.0], 4.0, 14.0);
     assert_eq!(k.entities[0].health, 50.0);
     k.blast([170.0, 170.0], 32.0);
@@ -172,10 +172,10 @@ fn explosives_and_tools_kill_and_death_does_not_loop() {
 fn gpu_heat_feedback_can_kill_enemy() {
     let (w, mut physics, mut p) = arena();
     let mut k = Kikimoras::default();
-    let id = k.spawn([200.0, 138.0]).unwrap();
+    let id = k.spawn([200.0, 159.0]).unwrap();
     for n in 1..=120 {
         let e = &k.entities[0];
-        k.feedback(id, [e.position[0], e.position[1] + 21.0], 1.5, 0.0, n);
+        k.feedback(id, [e.position[0], e.position[1] + 10.5], 1.5, 0.0, n);
         tick(&mut k, &w, &mut physics, &mut p, n);
     }
     assert_eq!(k.entities[0].mode, Mode::Dead);
@@ -184,7 +184,7 @@ fn gpu_heat_feedback_can_kill_enemy() {
 fn streaming_releases_bodies_and_return_preserves_actor() {
     let (w, mut physics, p) = arena();
     let mut k = Kikimoras::default();
-    let id = k.spawn([200.0, 138.0]).unwrap();
+    let id = k.spawn([200.0, 159.0]).unwrap();
     k.before_physics(&w, &mut physics, Some(&p), [0.0; 2], 1, 1.0 / 60.0);
     assert_eq!(physics.scene.bodies.len(), 2);
     let age = k.entities[0].age;
@@ -203,7 +203,7 @@ fn saves_restore_without_reusing_old_rapier_handles() {
     s.physics = physics;
     s.player = p;
     s.camera = [0.0; 2];
-    s.enemies.spawn([200.0, 138.0]);
+    s.enemies.spawn([200.0, 159.0]);
     s.enemies.before_physics(
         &s.world,
         &mut s.physics,
@@ -259,4 +259,24 @@ fn surface_population_is_once_and_config_is_backward_compatible() {
             .health,
         64.0
     );
+}
+
+#[test]
+fn walking_direction_matches_left_facing_source_art() {
+    for (start, right) in [(145.0, false), (55.0, true)] {
+        let (w, mut physics, mut p) = arena();
+        let mut k = Kikimoras::default();
+        k.spawn([start, 159.0]);
+        for n in 1..=5 {
+            tick(&mut k, &w, &mut physics, &mut p, n);
+        }
+        let e = &k.entities[0];
+        assert_eq!(e.facing_right, right);
+        assert_eq!(
+            e.sprite_code() & 32 != 0,
+            right,
+            "left-facing source must mirror only when moving right"
+        );
+        assert_eq!(e.velocity[0] > 0.0, right);
+    }
 }

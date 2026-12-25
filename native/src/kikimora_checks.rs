@@ -45,30 +45,30 @@ pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     let mut s = scene();
     let base = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
-    s.enemies.spawn([170.0, 138.0]);
+    s.enemies.spawn([170.0, 159.0]);
     let snapshot = serde_json::to_value(&s.enemies)?;
     let day = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
     let pixels = changed(&day, &base);
-    ensure!(pixels > 350, "kikimora sprite absent: {pixels}");
+    ensure!(pixels > 90, "kikimora sprite absent: {pixels}");
     ensure!(
         snapshot == serde_json::to_value(&s.enemies)?,
         "renderer advances enemy AI"
     );
     s.enemies.entities[0].facing_right = true;
     let mirrored = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
-    ensure!(changed(&day, &mirrored) > 200, "sprite does not mirror");
+    ensure!(changed(&day, &mirrored) > 60, "sprite does not mirror");
     s.enemies.entities[0].facing_right = false;
     s.night = true;
     let night = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
     let atlas = strata_native::kikimora::atlas();
     let frame = 12usize;
-    let (x, y) = (0..2240)
-        .filter(|&i| atlas[frame * 2240 + i] >> 24 != 0)
-        .map(|i| (i % 40, i / 40))
-        .min_by_key(|&(x, y)| x.abs_diff(20) + y.abs_diff(30))
+    let (x, y) = (0..560)
+        .filter(|&i| atlas[frame * 560 + i] >> 24 != 0)
+        .map(|i| (i % 20, i / 20))
+        .min_by_key(|&(x, y)| x.abs_diff(10) + y.abs_diff(15))
         .unwrap();
-    let screen_x = 170 - 20 + (39 - x);
-    let screen_y = 138 - 14 + y + strata_native::kikimora::FOOT_ADJUST[frame] as usize;
+    let screen_x = 170 - 10 + x;
+    let screen_y = 159 - 7 + y + strata_native::kikimora::FOOT_ADJUST[frame] as usize;
     let at = (screen_y * 2 * 800 + screen_x * 2) * 3;
     let bright = |f: &[u8]| f[at..at + 3].iter().map(|&v| v as u32).sum::<u32>();
     ensure!(
@@ -100,7 +100,7 @@ pub fn run() -> Result<()> {
         .into_iter()
         .enumerate()
     {
-        s.enemies.spawn([85.0 + i as f32 * 55.0, 138.0]);
+        s.enemies.spawn([85.0 + i as f32 * 55.0, 159.0]);
         let e = s.enemies.entities.last_mut().unwrap();
         e.mode = mode;
         e.mode_age = if mode == Mode::Dead { 1.0 } else { 0.2 };
@@ -113,7 +113,7 @@ pub fn run() -> Result<()> {
     capture::write_ppm("/tmp/strata-kikimora-animations.ppm", 800, 600, &animations)?;
     gpu.reset_world(0);
     s = scene();
-    s.enemies.spawn([170.0, 138.0]);
+    s.enemies.spawn([170.0, 159.0]);
     gpu.synchronize_environment(&mut s)?;
     let mut p = Player {
         x: 20.0,
@@ -156,7 +156,7 @@ pub fn run() -> Result<()> {
         }
         s.fire.sources.clear();
         s.fire.sources.push(FireSource {
-            position: [e.position[0], e.position[1] + 21.0, 7.0, 1.8],
+            position: [e.position[0], e.position[1] + 10.5, 7.0, 1.8],
             flow: [0.0; 4],
         });
         gpu.advance_environment(&mut s)?;

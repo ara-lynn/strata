@@ -106,4 +106,4 @@ git merge --ff-only origin/main
 
 ### Проверка кикиморы
 
-`./native/run.sh run --locked --offline -- --kikimora-test` проверяет исходный атлас 40×56, отражение спрайта, освещение, перекрытие передним планом, неизменность AI при рендеринге и урон от GPU-пламени. Галерея анимаций записывается в `/tmp/strata-kikimora-animations.ppm`. CPU-проверки: `./native/run.sh test --locked --offline --test kikimora`.
+`./native/run.sh run --locked --offline -- --kikimora-test` проверяет исходный атлас 20×28, отражение спрайта, освещение, перекрытие передним планом, неизменность AI при рендеринге и урон от GPU-пламени. Галерея анимаций записывается в `/tmp/strata-kikimora-animations.ppm`. CPU-проверки: `./native/run.sh test --locked --offline --test kikimora`.
