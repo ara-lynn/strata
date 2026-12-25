@@ -326,23 +326,8 @@ fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->Scen
  let a=select(select(0.0,-1.0,blocked),radius,any(emission>vec3<f32>(0)));
  return ScenePixel(vec4<f32>(display_to_linear(color),1),vec4<f32>(emission,a));
 }
-@fragment fn fragment(in:VertexOut)->ScenePixel {
-    // Integer-sized virtual pixels with letterboxing; never stretch to a fractional scale.
-    let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
-    let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
-    let screen=floor((in.pos.xy-offset)/scale);
-    if any(screen<vec2<f32>(0))||any(screen>=vec2<f32>(400,300)) {return scene_pixel(vec3<f32>(0.015,0.022,0.027),vec3<f32>(0),0.0,true);}
-    let tile=vec2<u32>(screen)/16u;
-    let tile_header=16777216u+(tile.y*25u+tile.x)*2u;
-    let tile_start=16777216u+body_pixels[tile_header];
-    let tile_flags=body_pixels[tile_header+1u];
-    let tile_reference=(tile_flags&0x80000000u)!=0u;
-    let tile_count=tile_flags&0x7fffffffu;
-    let world=floor(p.camera.xy)+screen;
-    let ip=vec2<i32>(world);let data=cell(ip);
-    var emission=vec3<f32>(0);var emit_radius=0.0;
-    var blocked=terrain_material(ip)!=0u;
-    let depth=cave_depth(world);
+fn backdrop(world:vec2<f32>,screen:vec2<f32>)->vec3<f32> {
+    let ip=vec2<i32>(world);let data=cell(ip);let depth=cave_depth(world);
     var color=vec3<f32>(0.028,0.023,0.032);
     if depth<1.0 {color=mix(sky_color(screen),color,depth);}
     color=far_objects(screen,color,depth);
@@ -362,6 +347,54 @@ fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->Scen
         let normal=normalize(mix(rear_normal,rounded,band));
         color=rear*relief_light(world,normal,true,0.0,band*depth);
     }
+    for(var n=0u;n<u32(p.aim.w);n++){
+        let h=houses[n];let q=ip-vec2<i32>(h.position.xy);
+        if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){
+            let wall=textureLoad(buildings,q,i32(n),0).g;
+            if wall!=0u{color=construction_color(wall,ip,true)*lamp(world,true);}
+        }
+    }
+    return color;
+}
+fn water_refraction(world:vec2<f32>,amount:f32)->vec2<f32> {
+    if p.fx.z>0.5||amount<0.05||cell(vec2<i32>(world)).r!=0u{return vec2<f32>(0);}
+    let ip=vec2<i32>(world);var flow=vec2<f32>(0);
+    if liquid(ip)>0.0 {
+        let c=ip/128;let slot=(c.y%8)*8+c.x%8;let q=ip%128;
+        let i=u32(slot*16384+q.y*128+q.x);
+        flow=vec2<f32>(bitcast<f32>(water[1048576u+i]),bitcast<f32>(water[2097152u+i]));
+    }
+    let t=p.player.w;
+    let drift=vec2<f32>(sin(world.y*0.14+t*1.2)+sin(world.x*0.07-world.y*0.04-t*0.8)*0.5,
+        cos(world.x*0.13+t*1.05)*0.5);
+    let slope=surface_wave_height(ip+vec2<i32>(2,0))-surface_wave_height(ip-vec2<i32>(2,0));
+    let stir=clamp(length(flow)*0.015,0.0,1.8);
+    let warp=drift*(0.95+stir)+vec2<f32>(slope*0.65,flow.y*0.006);
+    return round(clamp(warp*smoothstep(0.05,0.6,amount),vec2<f32>(-4),vec2<f32>(4)));
+}
+@fragment fn fragment(in:VertexOut)->ScenePixel {
+    // Integer-sized virtual pixels with letterboxing; never stretch to a fractional scale.
+    let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
+    let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
+    let screen=floor((in.pos.xy-offset)/scale);
+    if any(screen<vec2<f32>(0))||any(screen>=vec2<f32>(400,300)) {return scene_pixel(vec3<f32>(0.015,0.022,0.027),vec3<f32>(0),0.0,true);}
+    let tile=vec2<u32>(screen)/16u;
+    let tile_header=16777216u+(tile.y*25u+tile.x)*2u;
+    let tile_start=16777216u+body_pixels[tile_header];
+    let tile_flags=body_pixels[tile_header+1u];
+    let tile_reference=(tile_flags&0x80000000u)!=0u;
+    let tile_count=tile_flags&0x7fffffffu;
+    let world=floor(p.camera.xy)+screen;
+    let ip=vec2<i32>(world);let data=cell(ip);
+    var emission=vec3<f32>(0);var emit_radius=0.0;
+    var blocked=terrain_material(ip)!=0u;
+    let depth=cave_depth(world);
+    let amount=water_density(ip);
+    let bend=water_refraction(world,amount);
+    let rear_screen=clamp(screen+bend,vec2<f32>(0),vec2<f32>(399,299));
+    let rear_world=floor(p.camera.xy)+rear_screen;let rear_ip=vec2<i32>(rear_world);
+    var color=backdrop(rear_world,rear_screen);
+    let face=rock_face(ip);
     if data.r!=0u {
         color=palette(data.r)*(0.78+hash(ip)*0.16+hash(ip/vec2<i32>(9,3))*0.14);
         let rocky=data.r==1u||data.r==2u||data.r==6u;
@@ -388,7 +421,7 @@ fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->Scen
         color*=illumination;
         if depth<0.1 {color=max(color,palette(data.r)*mix(0.55,0.12,p.player.z));}
     }
-    for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let data=textureLoad(buildings,q,i32(n),0);if data.g!=0u{color=construction_color(data.g,ip,true)*lamp(world,true);}if data.r!=0u{color=construction_color(data.r,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}if data.a!=0u{color=construction_color(8u,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}}}
+    for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let data=textureLoad(buildings,q,i32(n),0);if data.r!=0u{color=construction_color(data.r,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}if data.a!=0u{color=construction_color(8u,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}}}
     if data.r==0u&&depth>0.5 {
         let sky_light=sky_at(world);let shaft=max(0.0,sky_light.x-sky_light.y*0.25);
         let dust=0.75+hash(vec2<i32>(floor(world/4.0)))*0.25;
@@ -407,17 +440,33 @@ fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->Scen
         if cell(ip-vec2<i32>(0,1)).r!=m {color=mix(color,select(vec3<f32>(0.78,1,0.38),vec3<f32>(1,0.73,0.16),lava),0.6);}
         let g=catalog_glow[m];emission=g.rgb*select(0.7,0.35+0.65*crust,lava);emit_radius=g.w;
     }
-    let amount=water_density(ip);
     // Inverse sampling at pixel centres avoids forward-raster holes and blurred
     // rotated textures. Grain/bark coordinates stay attached to the physical body.
     // CPU orders rear trees (-1), actor-plane props (0), front trees (+1).
     // Opaque texels: the final matching object is the only visible contributor.
     // Traverse front to back and skip lighting for everything behind it.
     if p.fx.x>0.5&&p.fx.y>0.0 {for(var j=0u;j<tile_count;j++){let b=rigids[body_pixels[tile_start+j]];if b.texture_origin.w<0.5{color=body_trail(b,world,ip,color);}}}
-    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w<0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_color(b,world,ip);emission=vec3<f32>(0);emit_radius=0.0;
+    var actor_opaque=false;
+    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w>= -0.5&&b.texture_origin.w<0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){actor_opaque=true;color=body_color(b,world,ip);emission=vec3<f32>(0);emit_radius=0.0;
 if b.texture_origin.w>=-0.5{blocked=true;}
 if b.glow.w>0.0&&b.glow_shape.y<0.5&&(terrain_material(ip)==0u||b.texture_origin.w>0.5){emission=display_to_linear(b.glow.rgb)*b.glow.w;emit_radius=b.glow_shape.x;color=max(color,b.glow.rgb*min(1.0,b.glow.w));}
 if !tile_reference{break;}}}
+    if !actor_opaque {
+    let rear_tile=vec2<u32>(rear_screen)/16u;
+    let rear_header=16777216u+(rear_tile.y*25u+rear_tile.x)*2u;
+    let rear_start=16777216u+body_pixels[rear_header];let rear_flags=body_pixels[rear_header+1u];
+    let rear_count=rear_flags&0x7fffffffu;let rear_reference=(rear_flags&0x80000000u)!=0u;
+    for(var j=0u;j<rear_count;j++){
+        let index=select(rear_count-1u-j,j,rear_reference);let b=rigids[body_pixels[rear_start+index]];
+        if b.texture_origin.w< -0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,rear_world+vec2<f32>(0.5)){
+            color=body_color(b,rear_world,rear_ip);emission=vec3<f32>(0);emit_radius=0.0;
+            if b.glow.w>0.0&&b.glow_shape.y<0.5&&terrain_material(ip)==0u{
+                emission=display_to_linear(b.glow.rgb)*b.glow.w;emit_radius=b.glow_shape.x;color=max(color,b.glow.rgb*min(1.0,b.glow.w));
+            }
+            if !rear_reference{break;}
+        }
+    }
+    }
     if amount>0.025&&data.r==0u {
         let illumination=lamp(world,false);
         color=mix(color,vec3<f32>(0.12,0.42,0.57)*illumination,smoothstep(0.025,0.75,amount)*0.72);

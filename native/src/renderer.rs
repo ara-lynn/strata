@@ -72,6 +72,7 @@ pub struct Renderer {
     pub(crate) disable_motion_blur: bool,
     pub(crate) disable_shockwaves: bool,
     pub(crate) debug_water_coverage: bool,
+    pub(crate) disable_water_refraction: bool,
     pub ui: crate::editor_ui::UiRenderer,
     pub ui_visible: bool,
     pub editor_light: bool,
@@ -745,6 +746,7 @@ impl Renderer {
             disable_motion_blur: false,
             disable_shockwaves: false,
             debug_water_coverage: false,
+            disable_water_refraction: false,
             virtual_view,
             bind,
             uniform,
@@ -1143,7 +1145,7 @@ impl Renderer {
                                 > 90.0
                     })
                     .count() as f32,
-                0.0,
+                f32::from(u8::from(self.disable_water_refraction || self.editor_light)),
                 f32::from(u8::from(self.debug_water_coverage)),
             ],
             far_tags: self.far_layer.tags,

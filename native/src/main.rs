@@ -39,6 +39,7 @@ mod water_checks;
 mod water_contact_checks;
 mod water_edge_checks;
 mod water_pass_checks;
+mod water_refraction_checks;
 mod wave_checks;
 use anyhow::Result;
 use app_storage::{MapAction, MapRequest, Storage};
@@ -1288,6 +1289,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--grass-test") {
         return grass_test();
+    }
+    if std::env::args().any(|a| a == "--water-refraction-test") {
+        return water_refraction_checks::run();
     }
     if std::env::args().any(|a| a == "--water-light-test") {
         return water_light_test();
