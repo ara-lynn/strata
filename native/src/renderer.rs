@@ -1360,7 +1360,9 @@ impl Renderer {
                         g.x,
                         g.y,
                         g.mat as f32,
-                        if g.mat == 17 {
+                        if g.mat == 21 {
+                            0.0
+                        } else if g.mat == 17 {
                             g.burning
                         } else if g.color != 0 {
                             g.color as f32

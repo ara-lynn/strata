@@ -929,16 +929,16 @@
       "key": "snow",
       "name": "Снег",
       "color": [
-        222,
-        237,
-        245
+        240,
+        249,
+        255
       ],
-      "editor_color": 14609909,
+      "editor_color": 15792639,
       "density": 12.0,
       "cohesive": false,
       "debris": 21,
       "loose": true,
-      "slump_depth": 4,
+      "slump_depth": 1,
       "blast_resistance": 0.045,
       "foot_scatter": 1.2,
       "acceleration": [

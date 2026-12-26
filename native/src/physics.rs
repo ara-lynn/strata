@@ -185,6 +185,10 @@ struct Tile {
     revision: Option<u64>,
     colliders: Vec<ColliderHandle>,
 }
+struct SnowBody {
+    rects: Vec<[f32; 4]>,
+    colliders: Vec<ColliderHandle>,
+}
 pub struct Physics {
     pub scene: PhysicsWorld,
     pub props: Vec<Prop>,
@@ -194,6 +198,7 @@ pub struct Physics {
     terrain_seen: std::collections::HashSet<(i32, i32)>,
     tiles: HashMap<(i32, i32), Tile>,
     next_id: u32,
+    snow_bodies: HashMap<u32, SnowBody>,
     pub released_pixels: Vec<ReleasedPixel>,
     pub debris_store: crate::debris_store::DebrisStore,
     leaf_event: u32,
@@ -1917,6 +1922,7 @@ impl Physics {
             terrain_needed: Vec::new(),
             terrain_seen: std::collections::HashSet::new(),
             next_id: 1,
+            snow_bodies: HashMap::new(),
             released_pixels: Vec::new(),
             debris_store: Default::default(),
             leaf_event: 0,
@@ -2043,6 +2049,102 @@ impl Physics {
         b.set_translation(Vector::new(x / PX, (y + 9.5) / PX), true);
         b.set_linvel(Vector::ZERO, true);
     }
+    /// Rebuild only changed snow strips, on their original rigid body, with zero added mass.
+    pub fn set_snow_cover(&mut self, strips: &[(u32, [f32; 4])]) {
+        let mut groups: HashMap<u32, Vec<[f32; 4]>> = HashMap::new();
+        for &(id, r) in strips {
+            groups.entry(id).or_default().push(r);
+        }
+        let stale: Vec<_> = self
+            .snow_bodies
+            .keys()
+            .filter(|id| !groups.contains_key(id))
+            .copied()
+            .collect();
+        for id in stale {
+            if let Some(old) = self.snow_bodies.remove(&id) {
+                for h in old.colliders {
+                    if self.scene.colliders.contains(h) {
+                        self.scene.remove_collider(h);
+                    }
+                }
+            }
+        }
+        for (id, rects) in groups {
+            if self.snow_bodies.get(&id).is_some_and(|s| {
+                s.rects == rects
+                    && s.colliders
+                        .iter()
+                        .all(|&h| self.scene.colliders.contains(h))
+            }) {
+                continue;
+            }
+            if let Some(old) = self.snow_bodies.remove(&id) {
+                for h in old.colliders {
+                    if self.scene.colliders.contains(h) {
+                        self.scene.remove_collider(h);
+                    }
+                }
+            }
+            let Some(p) = self.props.iter().find(|p| p.id == id && !p.passable) else {
+                continue;
+            };
+            let parent = p.handle;
+            let colliders = rects
+                .iter()
+                .map(|r| {
+                    self.scene.insert_collider(
+                        ColliderBuilder::cuboid(r[2] * 0.5 / PX, r[3] * 0.5 / PX)
+                            .translation(Vector::new(
+                                (r[0] + r[2] * 0.5) / PX,
+                                (r[1] + r[3] * 0.5) / PX,
+                            ))
+                            .density(0.0)
+                            .friction(0.35)
+                            .restitution(0.0)
+                            .user_data(0x534e4f57)
+                            .build(),
+                        Some(parent),
+                    )
+                })
+                .collect();
+            self.snow_bodies.insert(id, SnowBody { rects, colliders });
+        }
+    }
+    pub(crate) fn snow_solid(&self, x: f32, y: f32) -> bool {
+        self.snow_bodies.iter().any(|(&id, s)| {
+            let Some(p) = self.props.iter().find(|p| p.id == id) else {
+                return false;
+            };
+            let b = &self.scene.bodies[p.handle];
+            if !b.is_enabled() {
+                return false;
+            }
+            let q = b
+                .position()
+                .inverse_transform_point(Vector::new(x / PX, y / PX))
+                * PX;
+            s.rects
+                .iter()
+                .any(|r| q.x >= r[0] && q.x < r[0] + r[2] && q.y >= r[1] && q.y < r[1] + r[3])
+        })
+    }
+    pub(crate) fn snow_at_prop(&self, p: &Prop, x: f32, y: f32) -> Option<[f32; 2]> {
+        let b = self.scene.bodies.get(p.handle)?;
+        if !b.is_enabled() {
+            return None;
+        }
+        let q = b
+            .position()
+            .inverse_transform_point(Vector::new(x / PX, y / PX))
+            * PX;
+        let q = p.unbend([q.x, q.y]);
+        let hit = p.raster.as_ref().map_or_else(
+            || self.prop_solid(p, x, y, false),
+            |r| r.at(q[0], q[1]) != 0,
+        );
+        hit.then_some(q)
+    }
     pub fn point_solid(&self, x: f32, y: f32) -> bool {
         self.point_solid_for(x, y, false)
     }
@@ -2050,9 +2152,11 @@ impl Physics {
         self.point_solid_for(x, y, true)
     }
     fn point_solid_for(&self, x: f32, y: f32, actor: bool) -> bool {
-        self.props
-            .iter()
-            .any(|prop| self.prop_solid(prop, x, y, actor))
+        self.snow_solid(x, y)
+            || self
+                .props
+                .iter()
+                .any(|prop| self.prop_solid(prop, x, y, actor))
     }
     pub(crate) fn prop_solid(&self, prop: &Prop, x: f32, y: f32, actor: bool) -> bool {
         let b = &self.scene.bodies[prop.handle];

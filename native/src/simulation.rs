@@ -941,6 +941,7 @@ impl Simulation {
             .update_drag([self.player.x, self.player.y], input.grab, &self.world, dt);
         self.enemies
             .populate(&self.world, &self.physics, self.camera);
+        self.snow.sync_physics(&mut self.physics);
         self.enemies.before_physics(
             &self.world,
             &mut self.physics,

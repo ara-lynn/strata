@@ -261,3 +261,206 @@ fn flamethrower_contact_heats_and_thaws_a_snow_bank() {
     );
     assert!((145..180).any(|y| w.get(120, y) == Some(0)));
 }
+
+#[test]
+fn flamethrower_melts_collidable_snow_on_an_object() {
+    use strata_native::{fire::FireSystem, fracture::Raster, outcrops::RockPlane};
+    let (mut w, mut p) = arena();
+    let id = p
+        .make_outcrop(
+            Raster {
+                width: 32,
+                height: 10,
+                origin: [160, 160],
+                cells: vec![2; 320],
+                colors: Vec::new(),
+                trunk: Vec::new(),
+            },
+            RockPlane::Actor,
+            true,
+        )
+        .unwrap();
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    for x in 0..32 {
+        for _ in 0..3 {
+            snow.stick(id, [x as f32 + 0.5 - 16.0, -4.5], [160.5 + x as f32, 160.5]);
+        }
+    }
+    snow.sync_physics(&mut p);
+    let before = snow.caps.iter().map(|c| c.units as usize).sum::<usize>();
+    let mut fire = FireSystem::default();
+    let mut grains = Vec::new();
+    let mut pours = Vec::new();
+    for tick in 1..=90 {
+        fire.jet(145.0, 158.5, 1.0, 0.0, None);
+        fire.step(
+            &mut w,
+            &mut p,
+            &mut grains,
+            [0.0; 2],
+            [20.0, 100.0],
+            1.0 / 60.0,
+        );
+        snow.step(&mut w, &p, [0.0; 2], tick, 0.0, &fire.sources, &mut pours);
+        snow.sync_physics(&mut p);
+    }
+    assert!(snow.caps.iter().map(|c| c.units as usize).sum::<usize>() < before);
+    assert!(!pours.is_empty());
+}
+
+#[test]
+fn snow_rolls_sideways_on_terrain_and_rock_without_one_column_towers() {
+    use strata_native::{fracture::Raster, outcrops::RockPlane};
+    let (mut w, mut p) = arena();
+    let id = p
+        .make_outcrop(
+            Raster {
+                width: 32,
+                height: 10,
+                origin: [160, 160],
+                cells: vec![2; 320],
+                colors: Vec::new(),
+                trunk: Vec::new(),
+            },
+            RockPlane::Actor,
+            true,
+        )
+        .unwrap();
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    snow.step(&mut w, &p, [0.0; 2], 1, 0.0, &[], &mut Vec::new());
+    for _ in 0..30 {
+        assert!(snow.deposit_ground(&mut w, &p, [100.5, 179.5]));
+        assert!(snow.deposit_body(&p, id, [176.5, 160.5]));
+    }
+    let columns: Vec<_> = (94..=106)
+        .map(|x| (160..180).filter(|&y| w.get(x, y) == Some(SNOW)).count())
+        .collect();
+    assert_eq!(columns.iter().sum::<usize>(), 30);
+    assert!(columns.iter().filter(|&&n| n > 0).count() >= 10);
+    assert!(columns.iter().max().unwrap() - columns.iter().min().unwrap() <= 1);
+    assert_eq!(
+        snow.caps.iter().map(|c| c.units as usize).sum::<usize>(),
+        30
+    );
+    assert!(snow.caps.len() >= 10);
+    assert!(snow.caps.iter().map(|c| c.units).max().unwrap() <= 3);
+}
+#[test]
+fn character_stands_on_snow_cover_on_rock_and_cover_collisions_follow_body() {
+    use strata_native::{
+        fracture::Raster, outcrops::RockPlane, physics::PhysicsStep, simulation::Player,
+    };
+    let (w, mut p) = arena();
+    let id = p
+        .make_outcrop(
+            Raster {
+                width: 32,
+                height: 10,
+                origin: [160, 160],
+                cells: vec![2; 320],
+                colors: Vec::new(),
+                trunk: Vec::new(),
+            },
+            RockPlane::Actor,
+            true,
+        )
+        .unwrap();
+    let prop = p.props.iter().find(|p| p.id == id).unwrap();
+    let handle = prop.handle;
+    let centre = p.scene.bodies[handle].translation() * PX;
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    for x in 0..32 {
+        for _ in 0..4 {
+            snow.stick(
+                id,
+                [x as f32 + 0.5 - 16.0, -4.5],
+                [centre.x + x as f32 + 0.5 - 16.0, 160.5],
+            );
+        }
+    }
+    snow.sync_physics(&mut p);
+    assert!(p.point_actor_solid(176.5, 157.5));
+    let mut player = Player {
+        x: 176.5,
+        y: 110.0,
+        vx: 0.0,
+        vy: 0.0,
+        grounded: false,
+    };
+    p.teleport_player(player.x, player.y);
+    for tick in 1..=120 {
+        p.step(
+            &w,
+            &mut player,
+            PhysicsStep {
+                camera: [0.0; 2],
+                direction: 0.0,
+                jump: false,
+                free_camera: false,
+                tick,
+                dt: 1.0 / 60.0,
+            },
+        );
+    }
+    assert!(
+        (player.y + 19.0 - 156.0).abs() < 1.0,
+        "feet {:?}",
+        player.y + 19.0
+    );
+    assert!(player.grounded);
+    let old = p.scene.bodies[handle].translation();
+    p.scene.bodies[handle].set_translation(old + rapier2d::prelude::Vector::new(2.0, 0.0), true);
+    assert!(p.point_actor_solid(208.5, 157.5));
+    assert!(!p.point_actor_solid(176.5, 157.5));
+    snow.caps.clear();
+    snow.sync_physics(&mut p);
+    assert!(!p.point_actor_solid(208.5, 157.5));
+}
+#[test]
+fn powder_reaches_interior_of_porose_crown_instead_of_only_edge_branches() {
+    use strata_native::fracture::Raster;
+    let (mut w, mut p) = arena();
+    let mut r = Raster {
+        width: 50,
+        height: 70,
+        origin: [150, 110],
+        cells: vec![0; 3500],
+        colors: Vec::new(),
+        trunk: Vec::new(),
+    };
+    for y in 6..46 {
+        for x in 5..45 {
+            r.cells[y * 50 + x] = 14;
+        }
+    }
+    for y in 0..70 {
+        r.cells[y * 50 + 24] = 8;
+    }
+    let id = p.make_tree(r, [174.0, 179.0], false).unwrap();
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    for seed in 0..100 {
+        snow.flakes.push(Flake {
+            x: 170.5 + (seed % 9) as f32,
+            y: 112.0,
+            vx: 0.0,
+            vy: 30.0,
+            seed,
+            life: 12.0,
+        });
+    }
+    for tick in 1..=120 {
+        snow.step(&mut w, &p, [0.0; 2], tick, 0.0, &[], &mut Vec::new());
+    }
+    assert!(
+        snow.caps
+            .iter()
+            .any(|c| c.id == id && c.last[0] > 162.0 && c.last[0] < 190.0 && c.last[1] > 122.0),
+        "no snow reached inner crown: caps={:?}, flakes={}",
+        snow.caps.iter().map(|c| c.last).collect::<Vec<_>>(),
+        snow.flakes.len()
+    );
+}

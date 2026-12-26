@@ -125,8 +125,37 @@ pub fn run() -> Result<()> {
         brightness(&day) > brightness(&night) * 13 / 10,
         "snow pixel ignores lighting"
     );
+    // Compare the same opaque snow texels at two camera positions, not two times.
+    s.night = false;
+    s.snow.flakes.clear();
+    let patch_y = y - 5;
+    for yy in patch_y..patch_y + 5 {
+        for x in 850..950 {
+            s.world.set(x, yy, SNOW);
+        }
+    }
+    let cam = s.camera;
+    let first = capture::read_frame(&mut gpu, &mut s, [1100.0, y as f32 - 60.0])?;
+    s.camera[0] += 24.0;
+    let shifted = capture::read_frame(&mut gpu, &mut s, [1100.0, y as f32 - 60.0])?;
+    let mut shimmer = 0;
+    for yy in patch_y..patch_y + 5 {
+        for x in 850..950 {
+            let a =
+                (((yy as f32 - cam[1]) as usize * 2) * 800 + (x as f32 - cam[0]) as usize * 2) * 3;
+            let b = (((yy as f32 - s.camera[1]) as usize * 2) * 800
+                + (x as f32 - s.camera[0]) as usize * 2)
+                * 3;
+            shimmer += usize::from(first[a..a + 3] != shifted[b..b + 3]);
+        }
+    }
+    ensure!(
+        shimmer > 2,
+        "snow crystals do not respond to camera motion: {shimmer}"
+    );
+    capture::write_ppm("/tmp/strata-snow-crystals.ppm", 800, 600, &shifted)?;
     println!(
-        "GPU SNOW PASS: material 21 · local snowfall · terrain blanket · adhesive tree/prop caps · melting to water · lighting"
+        "GPU SNOW PASS: material 21 · local snowfall · terrain blanket · adhesive tree/prop caps · melting to water · lighting · view-dependent crystals"
     );
     Ok(())
 }

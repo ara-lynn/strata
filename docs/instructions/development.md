@@ -139,3 +139,5 @@ GPU: `./native/run.sh run --locked --offline -- --wildlife-test` — атлас�
 ### Снег
 
 CPU: `./native/run.sh test --locked --offline --test snow`. GPU: `./native/run.sh run --locked --offline -- --snow-test`. Кадры `/tmp/strata-snow.ppm` и `/tmp/strata-snow-thaw.ppm`: тестовая зона с настоящим деревом и таяние покрова.
+
+Проверка `snow` включает стойку персонажа на снежном слое камня, перенос коллизии с объектом и равномерное оседание на земле/камне. `--snow-test` дополнительно проверяет изменение бликов при движении камеры: `/tmp/strata-snow-crystals.ppm`.

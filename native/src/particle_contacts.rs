@@ -81,20 +81,7 @@ impl ParticleContacts<'_> {
     pub fn snow_at(&self, x: f32, y: f32) -> Option<(u32, [f32; 2])> {
         self.candidates(x, y).iter().rev().find_map(|&i| {
             let p = &self.physics.props[i];
-            let b = self.physics.scene.bodies.get(p.handle)?;
-            if !b.is_enabled() {
-                return None;
-            }
-            let q = b
-                .position()
-                .inverse_transform_point(rapier2d::prelude::Vector::new(x / PX, y / PX))
-                * PX;
-            let q = p.unbend([q.x, q.y]);
-            let hit = p.raster.as_ref().map_or_else(
-                || self.physics.prop_solid(p, x, y, false),
-                |r| r.at(q[0], q[1]) != 0,
-            );
-            hit.then_some((p.id, q))
+            self.physics.snow_at_prop(p, x, y).map(|q| (p.id, q))
         })
     }
     pub fn rain_solid(&self, x: f32, y: f32) -> bool {

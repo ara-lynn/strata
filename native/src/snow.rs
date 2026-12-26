@@ -41,6 +41,10 @@ pub struct Snow {
     heat: HashMap<(i32, i32), f32>,
     #[serde(skip)]
     index: crate::particle_contacts::ParticleIndex,
+    #[serde(skip)]
+    cap_lookup: HashMap<(u32, i32, i32), usize>,
+    #[serde(skip)]
+    cover: HashMap<(i32, i32), (u32, [f32; 2])>,
 }
 impl Default for Snow {
     fn default() -> Self {
@@ -51,6 +55,8 @@ impl Default for Snow {
             seeded: BTreeSet::new(),
             heat: HashMap::new(),
             index: Default::default(),
+            cap_lookup: Default::default(),
+            cover: Default::default(),
         }
     }
 }
@@ -161,6 +167,10 @@ impl Snow {
         if self.caps.len() >= 8192 {
             return false;
         }
+        self.cap_lookup.insert(
+            (id, local[0].floor() as i32, local[1].floor() as i32),
+            self.caps.len(),
+        );
         self.caps.push(Cap {
             id,
             local,
@@ -168,6 +178,161 @@ impl Snow {
             last: point,
         });
         true
+    }
+    /// One-cell deposits use gravity and a short lateral search on every support.
+    pub fn deposit_ground(&self, world: &mut World, physics: &Physics, point: [f32; 2]) -> bool {
+        let mut best = None;
+        let mut score = f32::NEG_INFINITY;
+        let contacts = self.index.contacts(physics);
+        let mut origin = point;
+        for _ in 0..16 {
+            if !world.solid(origin[0].floor() as i32, origin[1].floor() as i32) {
+                break;
+            }
+            origin[1] -= 1.0;
+        }
+        origin[1] -= 0.5;
+        for dx in -6i32..=6 {
+            let x = point[0].floor() as i32 + dx;
+            for y in point[1].floor() as i32 - 7..=point[1].floor() as i32 + 7 {
+                if world.get(x, y) != Some(0)
+                    || !world
+                        .get(x, y + 1)
+                        .is_some_and(crate::reactive_liquids::solid_material)
+                {
+                    continue;
+                }
+                if contacts.snow_at(x as f32 + 0.5, y as f32 + 0.5).is_some() {
+                    continue;
+                }
+                // Powder can roll downhill, but cannot cross a vertical wall.
+                if crate::raycast::trace(origin, [x as f32 + 0.5, y as f32 + 0.1], |q| {
+                    world.solid(q[0], q[1])
+                })
+                .is_some()
+                {
+                    continue;
+                }
+                let value = y as f32 - dx.abs() as f32 * 0.16;
+                if value > score {
+                    score = value;
+                    best = Some((x, y));
+                }
+                break;
+            }
+        }
+        best.is_some_and(|(x, y)| world.set(x, y, SNOW))
+    }
+    pub fn deposit_body(&mut self, physics: &Physics, id: u32, point: [f32; 2]) -> bool {
+        if self.cap_lookup.len() != self.caps.len() {
+            self.cap_lookup.clear();
+            for (i, c) in self.caps.iter().enumerate() {
+                self.cap_lookup.insert(
+                    (c.id, c.local[0].floor() as i32, c.local[1].floor() as i32),
+                    i,
+                );
+            }
+        }
+        let contacts = self.index.contacts(physics);
+        let Some(prop) = physics.props.iter().find(|p| p.id == id) else {
+            return false;
+        };
+        let mut best = None;
+        let mut score = f32::NEG_INFINITY;
+        for dx in -6i32..=6 {
+            let x = point[0] + dx as f32;
+            let upper = if prop.kind == crate::physics::BodyKind::Tree {
+                -1
+            } else {
+                -8
+            };
+            for dy in upper..=8 {
+                let y = point[1] + dy as f32;
+                let Some(q) = physics.snow_at_prop(prop, x, y) else {
+                    continue;
+                };
+                let local = [
+                    (q[0] + prop.size[0] * 0.5).floor() + 0.5 - prop.size[0] * 0.5,
+                    (q[1] + prop.size[1] * 0.5).floor() + 0.5 - prop.size[1] * 0.5,
+                ];
+                let key = (id, local[0].floor() as i32, local[1].floor() as i32);
+                let depth = self
+                    .cap_lookup
+                    .get(&key)
+                    .and_then(|&i| self.caps.get(i))
+                    .map_or(0, |c| c.units);
+                if depth >= 6 {
+                    break;
+                }
+                let candidate = Cap {
+                    id,
+                    local,
+                    units: 1,
+                    last: [x, y],
+                };
+                let Some(base) = candidate.point(physics) else {
+                    break;
+                };
+                let top = base[1] - depth as f32;
+                // Never choose a deposit embedded in an overhanging part of the same crown.
+                if let Some((other, _)) = contacts.snow_at(base[0], top - 1.0)
+                    && other != id
+                {
+                    break;
+                }
+                let value = top - dx.abs() as f32 * 0.16;
+                if value > score {
+                    score = value;
+                    best = Some((local, base));
+                }
+                break;
+            }
+        }
+        best.is_some_and(|(q, p)| self.stick(id, q, p))
+    }
+    /// Thin solid snow on solid props shares their body. Soft/passable leaves stay passable.
+    pub fn sync_physics(&self, physics: &mut Physics) {
+        let mut strips = Vec::new();
+        for c in &self.caps {
+            let Some(p) = physics.props.iter().find(|p| p.id == c.id && !p.passable) else {
+                continue;
+            };
+            let Some(point) = c.point(physics) else {
+                continue;
+            };
+            if !physics.prop_solid(p, point[0], point[1], true) {
+                continue;
+            }
+            strips.push((
+                c.id,
+                [
+                    c.local[0] - 0.5,
+                    c.local[1] - 0.5 - c.units as f32,
+                    1.0,
+                    c.units as f32,
+                ],
+            ));
+        }
+        strips.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1[1].total_cmp(&b.1[1]))
+                .then(a.1[3].total_cmp(&b.1[3]))
+                .then(a.1[0].total_cmp(&b.1[0]))
+        });
+        let mut merged: Vec<(u32, [f32; 4])> = Vec::new();
+        for (id, r) in strips {
+            if let Some((pid, last)) = merged.last_mut()
+                && *pid == id
+                && (last[0] + last[2] - r[0]).abs() < 0.01
+                && last[1] == r[1]
+                && last[3] == r[3]
+            {
+                last[2] += r[2];
+            } else {
+                merged.push((id, r));
+            }
+        }
+        physics.set_snow_cover(&merged);
     }
     #[allow(clippy::too_many_arguments)]
     pub fn step(
@@ -283,6 +448,53 @@ impl Snow {
             }
             i += 1;
         }
+        self.cap_lookup.clear();
+        for (i, c) in self.caps.iter().enumerate() {
+            self.cap_lookup.insert(
+                (c.id, c.local[0].floor() as i32, c.local[1].floor() as i32),
+                i,
+            );
+        }
+        if tick.is_multiple_of(3) {
+            let count = self.caps.len();
+            let candidates: Vec<_> = self
+                .caps
+                .iter()
+                .enumerate()
+                .cycle()
+                .skip((tick as usize * 64) % count.max(1))
+                .take(count)
+                .filter(|(_, c)| {
+                    c.units > 1 && c.last[0] >= camera[0] - 16.0 && c.last[0] < camera[0] + 416.0
+                })
+                .take(64)
+                .map(|(i, c)| (i, c.id, c.last))
+                .collect();
+            for (i, id, point) in candidates {
+                self.caps[i].units -= 1;
+                if !self.deposit_body(physics, id, point) {
+                    self.caps[i].units += 1;
+                }
+            }
+        }
+        self.cover.clear();
+        for c in &self.caps {
+            if let Some(q) = c.point(physics) {
+                if q[0] < camera[0] - 32.0
+                    || q[0] > camera[0] + 432.0
+                    || q[1] < camera[1] - 32.0
+                    || q[1] > camera[1] + 332.0
+                {
+                    continue;
+                }
+                for depth in 1..=c.units {
+                    self.cover.insert(
+                        (q[0].floor() as i32, (q[1] - depth as f32).floor() as i32),
+                        (c.id, c.local),
+                    );
+                }
+            }
+        }
         let mut flakes = std::mem::take(&mut self.flakes);
         flakes.retain_mut(|f| {
             f.life -= 1.0 / 60.0;
@@ -304,12 +516,35 @@ impl Snow {
                 if world.get(x.floor() as i32, y.floor() as i32).is_none() {
                     return true;
                 }
-                let hit = self.index.contacts(physics).snow_at(x, y);
+                let snow_hit = self
+                    .cover
+                    .get(&(x.floor() as i32, y.floor() as i32))
+                    .copied();
+                let hit = snow_hit.or_else(|| self.index.contacts(physics).snow_at(x, y));
                 if let Some((id, local)) = hit {
+                    let leaf = physics
+                        .props
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| p.raster.as_ref())
+                        .is_some_and(|r| matches!(r.at(local[0], local[1]), 14 | 15));
+                    // Porous leaf clusters let some powder reach inner branches and lower foliage.
+                    if leaf
+                        && !Noise(f.seed)
+                            .hash(
+                                (x.floor() as i32).div_euclid(8),
+                                (y.floor() as i32).div_euclid(10),
+                            )
+                            .is_multiple_of(4)
+                    {
+                        f.x = x;
+                        f.y = y;
+                        continue;
+                    }
                     let upright = physics.props.iter().find(|p| p.id == id).is_some_and(|p| {
                         physics.scene.bodies[p.handle].rotation().angle().cos() >= 0.15
                     });
-                    if upright && self.stick(id, local, [x, y]) {
+                    if upright && self.deposit_body(physics, id, [x, y]) {
                         return false;
                     }
                     // Saturated caps shed excess powder toward an edge.
@@ -323,15 +558,11 @@ impl Snow {
                     return true;
                 }
                 if world.solid(x.floor() as i32, y.floor() as i32) {
-                    let xx = f.x.floor() as i32;
-                    let yy = f.y.floor() as i32;
-                    for d in 0..5 {
-                        if world.get(xx, yy - d) == Some(0) {
-                            world.set(xx, yy - d, SNOW);
-                            break;
-                        }
+                    if self.deposit_ground(world, physics, [f.x, f.y]) {
+                        return false;
                     }
-                    return false;
+                    f.x += if f.seed.is_multiple_of(2) { 1.0 } else { -1.0 };
+                    return true;
                 }
                 f.x = x;
                 f.y = y;
@@ -363,7 +594,7 @@ impl Snow {
                 for k in 1..=c.units {
                     let p = [q[0], q[1] - k as f32];
                     if visible(p) {
-                        out.push([p[0], p[1], SNOW as f32, 0.0]);
+                        out.push([p[0], p[1], SNOW as f32, c.id as f32]);
                     }
                 }
             }
