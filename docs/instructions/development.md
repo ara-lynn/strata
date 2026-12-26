@@ -155,3 +155,7 @@ CPU: `./native/run.sh test --locked --offline --test snow`. GPU: `./native/run.s
 ```
 
 Первый запуск печатает CPU p50/p95/p99 и счётчики дрожания/загрузок сетки тела, записывает диагностическое сохранение в `/tmp`. Второй GPU-прогон проверяет 120 отрисованных шагов покоя и создаёт `/tmp/strata-settling-rest.ppm`. Это диагностические команды; они не запускают окно игры. [Методика и ограничения замера](../research/settling-2026-12-26.md).
+
+### Снегопад на процедурном упавшем дереве
+
+Для регрессии с настоящими снежинками: `./native/run.sh test --locked --offline --test settling generated_fallen_forked_trees_reach_rest_after_snowfall`. Полный sweep восьми вариантов запускается отдельно: `./native/run.sh test --locked --offline --test settling reproduce_generated_fallen_tree_snow_motion -- --ignored --nocapture`. Можно выбрать один случай переменной `STRATA_SNOW_CASE=137:2`; он создаёт `/tmp/strata-snowfall-rest.strata`. После сборки `--settling-test /tmp/strata-snowfall-rest.strata` проверяет его с GPU. [Методика](../research/snowfall-rest-2026-12-26.md).

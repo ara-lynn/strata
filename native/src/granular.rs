@@ -42,17 +42,9 @@ pub fn deposit(
             if !supported && !bonded {
                 continue;
             }
-            if mat != 7
-                && world
-                    .get(xx, yy + 1)
-                    .is_some_and(|m| matches!(m, 3 | 4 | 5 | 7 | 8 | 11 | 17))
-                && [-1, 1].iter().any(|side| {
-                    (0..=3).all(|d| {
-                        world.get(xx + side, yy + d) == Some(0)
-                            && !physics.cell_overlap(xx + side, yy + d)
-                    })
-                })
-            {
+            // A deposited cell must satisfy the same repose rule as the next
+            // cellular tick; otherwise it turns into a grain and deposits forever.
+            if mat != 7 && downhill(world, physics, xx, yy, mat, false, 1).is_some() {
                 continue;
             }
             let steps = ((dx.abs() + dy.abs()) * 2).max(1);

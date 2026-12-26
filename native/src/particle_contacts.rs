@@ -1,5 +1,6 @@
 //! Rebuilt after body motion/destruction; immutable during the particle phase.
 //! Buckets preserve prop order, including which moving surface wins a contact.
+use crate::engine::cell_contacts::{CellContacts, overlaps_cell};
 use crate::physics::{PX, Physics};
 use std::collections::HashMap;
 const SIDE: f32 = 32.0;
@@ -18,11 +19,25 @@ impl SolidQuery for Physics {
     fn point_solid(&self, x: f32, y: f32) -> bool {
         Physics::point_solid(self, x, y)
     }
+    fn cell_overlap(&self, x: i32, y: i32) -> bool {
+        self.props
+            .iter()
+            .filter(|p| !p.passable && p.physics_enabled)
+            .any(|p| {
+                let b = &self.scene.bodies[p.handle];
+                b.is_enabled()
+                    && b.colliders().iter().any(|&h| {
+                        !self.scene.colliders[h].is_sensor()
+                            && overlaps_cell(&self.scene, h, x, y, PX)
+                    })
+            })
+    }
 }
 #[derive(Default)]
 pub struct ParticleIndex {
     bins: HashMap<(i32, i32), Vec<usize>>,
     signatures: Vec<u64>,
+    solids: CellContacts,
 }
 pub struct ParticleContacts<'a> {
     index: &'a ParticleIndex,
@@ -93,6 +108,17 @@ impl ParticleIndex {
             }
         }
         self.bins.retain(|_, bin| !bin.is_empty());
+        self.solids.rebuild(
+            &physics.scene,
+            physics
+                .props
+                .iter()
+                .filter(|p| !p.passable && p.physics_enabled)
+                .map(|p| &physics.scene.bodies[p.handle])
+                .filter(|b| b.is_enabled())
+                .flat_map(|b| b.colliders().iter().copied()),
+            PX,
+        );
     }
     pub fn contacts<'a>(&'a self, physics: &'a Physics) -> ParticleContacts<'a> {
         ParticleContacts {
@@ -178,6 +204,9 @@ impl ParticleContacts<'_> {
     }
 }
 impl SolidQuery for ParticleContacts<'_> {
+    fn cell_overlap(&self, x: i32, y: i32) -> bool {
+        self.index.solids.overlaps(&self.physics.scene, x, y)
+    }
     fn point_solid(&self, x: f32, y: f32) -> bool {
         self.candidates(x, y).iter().any(|&i| {
             let p = &self.physics.props[i];

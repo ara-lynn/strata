@@ -180,22 +180,29 @@ pub fn run() -> Result<()> {
         "water did not refill the departed rock's footprint"
     );
     println!("PASS liquid refill: no persistent empty silhouette after the body moves");
+    let mut blast_loss = 0;
     for _ in 0..100 {
         let Some(p) = s.physics.props.first() else {
             break;
         };
         let t = s.physics.scene.bodies[p.handle].translation() * PX;
-        s.blast(t.x, t.y, 19.0);
-        ensure!(matter(&s) == mass, "successive impacts lost material");
+        blast_loss += s.blast(t.x, t.y, 19.0).lost_total();
+        ensure!(
+            matter(&s) + blast_loss == mass,
+            "unaccounted successive-impact loss"
+        );
     }
     ensure!(s.physics.props.is_empty(), "rock failed to become gravel");
-    ensure!(s.grains.len() == count, "wrong gravel count");
+    ensure!(
+        s.grains.len() + blast_loss == count,
+        "wrong retained gravel count"
+    );
     ensure!(
         s.grains.iter().all(|g| g.mat == 4),
         "wrong fracture material"
     );
     println!(
-        "GPU FRACTURE PASS: {} · {count} rock cells converted to {count} gravel cells",
+        "GPU FRACTURE PASS: {} · {count} source cells · {blast_loss} configured loss · retained gravel verified",
         gpu.adapter_name
     );
     Ok(())

@@ -2,6 +2,7 @@
 use crate::{
     fire::FireSource,
     noise::Noise,
+    particle_contacts::SolidQuery,
     physics::{PX, Physics},
     world::World,
 };
@@ -113,7 +114,10 @@ impl Cap {
     pub fn point(&self, physics: &Physics) -> Option<[f32; 2]> {
         let p = physics.props.iter().find(|p| p.id == self.id)?;
         let b = physics.scene.bodies.get(p.handle)?;
-        if !b.is_enabled() || b.rotation().angle().cos() < 0.15 {
+        if !b.is_enabled()
+            || b.rotation().angle().cos() < 0.15
+            || p.skeleton.as_ref().is_some_and(|s| s.fallen)
+        {
             return None;
         }
         if let Some(r) = &p.raster
@@ -453,7 +457,9 @@ impl Snow {
                 {
                     continue;
                 }
-                if contacts.snow_at(x as f32 + 0.5, y as f32 + 0.5).is_some() {
+                if contacts.cell_overlap(x, y)
+                    || contacts.snow_at(x as f32 + 0.5, y as f32 + 0.5).is_some()
+                {
                     continue;
                 }
                 // Powder can roll downhill, but cannot cross a vertical wall.
@@ -488,6 +494,9 @@ impl Snow {
         let Some(prop) = physics.props.iter().find(|p| p.id == id) else {
             return false;
         };
+        if prop.skeleton.as_ref().is_some_and(|s| s.fallen) {
+            return false;
+        }
         let mut best = None;
         let mut score = f32::NEG_INFINITY;
         for dx in -6i32..=6 {
@@ -661,6 +670,7 @@ impl Snow {
                 if world.solid(x, y) {
                     for d in 1..=2 + (n.hash(x, 0) % 3) as i32 {
                         if world.get(x, y - d) == Some(0)
+                            && !self.index.contacts(physics).cell_overlap(x, y - d)
                             && self
                                 .index
                                 .contacts(physics)
@@ -713,19 +723,26 @@ impl Snow {
                     i += 1;
                     continue;
                 }
-                let cap = self.caps.swap_remove(i);
-                for k in 0..cap.units {
-                    if self.flakes.len() < MAX_FLAKES {
-                        self.flakes.push(Flake {
-                            x: cap.last[0],
-                            y: cap.last[1] - k as f32,
-                            vx: wind * 0.2,
-                            vy: 25.0,
-                            seed: cap.id.wrapping_add(k as u32),
-                            life: 12.0,
-                            heat_grace: 0.0,
-                        });
-                    }
+                // Drain unsupported cover without losing snow when the flake budget is full.
+                let cap = self.caps[i].clone();
+                let emitted =
+                    (MAX_FLAKES.saturating_sub(self.flakes.len())).min(cap.units as usize);
+                for k in 0..emitted {
+                    self.flakes.push(Flake {
+                        x: cap.last[0],
+                        y: cap.last[1] - k as f32,
+                        vx: wind * 0.2,
+                        vy: 25.0,
+                        seed: cap.id.wrapping_add(k as u32),
+                        life: 12.0,
+                        heat_grace: 0.0,
+                    });
+                }
+                self.caps[i].units -= emitted as u8;
+                if self.caps[i].units == 0 {
+                    self.caps.swap_remove(i);
+                } else {
+                    i += 1;
                 }
                 continue;
             };
@@ -875,6 +892,22 @@ impl Snow {
                         f.x = x;
                         f.y = y;
                         continue;
+                    }
+                    let fallen = physics
+                        .props
+                        .iter()
+                        .find(|p| p.id == id)
+                        .is_some_and(|p| p.skeleton.as_ref().is_some_and(|s| s.fallen));
+                    if fallen
+                        && crate::granular::deposit(
+                            world,
+                            &self.index.contacts(physics),
+                            [f.x, f.y],
+                            SNOW,
+                            tick,
+                        )
+                    {
+                        return false;
                     }
                     let upright = physics.props.iter().find(|p| p.id == id).is_some_and(|p| {
                         physics.scene.bodies[p.handle].rotation().angle().cos() >= 0.15

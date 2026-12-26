@@ -183,6 +183,7 @@ impl Prop {
 }
 struct Tile {
     revision: Option<u64>,
+    rects: Vec<[i32; 4]>,
     colliders: Vec<ColliderHandle>,
 }
 struct SnowBody {
@@ -2195,10 +2196,21 @@ impl Physics {
             .position()
             .inverse_transform_point(Vector::new(x / PX, y / PX))
             * PX;
-        let q = p.unbend([q.x, q.y]);
+        let fallen = p.skeleton.as_ref().is_some_and(|s| s.fallen);
+        let q = if fallen {
+            [q.x, q.y]
+        } else {
+            p.unbend([q.x, q.y])
+        };
         let hit = p.raster.as_ref().map_or_else(
             || self.prop_solid(p, x, y, false),
-            |r| r.at(q[0], q[1]) != 0,
+            |r| {
+                if fallen {
+                    r.actor_solid_at(q[0], q[1])
+                } else {
+                    r.at(q[0], q[1]) != 0
+                }
+            },
         );
         hit.then_some(q)
     }
@@ -2341,42 +2353,33 @@ impl Physics {
             if self.tiles.get(&key).is_some_and(|t| t.revision == revision) {
                 continue;
             }
-            if let Some(old) = self.tiles.remove(&key) {
-                for c in old.colliders {
-                    self.scene.remove_collider(c);
-                }
-            }
-            let mut rows: HashMap<(i32, i32), usize> = HashMap::new();
-            let mut rects: Vec<[i32; 4]> = Vec::new();
+            let mut reusable: HashMap<[i32; 4], ColliderHandle> = self
+                .tiles
+                .remove(&key)
+                .map(|old| old.rects.into_iter().zip(old.colliders).collect())
+                .unwrap_or_default();
+            let mut classes = [0; 1024];
             let mut materials = [0; 32];
             for y in 0..32 {
                 world.material_row(tx * 32, ty * 32 + y, &mut materials, 2);
-                let mut current = HashMap::new();
-                let mut x = 0;
-                while x < 32 {
-                    if !crate::reactive_liquids::solid_material(materials[x as usize]) {
-                        x += 1;
-                        continue;
+                for (x, &mat) in materials.iter().enumerate() {
+                    if crate::reactive_liquids::solid_material(mat) {
+                        classes[y as usize * 32 + x] = if crate::catalog::get().material(mat).loose
+                        {
+                            2
+                        } else {
+                            1
+                        };
                     }
-                    let begin = x;
-                    while x < 32 && crate::reactive_liquids::solid_material(materials[x as usize]) {
-                        x += 1;
-                    }
-                    let run = (begin, x - begin);
-                    let index = if let Some(&index) = rows.get(&run) {
-                        rects[index][3] += 1;
-                        index
-                    } else {
-                        rects.push([begin, y, x - begin, 1]);
-                        rects.len() - 1
-                    };
-                    current.insert(run, index);
                 }
-                rows = current;
             }
+            let rects = crate::engine::terrain_mesh::rectangles(&classes);
             let colliders = rects
-                .into_iter()
-                .map(|r| {
+                .iter()
+                .map(|&r| {
+                    if let Some(h) = reusable.remove(&r) {
+                        return h;
+                    }
                     self.scene.insert_collider(
                         ColliderBuilder::cuboid(r[2] as f32 * 0.5 / PX, r[3] as f32 * 0.5 / PX)
                             .translation(Vector::new(
@@ -2389,10 +2392,14 @@ impl Physics {
                     )
                 })
                 .collect();
+            for (_, h) in reusable {
+                self.scene.remove_collider(h);
+            }
             self.tiles.insert(
                 key,
                 Tile {
                     revision,
+                    rects,
                     colliders,
                 },
             );

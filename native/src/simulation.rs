@@ -551,7 +551,9 @@ impl Simulation {
         self.player.vy = 0.0;
         self.physics.teleport_player(x, y);
     }
-    pub fn blast(&mut self, x: f32, y: f32, radius: f32) {
+    pub fn blast(&mut self, x: f32, y: f32, radius: f32) -> crate::blast_residue::Report {
+        let first_grain = self.grains.len();
+        let first_flake = self.snow.flakes.len();
         self.snow
             .blast(&self.physics, [x, y], radius, &mut self.grains);
         self.snow.sync_physics(&mut self.physics);
@@ -562,6 +564,8 @@ impl Simulation {
         }
         self.physics
             .wake_rocks(&mut self.world, [x, y], radius + 8.0, true);
+        // Budget compaction above is not destruction by this explosion.
+        let first_released = self.physics.released_pixels.len();
         self.effects.impact([x, y], radius);
         self.enemies.blast([x, y], radius);
         self.vegetation.blast(x, y, radius);
@@ -711,11 +715,28 @@ impl Simulation {
             false,
         );
         self.release_detached();
+        let mut residue = crate::blast_residue::Filter::default();
+        let params = crate::catalog::get().material_table();
+        let ratio = |mat: u8| params[mat as usize].blast_residue;
+        residue.tail(&mut self.grains, first_grain, |g| g.mat, ratio);
+        residue.tail(
+            &mut self.snow.flakes,
+            first_flake,
+            |_| crate::snow::SNOW,
+            ratio,
+        );
+        residue.tail(
+            &mut self.physics.released_pixels,
+            first_released,
+            |g| g.mat,
+            ratio,
+        );
         for burst in self.enemies.bursts.drain(..) {
             self.blood_trails
                 .spawn(burst, &mut self.physics, &mut self.grains);
         }
         self.blood_trails.ignite_new(&mut self.fire);
+        residue.finish()
     }
     fn raster_debris(&mut self, r: &Raster, source: [f32; 2]) {
         for p in r.voxels() {
@@ -1634,17 +1655,17 @@ mod tests {
                 .sum::<usize>()
     }
     #[test]
-    fn explosion_and_settling_preserve_material() {
+    fn explosion_yield_is_accounted_and_settling_preserves_the_residue() {
         let mut s = Simulation::new(137);
         let y = s.world.terrain.surface(43);
         let before = mass(&s);
-        s.blast(43.0, y as f32 + 4.0, 19.0);
+        let report = s.blast(43.0, y as f32 + 4.0, 19.0);
         assert!(!s.grains.is_empty());
-        assert_eq!(mass(&s), before);
+        assert_eq!(mass(&s) + report.lost_total(), before);
         for _ in 0..180 {
             s.step(&Input::default(), [0.0, 0.0], 1.0 / 60.0);
         }
-        assert_eq!(mass(&s), before);
+        assert_eq!(mass(&s) + report.lost_total(), before);
     }
     #[test]
     fn player_lands_and_jump_has_weight() {

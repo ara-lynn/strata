@@ -123,7 +123,8 @@ pub fn settling(path: &std::path::Path) -> Result<()> {
     s.snow.enabled = false;
     s.wind = 0.0;
     let mut gpu = pollster::block_on(Renderer::new(None))?;
-    for _ in 0..300 {
+    // Rest/mesh caches are transient; a dense restored pile needs a cold-start warmup.
+    for _ in 0..600 {
         s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
     }
     let handles: Vec<_> = s

@@ -30,6 +30,8 @@ pub struct MaterialDef {
     pub loose: bool,
     pub slump_depth: u8,
     pub blast_resistance: f32,
+    #[serde(default)]
+    pub blast_residue: crate::blast_residue::Ratio,
     pub foot_scatter: f32,
     pub burn_seconds: f32,
     pub acceleration: [f32; 2],
@@ -50,6 +52,7 @@ pub struct MaterialParams {
     pub loose: bool,
     pub slump_depth: u8,
     pub blast_resistance: f32,
+    pub blast_residue: crate::blast_residue::Ratio,
     pub foot_scatter: f32,
     pub burn_seconds: f32,
     pub acceleration: [f32; 2],
@@ -210,6 +213,7 @@ impl Catalog {
             loose: false,
             slump_depth: 0,
             blast_resistance: 0.02,
+            blast_residue: Default::default(),
             foot_scatter: 0.55,
             burn_seconds: 4.0,
             acceleration: [1150.0, 0.0],
@@ -218,6 +222,11 @@ impl Catalog {
         // Keys also form part of the save-format contract; reordering JSON is safe.
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
+            ensure!(
+                d.blast_residue.valid(),
+                "invalid blast residue for {}",
+                d.key
+            );
             ensure!(
                 original
                     .materials
@@ -283,6 +292,7 @@ impl Catalog {
                 loose: d.loose,
                 slump_depth: d.slump_depth,
                 blast_resistance: d.blast_resistance,
+                blast_residue: d.blast_residue,
                 foot_scatter: d.foot_scatter,
                 burn_seconds: d.burn_seconds,
                 acceleration: d.acceleration,

@@ -6,6 +6,9 @@ use strata_native::{
     simulation::Simulation,
 };
 fn fixture(mat: u8) -> (Simulation, RigidBodyHandle) {
+    fixture_raster(mat, None)
+}
+fn fixture_raster(mat: u8, raster: Option<Raster>) -> (Simulation, RigidBodyHandle) {
     let mut s = Simulation::new(137);
     s.camera = [0.0; 2];
     s.free_camera = true;
@@ -52,6 +55,7 @@ fn fixture(mat: u8) -> (Simulation, RigidBodyHandle) {
             r.cells[y * 64 + x] = 14;
         }
     }
+    let r = raster.unwrap_or(r);
     let id = s.physics.make_tree(r, [160.0, 239.0], false).unwrap();
     s.physics.uproot(id);
     let h = s.physics.props.iter().find(|p| p.id == id).unwrap().handle;
@@ -394,4 +398,226 @@ fn granular_index_respects_attached_snow_collision() {
     let mut index = ParticleIndex::default();
     index.rebuild(&s.physics);
     assert!(index.contacts(&s.physics).point_solid(point[0], point[1]));
+}
+
+#[test]
+#[ignore = "diagnostic generated fallen tree under snow"]
+fn reproduce_generated_fallen_tree_snow_motion() {
+    for seed in [137, 23] {
+        for shape in 0..4 {
+            if std::env::var("STRATA_SNOW_CASE").is_ok_and(|v| v != format!("{seed}:{shape}")) {
+                continue;
+            }
+            generated_tree_snow_case(seed, shape, true);
+        }
+    }
+}
+
+#[test]
+fn generated_fallen_forked_trees_reach_rest_after_snowfall() {
+    for seed in [137, 23] {
+        generated_tree_snow_case(seed, 2, false);
+    }
+}
+
+fn generated_tree_snow_case(seed: u32, shape: usize, capture: bool) {
+    use strata_native::vegetation::{TreeShape, spruce_raster, tree_raster_variant};
+    let raster = if shape == 3 {
+        spruce_raster(160, 239, 160, seed)
+    } else {
+        tree_raster_variant(
+            160,
+            239,
+            160,
+            seed,
+            [TreeShape::Straight, TreeShape::Bent, TreeShape::Forked][shape],
+            false,
+        )
+    };
+    let (mut s, h) = fixture_raster(21, Some(raster));
+    let mut changes = 0;
+    let mut edits = 0;
+    let mut awake = 0;
+    let mut uploads = 0;
+    let mut cache = BodyPixelCache::default();
+    let mut last_awake = 0;
+    let mut last_edit = 0;
+    let mut low = f32::MAX;
+    let mut high = f32::MIN;
+    let mut mass_at_rest = None;
+    for tick in 0..3300 {
+        if tick < 900 && tick % 3 == 0 {
+            for x in (100..300).step_by(4) {
+                s.snow.flakes.push(strata_native::snow::Flake {
+                    x: x as f32 + 0.5,
+                    y: 160.0,
+                    vx: 0.0,
+                    vy: 30.0,
+                    seed: x as u32 + tick,
+                    life: 18.0,
+                    heat_grace: 0.0,
+                });
+            }
+        }
+        let rev = revision(&s);
+        s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+        s.physics.render_data_cached([0.0; 2], &mut cache);
+        if !s.physics.scene.bodies[h].is_sleeping() {
+            last_awake = tick;
+        }
+        if revision(&s) != rev {
+            last_edit = tick;
+        }
+        if tick == 3000 {
+            mass_at_rest = Some(amount(&s, 21));
+        }
+        if tick >= 3000 {
+            uploads += cache
+                .uploads
+                .iter()
+                .map(|(_, v)| v.len() * 4)
+                .sum::<usize>();
+            changes += usize::from(revision(&s) != rev);
+            edits += revision(&s).saturating_sub(rev);
+            awake += usize::from(!s.physics.scene.bodies[h].is_sleeping());
+            let y = s.physics.scene.bodies[h].translation().y * PX;
+            low = low.min(y);
+            high = high.max(y);
+        }
+    }
+    println!(
+        "seed={seed} shape={shape} changes={changes} edits={edits} awake={awake}/300 drift={} grains={} caps={} uploads={uploads} last_awake={last_awake} last_edit={last_edit} angle={}",
+        high - low,
+        s.grains.len(),
+        s.snow.caps.len(),
+        s.physics.scene.bodies[h].rotation().angle()
+    );
+    assert_eq!(
+        awake, 0,
+        "generated fallen tree stays awake: seed={seed}, shape={shape}"
+    );
+    assert_eq!(edits, 0, "snow keeps churning: seed={seed}, shape={shape}");
+    assert_eq!(
+        uploads, 0,
+        "resting tree keeps uploading: seed={seed}, shape={shape}"
+    );
+    assert_eq!(
+        Some(amount(&s, 21)),
+        mass_at_rest,
+        "resting snow mass changed"
+    );
+    if capture && seed == 137 && shape == 2 {
+        strata_native::save::Snapshot::capture(&s)
+            .unwrap()
+            .write(std::path::Path::new("/tmp/strata-snowfall-rest.strata"))
+            .unwrap();
+    }
+}
+
+#[test]
+fn adjacent_snow_edit_preserves_a_sleeping_bodys_floor_collider() {
+    use strata_native::physics::{BodyKind, PhysicsStep};
+    let (mut s, _) = fixture(0);
+    let id = s.physics.spawn(BodyKind::Crate, 80.0, 220.0).unwrap();
+    let h = s.physics.props.iter().find(|p| p.id == id).unwrap().handle;
+    for _ in 0..240 {
+        s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert!(s.physics.scene.bodies[h].is_sleeping());
+    let support = s
+        .physics
+        .scene
+        .colliders
+        .iter()
+        .find_map(|(h, c)| {
+            (c.parent().is_none()
+                && c.shape()
+                    .contains_point(c.position(), Vector::new(80.0 / PX, 245.0 / PX)))
+            .then_some(h)
+        })
+        .unwrap();
+    s.world.set(94, 239, 21);
+    s.physics.step(
+        &s.world,
+        &mut s.player,
+        PhysicsStep {
+            camera: [0.0; 2],
+            direction: 0.0,
+            jump: false,
+            free_camera: true,
+            tick: s.tick + 1,
+            dt: 1.0 / 60.0,
+        },
+    );
+    assert!(
+        s.physics.scene.colliders.contains(support),
+        "unrelated powder replaced the load-bearing floor"
+    );
+    assert!(
+        s.physics.scene.bodies[h].is_sleeping(),
+        "unrelated powder woke the resting body"
+    );
+}
+
+#[test]
+fn snowfall_ground_deposition_cannot_clip_a_fractional_rigid_edge() {
+    use strata_native::{
+        physics::BodyKind,
+        snow::{Flake, Snow},
+    };
+    let (mut s, _) = fixture(0);
+    let id = s.physics.spawn(BodyKind::Crate, 60.8, 232.0).unwrap();
+    let p = s.physics.props.iter().find(|p| p.id == id).unwrap();
+    s.physics.scene.bodies[p.handle].set_translation(Vector::new(60.8 / PX, 232.0 / PX), true);
+    assert!(!s.physics.point_solid(52.5, 239.5));
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    snow.flakes.push(Flake {
+        x: 20.0,
+        y: 100.0,
+        vx: 0.0,
+        vy: 0.0,
+        seed: 1,
+        life: 1.0,
+        heat_grace: 0.0,
+    });
+    snow.step(
+        &mut s.world,
+        &s.physics,
+        [0.0; 2],
+        1,
+        0.0,
+        &[],
+        &mut Vec::new(),
+    );
+    assert!(snow.deposit_ground(&mut s.world, &s.physics, [52.5, 238.5]));
+    assert_eq!(s.world.get(52, 239), Some(0));
+    assert_eq!(amount(&s, 21), 1);
+}
+
+#[test]
+fn old_cover_on_a_fallen_tree_sheds_without_sideways_colliders_or_snow_loss() {
+    use strata_native::snow::Cap;
+    let (mut s, h) = fixture(0);
+    let p = s.physics.props.iter().find(|p| p.handle == h).unwrap();
+    let count = s.physics.scene.bodies[h].colliders().len();
+    s.snow.caps.push(Cap {
+        id: p.id,
+        local: [0.5, 0.5],
+        units: 6,
+        last: [200.0, 210.0],
+    });
+    s.snow.sync_physics(&mut s.physics);
+    assert_eq!(s.physics.scene.bodies[h].colliders().len(), count);
+    s.snow.step(
+        &mut s.world,
+        &s.physics,
+        [0.0; 2],
+        1,
+        0.0,
+        &[],
+        &mut Vec::new(),
+    );
+    assert!(s.snow.caps.is_empty());
+    assert_eq!(s.snow.flakes.len() + amount(&s, 21), 6);
 }

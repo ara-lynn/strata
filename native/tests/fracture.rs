@@ -98,8 +98,8 @@ fn blast_does_not_detach_a_whole_large_platform() {
         }
     }
     let before = units(&s);
-    s.blast(100.0, 100.0, 19.0);
-    assert_eq!(units(&s), before);
+    let report = s.blast(100.0, 100.0, 19.0);
+    assert_eq!(units(&s) + report.lost_total(), before);
     assert_eq!(s.world.get(300, 110), Some(2));
     assert!(
         s.physics
@@ -144,7 +144,7 @@ fn detachment_crosses_horizontal_and_vertical_chunk_seams() {
     assert_eq!(s.world.get(128, 128), Some(0));
 }
 #[test]
-fn repeated_impacts_reduce_rock_to_gravel_without_losing_cells() {
+fn repeated_impacts_reduce_rock_to_gravel_with_accounted_blast_yield() {
     let mut s = arena();
     let voxels = (70..88)
         .flat_map(|y| (120..144).map(move |x| Voxel { x, y, mat: 2 }))
@@ -152,16 +152,18 @@ fn repeated_impacts_reduce_rock_to_gravel_without_losing_cells() {
     s.physics
         .spawn_raster(Raster::from_voxels(&voxels).unwrap());
     let before = units(&s);
+    let mut lost = 0;
     for _ in 0..100 {
         let Some(p) = s.physics.props.first() else {
             break;
         };
         let t = s.physics.scene.bodies[p.handle].translation() * PX;
-        s.blast(t.x, t.y, 19.0);
-        assert_eq!(units(&s), before);
+        lost += s.blast(t.x, t.y, 19.0).lost_total();
+        assert_eq!(units(&s) + lost, before);
     }
     assert!(s.physics.props.is_empty());
-    assert_eq!(s.grains.len(), 432);
+    assert!(lost > 0);
+    assert_eq!(s.grains.len() + lost, 432);
     assert!(s.grains.iter().all(|p| p.mat == 4));
 }
 #[test]
