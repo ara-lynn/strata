@@ -431,7 +431,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     let h=rock_hash(tile+vec2<i32>(i32(mat)*31,73));
     let local=shifted-tile*spacing;
     let size_hash=rock_hash(tile+vec2<i32>(i32(mat)*19,173));
-    let size=min(vec2<i32>(cut_stone_size(size_hash),cut_stone_size(size_hash>>11u)),vec2<i32>(spacing));
+    let size=min(vec2<i32>(cut_stone_size(size_hash),cut_stone_size(size_hash>>11u)),vec2<i32>(min(spacing,i32(profile.w))));
     let jittered=vec2<i32>(spacing/2)+vec2<i32>(i32((h>>8u)%5u)-2,i32((h>>12u)%5u)-2);
     // Keep both even-sized chips and large asymmetric stones inside the cell.
     let origin=clamp(jittered-size/2,vec2<i32>(0),vec2<i32>(spacing)-size);
@@ -444,7 +444,12 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     if !inside {return base;}
     // Low-frequency abundance changes placement only, never the pixel albedo:
     // groups of stones alternate with quiet gaps instead of uniform sprinkling.
-    let abundance=clamp(0.75+stone_noise(vec2<f32>(tile)*0.29+vec2<f32>(17,43))*1.65,0.08,1.65);
+    let group_noise=stone_noise(vec2<f32>(tile)*0.29+vec2<f32>(17,43));
+    var abundance=clamp(0.75+group_noise*1.65,0.08,1.65);
+    let cluster_threshold=catalog_cut_cluster[min(mat,21u)];
+    if cluster_threshold>0.0 {
+        abundance*=smoothstep(cluster_threshold,cluster_threshold+0.2,group_noise);
+    }
     // Placement and fading belong to the whole stone, never individual pixels.
     let edge_density=1.0-smoothstep(6.0,32.0,rock_face(world_center).distance+1.0);
     let populated=f32(h&255u)/255.0<min(0.95,profile.z*abundance)*edge_density;

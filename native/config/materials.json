@@ -334,6 +334,13 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "cut_texture": {
+        "contrast": 0.3,
+        "scale": 0.2,
+        "coverage": 0.72,
+        "max_size": 3,
+        "cluster_threshold": 0.2
       }
     },
     {

@@ -471,8 +471,19 @@ impl Catalog {
         for id in 0..22 {
             let t = self.definition(id).cut_texture;
             out.push_str(&format!(
-                "vec4<f32>({:?},{:?},{:?},0.0),",
-                t.contrast, t.scale, t.coverage
+                "vec4<f32>({:?},{:?},{:?},{:?}),",
+                t.contrast,
+                t.scale,
+                t.coverage,
+                f32::from(t.max_size)
+            ));
+        }
+        out.push_str(");\n");
+        out.push_str("const catalog_cut_cluster:array<f32,22> = array<f32,22>(");
+        for id in 0..22 {
+            out.push_str(&format!(
+                "{:?},",
+                self.definition(id).cut_texture.cluster_threshold
             ));
         }
         out.push_str(");\n");
