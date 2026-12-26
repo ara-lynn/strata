@@ -91,9 +91,9 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.24,
-        "scale": 0.13,
-        "coverage": 0.3
+        "contrast": 0.55,
+        "scale": 0.125,
+        "coverage": 0.62
       }
     },
     {
@@ -143,9 +143,9 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.28,
-        "scale": 0.13,
-        "coverage": 0.3
+        "contrast": 0.55,
+        "scale": 0.125,
+        "coverage": 0.62
       }
     },
     {
@@ -289,9 +289,9 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.24,
-        "scale": 0.13,
-        "coverage": 0.24
+        "contrast": 0.55,
+        "scale": 0.1,
+        "coverage": 0.46
       }
     },
     {
@@ -341,9 +341,9 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.24,
-        "scale": 0.17,
-        "coverage": 0.24
+        "contrast": 0.55,
+        "scale": 0.125,
+        "coverage": 0.62
       }
     },
     {
@@ -393,9 +393,9 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.24,
-        "scale": 0.13,
-        "coverage": 0.24
+        "contrast": 0.55,
+        "scale": 0.1,
+        "coverage": 0.46
       }
     },
     {
@@ -539,9 +539,9 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.24,
-        "scale": 0.13,
-        "coverage": 0.24
+        "contrast": 0.55,
+        "scale": 0.1,
+        "coverage": 0.46
       }
     },
     {
@@ -638,9 +638,9 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.24,
-        "scale": 0.13,
-        "coverage": 0.24
+        "contrast": 0.55,
+        "scale": 0.1,
+        "coverage": 0.46
       }
     },
     {

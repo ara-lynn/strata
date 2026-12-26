@@ -396,6 +396,32 @@ fn water_refraction(world:vec2<f32>,amount:f32)->vec2<f32> {
     let warp=drift*(0.95+stir)+vec2<f32>(slope*0.65,flow.y*0.006);
     return round(clamp(warp*smoothstep(0.05,0.6,amount),vec2<f32>(-4),vec2<f32>(4)));
 }
+// One jittered, bounded inclusion per candidate cell. Different row offsets
+// hide the grid; the stone stays inside its cell, so no neighbour search is needed.
+fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
+    let spacing=max(5,i32(round(1.0/max(profile.y,0.02))));
+    let row=i32(floor(f32(ip.y)/f32(spacing)));
+    let offset=i32(rock_hash(vec2<i32>(row,97))%u32(spacing));
+    let shifted=ip+vec2<i32>(offset,0);
+    let tile=vec2<i32>(floor(vec2<f32>(shifted)/f32(spacing)));
+    let h=rock_hash(tile+vec2<i32>(i32(mat)*31,73));
+    let local=shifted-tile*spacing;
+    let center=vec2<i32>(spacing/2)+vec2<i32>(i32((h>>8u)%3u)-1,i32((h>>12u)%3u)-1);
+    let radius=vec2<i32>(1+i32((h>>16u)%3u),1+i32((h>>20u)%3u));
+    let q=local-center;
+    let a=abs(q);
+    let inside=all(a<=radius)&&all(local>vec2<i32>(0))&&all(local<vec2<i32>(spacing-1));
+    let corner=a.x==radius.x&&a.y==radius.y&&(h&3u)!=0u;
+    let populated=f32(h&255u)/255.0<profile.z;
+    let base=palette(mat)*0.74;
+    if !populated||!inside||corner {return base;}
+    let variation=f32((h>>24u)&3u)/3.0;
+    var stone=mix(palette(mat),vec3<f32>(0.39,0.43,0.49),0.38)*(1.0+profile.x*(0.65+variation));
+    // A restrained one-pixel bevel belongs to the stone, not to random grain.
+    if q.y== -radius.y {stone*=1.12;}
+    if q.y==radius.y||q.x==radius.x {stone*=0.78;}
+    return stone;
+}
 @fragment fn fragment(in:VertexOut)->ScenePixel {
     // Integer-sized virtual pixels with letterboxing; never stretch to a fractional scale.
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
@@ -434,17 +460,11 @@ fn water_refraction(world:vec2<f32>,amount:f32)->vec2<f32> {
                 if m==12u {color=mix(vec3<f32>(0.37,0.57,0.21),vec3<f32>(0.16,0.29,0.14),f32(d)/4.0)*(0.85+hash(ip)*0.2);break;}
                 if m==0u||m==2u{break;}}
         }
-        // Quantised world-space chips: clustered dark/light art pixels, not
-        // smooth screen noise or a repeating tile. Lit by the existing sources.
+        // Discrete embedded stones on a quiet matrix; no fine grain overlay.
         let texture=catalog_cut_texture[min(data.r,21u)];
         if texture.x>0.0&&depth>0.0 {
-            let cluster_noise=stone_noise(world*texture.y+vec2<f32>(31.7,19.3));
-            let grain=f32(rock_hash(ip+vec2<i32>(17,43))&255u)/255.0;
-            let mottled=cluster_noise*0.65+(grain-0.5)*0.55;
-            let dark=mottled<(-0.32+texture.z*0.65);
-            let bright=mottled>0.30;
-            let chip=select(select(0.0,texture.x*0.65,bright),-texture.x,dark);
-            color*=1.0+chip*depth;
+            color=mix(color,cut_stone_albedo(data.r,ip,texture),depth);
+            normal=normalize(mix(normal,vec3<f32>(face.normal*edge,0.85),depth));
         }
         var illumination=relief_light(world,normal,false,edge*depth,0.0);
         if rocky||data.r==10u {
