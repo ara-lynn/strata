@@ -104,6 +104,8 @@ pub struct ObjectFile {
     pub wolf: crate::kikimora::Settings,
     #[serde(default = "crate::raven::settings")]
     pub raven: crate::kikimora::Settings,
+    #[serde(default = "crate::magpie::settings")]
+    pub magpie: crate::kikimora::Settings,
 
     #[serde(default)]
     pub insects: crate::insects::Settings,
@@ -121,6 +123,7 @@ pub struct Catalog {
     pub hare: crate::kikimora::Settings,
     pub wolf: crate::kikimora::Settings,
     pub raven: crate::kikimora::Settings,
+    pub magpie: crate::kikimora::Settings,
 
     pub insects: crate::insects::Settings,
     pub materials: Vec<MaterialDef>,
@@ -156,6 +159,10 @@ impl Catalog {
         ensure!(
             o.raven.valid() && o.raven.damage == 0.0,
             "invalid peaceful raven settings"
+        );
+        ensure!(
+            o.magpie.valid() && o.magpie.damage == 0.0,
+            "invalid peaceful magpie settings"
         );
         ensure!(
             o.wolf.valid() && o.wolf.lunge_speed > 0.0,
@@ -380,6 +387,7 @@ impl Catalog {
             hare: o.hare,
             wolf: o.wolf,
             raven: o.raven,
+            magpie: o.magpie,
         })
     }
     pub fn load(dir: &Path) -> Result<Self> {

@@ -69,6 +69,7 @@ fn wildlife_atlases_preserve_source_frames() {
         (strata_native::hare::atlas(), 16, 16),
         (strata_native::wolf::atlas(), 32, 20),
         (strata_native::raven::atlas(), 18, 18),
+        (strata_native::magpie::atlas(), 24, 18),
     ] {
         assert_eq!(atlas.len(), 28 * w * h);
         for frame in atlas.chunks(w * h) {
@@ -144,104 +145,108 @@ fn wolves_bite_during_a_leap_once_per_attack() {
 }
 #[test]
 fn raven_flies_then_perches_on_a_rock_and_flees_from_player() {
-    use strata_native::{fracture::Raster, outcrops::RockPlane};
-    let (w, mut physics, mut p) = arena();
-    let id = physics
-        .make_outcrop(
-            Raster {
-                width: 24,
-                height: 8,
-                origin: [170, 172],
-                cells: vec![2; 192],
-                colors: Vec::new(),
-                trunk: Vec::new(),
-            },
-            RockPlane::Actor,
-            true,
-        )
-        .unwrap();
-    let mut k = Kikimoras::default();
-    k.spawn_kind(Kind::Raven, [182.0, 145.0]);
-    for n in 1..=210 {
-        quiet_tick(&mut k, &w, &mut physics, &mut p, n);
+    for kind in [Kind::Raven, Kind::Magpie] {
+        use strata_native::{fracture::Raster, outcrops::RockPlane};
+        let (w, mut physics, mut p) = arena();
+        let id = physics
+            .make_outcrop(
+                Raster {
+                    width: 24,
+                    height: 8,
+                    origin: [170, 172],
+                    cells: vec![2; 192],
+                    colors: Vec::new(),
+                    trunk: Vec::new(),
+                },
+                RockPlane::Actor,
+                true,
+            )
+            .unwrap();
+        let mut k = Kikimoras::default();
+        k.spawn_kind(kind, [182.0, 145.0]);
+        for n in 1..=210 {
+            quiet_tick(&mut k, &w, &mut physics, &mut p, n);
+        }
+        let e = &k.entities[0];
+        assert!(
+            e.flight.as_ref().unwrap().landed,
+            "raven never landed: {:?}",
+            e.position
+        );
+        assert!(
+            matches!(e.flight.as_ref().unwrap().perch,Some(strata_native::raven::Perch::Body{id:pid,..}) if pid==id)
+        );
+        assert!((e.position[1] + 6.0 - 172.0).abs() < 1.0);
+        assert_eq!(e.mode, Mode::Rest);
+        p.x = e.position[0] - 12.0;
+        k.before_physics(&w, &mut physics, Some(&p), [0.0; 2], 211, 1.0 / 60.0);
+        assert!(!k.entities[0].flight.as_ref().unwrap().landed);
+        assert_eq!(k.entities[0].mode, Mode::Walk);
     }
-    let e = &k.entities[0];
-    assert!(
-        e.flight.as_ref().unwrap().landed,
-        "raven never landed: {:?}",
-        e.position
-    );
-    assert!(
-        matches!(e.flight.as_ref().unwrap().perch,Some(strata_native::raven::Perch::Body{id:pid,..}) if pid==id)
-    );
-    assert!((e.position[1] + 6.0 - 172.0).abs() < 1.0);
-    assert_eq!(e.mode, Mode::Rest);
-    p.x = e.position[0] - 12.0;
-    k.before_physics(&w, &mut physics, Some(&p), [0.0; 2], 211, 1.0 / 60.0);
-    assert!(!k.entities[0].flight.as_ref().unwrap().landed);
-    assert_eq!(k.entities[0].mode, Mode::Walk);
 }
 #[test]
 fn raven_attaches_to_tree_skeleton_and_takes_off_when_branch_breaks() {
-    use strata_native::fracture::Raster;
-    let (w, mut physics, mut p) = arena();
-    let mut r = Raster {
-        width: 50,
-        height: 80,
-        origin: [170, 100],
-        cells: vec![0; 4000],
-        colors: Vec::new(),
-        trunk: Vec::new(),
-    };
-    for y in 0..80 {
-        for x in 24..28 {
-            r.cells[y * 50 + x] = 8;
+    for kind in [Kind::Raven, Kind::Magpie] {
+        use strata_native::fracture::Raster;
+        let (w, mut physics, mut p) = arena();
+        let mut r = Raster {
+            width: 50,
+            height: 80,
+            origin: [170, 100],
+            cells: vec![0; 4000],
+            colors: Vec::new(),
+            trunk: Vec::new(),
+        };
+        for y in 0..80 {
+            for x in 24..28 {
+                r.cells[y * 50 + x] = 8;
+            }
         }
-    }
-    for y in 30..33 {
-        for x in 3..47 {
-            r.cells[y * 50 + x] = 8;
+        for y in 30..33 {
+            for x in 3..47 {
+                r.cells[y * 50 + x] = 8;
+            }
         }
-    }
-    let id = physics.make_tree(r, [195.0, 179.0], false).unwrap();
-    let low = strata_native::raven::choose_perch(&w, &physics, [150.0, 175.0], None).unwrap();
-    if let strata_native::raven::Perch::Body { local, .. } = low {
-        let prop = physics.props.iter().find(|p| p.id == id).unwrap();
-        let r = prop.raster.as_ref().unwrap();
-        let x = (local[0] + prop.size[0] * 0.5).floor() as usize;
-        let y = (local[1] + prop.size[1] * 0.5).floor() as usize;
-        assert!(
-            y == 0 || matches!(r.cells[(y - 1) * r.width + x], 0 | 14),
-            "raven selected an interior trunk pixel"
-        );
-    }
+        let id = physics.make_tree(r, [195.0, 179.0], false).unwrap();
+        let low = strata_native::raven::choose_perch(&w, &physics, [150.0, 175.0], None).unwrap();
+        if let strata_native::raven::Perch::Body { local, .. } = low {
+            let prop = physics.props.iter().find(|p| p.id == id).unwrap();
+            let r = prop.raster.as_ref().unwrap();
+            let x = (local[0] + prop.size[0] * 0.5).floor() as usize;
+            let y = (local[1] + prop.size[1] * 0.5).floor() as usize;
+            assert!(
+                y == 0 || matches!(r.cells[(y - 1) * r.width + x], 0 | 14),
+                "raven selected an interior trunk pixel"
+            );
+        }
 
-    let perch = strata_native::raven::choose_perch(&w, &physics, [150.0, 80.0], None).unwrap();
-    assert!(matches!(perch,strata_native::raven::Perch::Body{id:pid,..} if pid==id));
-    let point = perch.point(&w, &physics).unwrap();
-    let mut k = Kikimoras::default();
-    k.spawn_kind(Kind::Raven, [point[0], point[1] - 6.2]);
-    let f = k.entities[0].flight.as_mut().unwrap();
-    f.perch = Some(perch.clone());
-    f.landed = true;
-    f.rest = 5.0;
-    quiet_tick(&mut k, &w, &mut physics, &mut p, 1);
-    let prop = physics.props.iter_mut().find(|p| p.id == id).unwrap();
-    let rig = prop.skeleton.as_mut().unwrap();
-    rig.bones[0].angle = 0.12;
-    rig.pose();
-    let moved = perch.point(&w, &physics).unwrap();
-    quiet_tick(&mut k, &w, &mut physics, &mut p, 2);
-    assert!((k.entities[0].position[0] - moved[0]).abs() < 1.0);
-    if let strata_native::raven::Perch::Body { local, .. } = perch {
+        let perch = strata_native::raven::choose_perch(&w, &physics, [150.0, 80.0], None).unwrap();
+        assert!(matches!(perch,strata_native::raven::Perch::Body{id:pid,..} if pid==id));
+        let point = perch.point(&w, &physics).unwrap();
+        let mut k = Kikimoras::default();
+        k.spawn_kind(kind, [point[0], point[1] - 6.2]);
+        let f = k.entities[0].flight.as_mut().unwrap();
+        f.perch = Some(perch.clone());
+        f.landed = true;
+        f.rest = 5.0;
+        quiet_tick(&mut k, &w, &mut physics, &mut p, 1);
         let prop = physics.props.iter_mut().find(|p| p.id == id).unwrap();
-        let r = prop.raster.as_mut().unwrap();
-        let x = (local[0] + prop.size[0] * 0.5).floor() as usize;
-        let y = (local[1] + prop.size[1] * 0.5).floor() as usize;
-        r.cells[y * r.width + x] = 0;
+        let rig = prop.skeleton.as_mut().unwrap();
+        rig.bones[0].angle = 0.12;
+        rig.pose();
+        let moved = perch.point(&w, &physics).unwrap();
+        quiet_tick(&mut k, &w, &mut physics, &mut p, 2);
+        assert!((k.entities[0].position[0] - moved[0]).abs() < 1.0);
+        if let strata_native::raven::Perch::Body { local, .. } = perch {
+            let prop = physics.props.iter_mut().find(|p| p.id == id).unwrap();
+            let r = prop.raster.as_mut().unwrap();
+            let x = (local[0] + prop.size[0] * 0.5).floor() as usize;
+            let y = (local[1] + prop.size[1] * 0.5).floor() as usize;
+            r.cells[y * r.width + x] = 0;
+        }
+        quiet_tick(&mut k, &w, &mut physics, &mut p, 3);
+        assert!(!k.entities[0].flight.as_ref().unwrap().landed);
     }
-    quiet_tick(&mut k, &w, &mut physics, &mut p, 3);
-    assert!(!k.entities[0].flight.as_ref().unwrap().landed);
 }
 #[test]
 fn mixed_wildlife_save_restores_pack_and_perch_state_and_legacy_defaults() {
@@ -321,6 +326,7 @@ fn automatic_wolves_form_one_pack_in_an_old_region() {
         &mut k.poludnitsa_generated,
         &mut k.hare_generated,
         &mut k.raven_generated,
+        &mut k.magpie_generated,
     ] {
         set.insert(4);
     }
@@ -362,113 +368,172 @@ fn starting_region_has_one_hostile_and_keeps_peaceful_wildlife() {
 
 #[test]
 fn raven_hides_in_canopy_then_bursts_out_with_spring_and_leaf_impulses() {
-    use strata_native::{fracture::Raster, raven::Perch};
-    let (w, mut physics, mut player) = arena();
-    let mut r = Raster {
-        width: 50,
-        height: 80,
-        origin: [170, 100],
-        cells: vec![0; 4000],
-        colors: Vec::new(),
-        trunk: Vec::new(),
-    };
-    for y in 4..35 {
-        for x in 4..46 {
-            r.cells[y * 50 + x] = 14;
+    for kind in [Kind::Raven, Kind::Magpie] {
+        use strata_native::{fracture::Raster, raven::Perch};
+        let (w, mut physics, mut player) = arena();
+        let mut r = Raster {
+            width: 50,
+            height: 80,
+            origin: [170, 100],
+            cells: vec![0; 4000],
+            colors: Vec::new(),
+            trunk: Vec::new(),
+        };
+        for y in 4..35 {
+            for x in 4..46 {
+                r.cells[y * 50 + x] = 14;
+            }
         }
-    }
-    for y in 0..80 {
-        for x in 24..28 {
-            r.cells[y * 50 + x] = 8;
+        for y in 0..80 {
+            for x in 24..28 {
+                r.cells[y * 50 + x] = 8;
+            }
         }
-    }
-    for y in 30..33 {
-        for x in 3..47 {
-            r.cells[y * 50 + x] = 8;
+        for y in 30..33 {
+            for x in 3..47 {
+                r.cells[y * 50 + x] = 8;
+            }
         }
+        let id = physics.make_tree(r, [195.0, 179.0], false).unwrap();
+        let perch = strata_native::raven::choose_perch(&w, &physics, [150.0, 110.0], None).unwrap();
+        assert!(matches!(perch, Perch::Canopy { id: pid, .. } if pid == id));
+        let point = perch.point(&w, &physics).unwrap();
+        let mut k = Kikimoras::default();
+        k.spawn_kind(kind, [point[0], point[1] - 6.2]);
+        k.entities[0].flight.as_mut().unwrap().perch = Some(perch);
+        quiet_tick(&mut k, &w, &mut physics, &mut player, 1);
+        assert!(k.entities[0].flight.as_ref().unwrap().landed);
+        assert_eq!(k.entities[0].opacity(), 0.0);
+        assert!(!physics.released_pixels.is_empty());
+        assert!(physics.released_pixels.len() <= 9);
+        let rig = physics
+            .props
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .skeleton
+            .as_ref()
+            .unwrap();
+        assert!(rig.bones.iter().any(|b| b.velocity.abs() > 0.1));
+        let snapshot = serde_json::to_string(&k).unwrap();
+        let restored: Kikimoras = serde_json::from_str(&snapshot).unwrap();
+        assert!(restored.valid());
+        assert!(matches!(
+            restored.entities[0].flight.as_ref().unwrap().perch,
+            Some(Perch::Canopy { .. })
+        ));
+        physics.released_pixels.clear();
+        quiet_tick(&mut k, &w, &mut physics, &mut player, 2);
+        assert!(
+            physics.released_pixels.is_empty(),
+            "rest must not shed continuously"
+        );
+        player.x = k.entities[0].position[0] - 10.0;
+        k.before_physics(&w, &mut physics, Some(&player), [0.0; 2], 3, 1.0 / 60.0);
+        let bird = &k.entities[0];
+        assert!(!bird.flight.as_ref().unwrap().landed);
+        assert!(bird.flight.as_ref().unwrap().burst > 0.4);
+        assert_eq!(bird.opacity(), 1.0);
+        assert!(!physics.released_pixels.is_empty());
+        assert!(physics.released_pixels.len() <= 14);
+        let count = physics.released_pixels.len();
+        for n in 4..8 {
+            quiet_tick(&mut k, &w, &mut physics, &mut player, n);
+        }
+        assert_eq!(
+            physics.released_pixels.len(),
+            count,
+            "departure impulse fires once"
+        );
+        assert!(k.entities[0].velocity[0].abs() > 65.0);
+        let mut timed: Kikimoras = serde_json::from_str(&snapshot).unwrap();
+        timed.entities[0].flight.as_mut().unwrap().rest = 0.001;
+        quiet_tick(&mut timed, &w, &mut physics, &mut player, 8);
+        assert!(!timed.entities[0].flight.as_ref().unwrap().landed);
+        assert!(timed.entities[0].flight.as_ref().unwrap().burst > 0.4);
+        let mut legacy: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+        legacy["entities"][0]["flight"]
+            .as_object_mut()
+            .unwrap()
+            .remove("burst");
+        assert!(serde_json::from_value::<Kikimoras>(legacy).unwrap().valid());
+        // An absent crown must never retain an invisible bird.
+        let prop = physics.props.iter_mut().find(|p| p.id == id).unwrap();
+        prop.raster
+            .as_mut()
+            .unwrap()
+            .cells
+            .iter_mut()
+            .filter(|c| **c == 14)
+            .for_each(|c| *c = 0);
+        let perch: Kikimoras = serde_json::from_str(&snapshot).unwrap();
+        assert!(
+            perch.entities[0]
+                .flight
+                .as_ref()
+                .unwrap()
+                .perch
+                .as_ref()
+                .unwrap()
+                .point(&w, &physics)
+                .is_none()
+        );
     }
-    let id = physics.make_tree(r, [195.0, 179.0], false).unwrap();
-    let perch = strata_native::raven::choose_perch(&w, &physics, [150.0, 110.0], None).unwrap();
-    assert!(matches!(perch, Perch::Canopy { id: pid, .. } if pid == id));
-    let point = perch.point(&w, &physics).unwrap();
+}
+
+#[test]
+fn birds_have_fast_level_flight_and_magpies_populate_old_maps_once() {
+    for kind in [Kind::Raven, Kind::Magpie] {
+        let (w, mut physics, mut player) = arena();
+        let mut k = Kikimoras::default();
+        k.spawn_kind(kind, [170.0, 100.0]);
+        let f = k.entities[0].flight.as_mut().unwrap();
+        f.target = [350.0, 100.0];
+        f.search_in = 9.0;
+        for n in 1..=30 {
+            quiet_tick(&mut k, &w, &mut physics, &mut player, n);
+        }
+        assert!(k.entities[0].velocity[0] > 75.0, "slow bird: {:?}", kind);
+        assert!(k.entities[0].position[0] > 195.0);
+        assert_eq!(kind.settings().damage, 0.0);
+    }
+    let mut w = World::new(137);
+    for x in (0..512).step_by(32) {
+        w.bootstrap(x, w.terrain.surface(x) - 10);
+    }
+    let y = w.terrain.surface(400);
+    let physics = Physics::new(20.0, y as f32 - 19.0);
     let mut k = Kikimoras::default();
-    k.spawn_kind(Kind::Raven, [point[0], point[1] - 6.2]);
-    k.entities[0].flight.as_mut().unwrap().perch = Some(perch);
-    quiet_tick(&mut k, &w, &mut physics, &mut player, 1);
-    assert!(k.entities[0].flight.as_ref().unwrap().landed);
-    assert_eq!(k.entities[0].opacity(), 0.0);
-    assert!(!physics.released_pixels.is_empty());
-    assert!(physics.released_pixels.len() <= 9);
-    let rig = physics
-        .props
-        .iter()
-        .find(|p| p.id == id)
-        .unwrap()
-        .skeleton
-        .as_ref()
-        .unwrap();
-    assert!(rig.bones.iter().any(|b| b.velocity.abs() > 0.1));
-    let snapshot = serde_json::to_string(&k).unwrap();
-    let restored: Kikimoras = serde_json::from_str(&snapshot).unwrap();
-    assert!(restored.valid());
-    assert!(matches!(
-        restored.entities[0].flight.as_ref().unwrap().perch,
-        Some(Perch::Canopy { .. })
-    ));
-    physics.released_pixels.clear();
-    quiet_tick(&mut k, &w, &mut physics, &mut player, 2);
-    assert!(
-        physics.released_pixels.is_empty(),
-        "rest must not shed continuously"
-    );
-    player.x = k.entities[0].position[0] - 10.0;
-    k.before_physics(&w, &mut physics, Some(&player), [0.0; 2], 3, 1.0 / 60.0);
-    let bird = &k.entities[0];
-    assert!(!bird.flight.as_ref().unwrap().landed);
-    assert!(bird.flight.as_ref().unwrap().burst > 0.4);
-    assert_eq!(bird.opacity(), 1.0);
-    assert!(!physics.released_pixels.is_empty());
-    assert!(physics.released_pixels.len() <= 14);
-    let count = physics.released_pixels.len();
-    for n in 4..8 {
-        quiet_tick(&mut k, &w, &mut physics, &mut player, n);
+    for set in [
+        &mut k.generated,
+        &mut k.leshy_generated,
+        &mut k.fox_generated,
+        &mut k.poludnitsa_generated,
+        &mut k.hare_generated,
+        &mut k.wolf_generated,
+        &mut k.raven_generated,
+    ] {
+        set.insert(0);
     }
+    k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
+    assert_eq!(k.entities.len(), 1);
+    assert_eq!(k.entities[0].kind, Kind::Magpie);
+    let saved = serde_json::to_string(&k).unwrap();
+    let mut loaded: Kikimoras = serde_json::from_str(&saved).unwrap();
+    assert!(loaded.valid());
+    loaded.populate(&w, &physics, [0.0, y as f32 - 170.0]);
+    assert_eq!(loaded.entities.len(), 1);
+    use strata_native::catalog::{Catalog, MATERIALS_JSON, OBJECTS_JSON};
+    let mut cfg: serde_json::Value = serde_json::from_str(OBJECTS_JSON).unwrap();
+    cfg.as_object_mut().unwrap().remove("magpie");
     assert_eq!(
-        physics.released_pixels.len(),
-        count,
-        "departure impulse fires once"
-    );
-    assert!(k.entities[0].velocity[0].abs() > 65.0);
-    let mut timed: Kikimoras = serde_json::from_str(&snapshot).unwrap();
-    timed.entities[0].flight.as_mut().unwrap().rest = 0.001;
-    quiet_tick(&mut timed, &w, &mut physics, &mut player, 8);
-    assert!(!timed.entities[0].flight.as_ref().unwrap().landed);
-    assert!(timed.entities[0].flight.as_ref().unwrap().burst > 0.4);
-    let mut legacy: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
-    legacy["entities"][0]["flight"]
-        .as_object_mut()
-        .unwrap()
-        .remove("burst");
-    assert!(serde_json::from_value::<Kikimoras>(legacy).unwrap().valid());
-    // An absent crown must never retain an invisible bird.
-    let prop = physics.props.iter_mut().find(|p| p.id == id).unwrap();
-    prop.raster
-        .as_mut()
-        .unwrap()
-        .cells
-        .iter_mut()
-        .filter(|c| **c == 14)
-        .for_each(|c| *c = 0);
-    let perch: Kikimoras = serde_json::from_str(&snapshot).unwrap();
-    assert!(
-        perch.entities[0]
-            .flight
-            .as_ref()
+        Catalog::parse(MATERIALS_JSON, &cfg.to_string())
             .unwrap()
-            .perch
-            .as_ref()
-            .unwrap()
-            .point(&w, &physics)
-            .is_none()
+            .magpie
+            .speed,
+        96.0
     );
+    cfg["magpie"] = serde_json::to_value(strata_native::magpie::settings()).unwrap();
+    cfg["magpie"]["damage"] = 1.0.into();
+    assert!(Catalog::parse(MATERIALS_JSON, &cfg.to_string()).is_err());
 }

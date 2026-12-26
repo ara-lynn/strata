@@ -102,3 +102,5 @@ pub mod hare;
 pub mod wolf;
 
 pub mod raven;
+
+pub mod magpie;

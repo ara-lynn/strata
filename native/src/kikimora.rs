@@ -64,7 +64,7 @@ impl Settings {
         .into_iter()
         .all(f32::is_finite)
             && (1.0..=1000.0).contains(&self.health)
-            && (1.0..=70.0).contains(&self.speed)
+            && (1.0..=140.0).contains(&self.speed)
             && (32.0..=300.0).contains(&self.notice_radius)
             && (0.0..=100.0).contains(&self.damage)
             && (0.5..=5.0).contains(&self.attack_cooldown)
@@ -83,16 +83,20 @@ pub enum Kind {
     Hare,
     Wolf,
     Raven,
+    Magpie,
 }
 impl Kind {
     pub fn peaceful(self) -> bool {
-        matches!(self, Self::Fox | Self::Hare | Self::Raven)
+        matches!(self, Self::Fox | Self::Hare | Self::Raven | Self::Magpie)
+    }
+    pub fn bird(self) -> bool {
+        matches!(self, Self::Raven | Self::Magpie)
     }
     pub fn leaps(self) -> bool {
         matches!(self, Self::Poludnitsa | Self::Wolf)
     }
     pub fn horizontal(self) -> bool {
-        matches!(self, Self::Fox | Self::Wolf | Self::Raven)
+        matches!(self, Self::Fox | Self::Wolf | Self::Raven | Self::Magpie)
     }
     pub fn foot_adjust(self, frame: u32) -> u8 {
         match self {
@@ -101,6 +105,7 @@ impl Kind {
             Self::Hare => crate::hare::FOOT_ADJUST[frame as usize],
             Self::Wolf => crate::wolf::FOOT_ADJUST[frame as usize],
             Self::Raven => crate::raven::FOOT_ADJUST[frame as usize],
+            Self::Magpie => crate::magpie::FOOT_ADJUST[frame as usize],
             _ => 0,
         }
     }
@@ -112,7 +117,7 @@ impl Kind {
             Self::Poludnitsa => 30.0,
             Self::Hare => 9.0,
             Self::Wolf => 12.0,
-            Self::Raven => 6.0,
+            Self::Raven | Self::Magpie => 6.0,
         }
     }
     pub fn half(self) -> f32 {
@@ -123,7 +128,7 @@ impl Kind {
             Self::Poludnitsa => 6.0,
             Self::Hare => 3.0,
             Self::Wolf => 10.0,
-            Self::Raven => 4.0,
+            Self::Raven | Self::Magpie => 4.0,
         }
     }
     pub fn corpse_half(self) -> f32 {
@@ -138,6 +143,7 @@ impl Kind {
             Self::Hare => &c.hare,
             Self::Wolf => &c.wolf,
             Self::Raven => &c.raven,
+            Self::Magpie => &c.magpie,
             Self::Kikimora => &c.kikimora,
         }
     }
@@ -149,6 +155,7 @@ impl Kind {
             Self::Hare => [16, 16],
             Self::Wolf => [32, 20],
             Self::Raven => [18, 18],
+            Self::Magpie => [24, 18],
             Self::Kikimora => [20, 28],
         }
     }
@@ -207,9 +214,12 @@ impl Enemy {
             Mode::Walk => (
                 0,
                 8,
-                if matches!(self.kind, Kind::Fox | Kind::Wolf | Kind::Hare | Kind::Raven) {
-                    if self.alert > 0.0 || self.kind == Kind::Raven {
-                        10.0
+                if matches!(
+                    self.kind,
+                    Kind::Fox | Kind::Wolf | Kind::Hare | Kind::Raven | Kind::Magpie
+                ) {
+                    if self.alert > 0.0 || self.kind.bird() {
+                        if self.kind.bird() { 14.0 } else { 10.0 }
                     } else {
                         6.0
                     }
@@ -296,6 +306,7 @@ pub struct Kikimoras {
     pub hare_generated: BTreeSet<i32>,
     pub wolf_generated: BTreeSet<i32>,
     pub raven_generated: BTreeSet<i32>,
+    pub magpie_generated: BTreeSet<i32>,
     next_id: u32,
     #[serde(skip)]
     active: Vec<Active>,
@@ -330,7 +341,7 @@ impl Kikimoras {
             kind,
             shattered: false,
             pack: 0,
-            flight: if kind == Kind::Raven {
+            flight: if kind.bird() {
                 Some(crate::raven::Flight::new(position))
             } else {
                 None
@@ -370,6 +381,7 @@ impl Kikimoras {
                 .chain(&self.hare_generated)
                 .chain(&self.wolf_generated)
                 .chain(&self.raven_generated)
+                .chain(&self.magpie_generated)
                 .all(|s| (0..32).contains(s))
             && self.entities.iter().all(|e| {
                 e.id > 0
@@ -396,9 +408,7 @@ impl Kikimoras {
                             && p.into_iter().all(f32::is_finite)
                             && (p[0] - e.position[0]).hypot(p[1] - e.position[1]) < 64.0
                     })
-                    && e.flight
-                        .as_ref()
-                        .is_none_or(|f| e.kind == Kind::Raven && f.valid())
+                    && e.flight.as_ref().is_none_or(|f| e.kind.bird() && f.valid())
                     && e.health >= 0.0
                     && e.health <= 1000.0
                     && e.age >= 0.0
@@ -422,6 +432,7 @@ impl Kikimoras {
                 Kind::Hare,
                 Kind::Wolf,
                 Kind::Raven,
+                Kind::Magpie,
             ] {
                 let generated = match kind {
                     Kind::Kikimora => &mut self.generated,
@@ -431,6 +442,7 @@ impl Kikimoras {
                     Kind::Hare => &mut self.hare_generated,
                     Kind::Wolf => &mut self.wolf_generated,
                     Kind::Raven => &mut self.raven_generated,
+                    Kind::Magpie => &mut self.magpie_generated,
                 };
                 if generated.contains(&section) {
                     continue;
@@ -443,13 +455,14 @@ impl Kikimoras {
                     Kind::Hare => 20,
                     Kind::Wolf => 250,
                     Kind::Raven => 300,
+                    Kind::Magpie => 390,
                 };
                 let x = section * 512 + base + (noise.hash(section, 11) % 40) as i32;
                 let surface = world.terrain.surface(x);
                 if (surface as f32) < camera[1] - 32.0
                     || (surface as f32) > camera[1] + 330.0
                     || !world.chunks.contains_key(
-                        &World::location(x, surface - if kind == Kind::Raven { 55 } else { 22 }).0,
+                        &World::location(x, surface - if kind.bird() { 55 } else { 22 }).0,
                     )
                 {
                     continue;
@@ -463,11 +476,12 @@ impl Kikimoras {
                 if kind == Kind::Wolf && !(section as u32).is_multiple_of(4)
                     || kind == Kind::Hare && !(section as u32).is_multiple_of(2)
                     || kind == Kind::Raven && section != 0 && (section as u32).is_multiple_of(2)
+                    || kind == Kind::Magpie && section != 0 && !(section as u32).is_multiple_of(2)
                 {
                     continue;
                 }
                 if section != 0
-                    && !matches!(kind, Kind::Wolf | Kind::Hare | Kind::Raven)
+                    && !matches!(kind, Kind::Wolf | Kind::Hare | Kind::Raven | Kind::Magpie)
                     && noise
                         .hash(
                             section,
@@ -491,9 +505,9 @@ impl Kikimoras {
                 for member in members {
                     for offset in [0, 16, -16, 32, -32] {
                         let x = x + member + offset;
-                        if kind != Kind::Raven
+                        if !kind.bird()
                             && self.entities.iter().any(|e| {
-                                e.kind != Kind::Raven
+                                !e.kind.bird()
                                     && (e.position[0] - x as f32).abs()
                                         < if kind == Kind::Wolf
                                             && e.kind == Kind::Wolf
@@ -515,9 +529,8 @@ impl Kikimoras {
                         }) else {
                             continue;
                         };
-                        let top =
-                            floor - kind.height() as i32 - if kind == Kind::Raven { 46 } else { 1 };
-                        let end = if kind == Kind::Raven {
+                        let top = floor - kind.height() as i32 - if kind.bird() { 46 } else { 1 };
+                        let end = if kind.bird() {
                             top + kind.height() as i32
                         } else {
                             floor
@@ -799,7 +812,7 @@ impl Kikimoras {
                     Kind::Poludnitsa => 50.0,
                     Kind::Hare => 4.0,
                     Kind::Wolf => 42.0,
-                    Kind::Raven => 1.0,
+                    Kind::Raven | Kind::Magpie => 1.0,
                     Kind::Kikimora => 55.0,
                 })
                 .friction(0.0)
@@ -871,7 +884,7 @@ impl Kikimoras {
                     continue;
                 }
             }
-            if e.kind == Kind::Raven {
+            if e.kind.bird() {
                 crate::raven::step(e, world, physics, handle, player, dt);
                 continue;
             }

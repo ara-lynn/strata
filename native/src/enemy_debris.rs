@@ -26,6 +26,7 @@ impl Burst {
             crate::kikimora::Kind::Hare => crate::hare::atlas(),
             crate::kikimora::Kind::Wolf => crate::wolf::atlas(),
             crate::kikimora::Kind::Raven => crate::raven::atlas(),
+            crate::kikimora::Kind::Magpie => crate::magpie::atlas(),
         };
         let [width, height] = self.kind.frame_size();
         let foot = self.kind.foot_adjust(self.frame) as i32;

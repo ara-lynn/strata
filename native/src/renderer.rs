@@ -206,6 +206,7 @@ impl Renderer {
         actor_pixels.extend(strata_native::hare::atlas());
         actor_pixels.extend(strata_native::wolf::atlas());
         actor_pixels.extend(strata_native::raven::atlas());
+        actor_pixels.extend(strata_native::magpie::atlas());
         let actor = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Guide pixel actor atlas"),
             contents: bytemuck::cast_slice(&actor_pixels),

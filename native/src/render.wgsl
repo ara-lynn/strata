@@ -490,9 +490,9 @@ if !tile_reference{break;}}}
     // All actors share this insertion point: after the rear/prop plane and
     // before foreground bodies, building facades and atmospheric fire.
     for(var n=0u;n<u32(p.enemy_info.x);n++) {
-        let e=p.enemies[n];let kind=min(6u,u32(e.data.z));
-        let sizes=array<vec2<i32>,7>(vec2<i32>(20,28),vec2<i32>(28,40),vec2<i32>(22,14),vec2<i32>(28,40),vec2<i32>(16,16),vec2<i32>(32,20),vec2<i32>(18,18));
-        let heights=array<i32,7>(21,32,8,30,9,12,6);let bases=array<u32,7>(0u,15680u,47040u,55664u,87024u,94192u,112112u);
+        let e=p.enemies[n];let kind=min(7u,u32(e.data.z));
+        let sizes=array<vec2<i32>,8>(vec2<i32>(20,28),vec2<i32>(28,40),vec2<i32>(22,14),vec2<i32>(28,40),vec2<i32>(16,16),vec2<i32>(32,20),vec2<i32>(18,18),vec2<i32>(24,18));
+        let heights=array<i32,8>(21,32,8,30,9,12,6,6);let bases=array<u32,8>(0u,15680u,47040u,55664u,87024u,94192u,112112u,121184u);
         let size=sizes[kind];var q=vec2<i32>(world-floor(e.data.xy))+vec2<i32>(size.x/2,size.y-heights[kind]);
         if any(q<vec2<i32>(0))||any(q>=size){continue;}
         let code=u32(e.data.w);let frame=code&31u;if frame>=28u{continue;}

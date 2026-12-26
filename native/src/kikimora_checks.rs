@@ -596,12 +596,13 @@ pub fn run_wildlife() -> Result<()> {
         (Kind::Hare, 171.0, 25),
         (Kind::Wolf, 168.0, 120),
         (Kind::Raven, 160.0, 25),
+        (Kind::Magpie, 160.0, 25),
     ] {
         gpu.reset_world(0);
         let mut s = scene();
         let base = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
         s.enemies.spawn_kind(kind, [170.0, top]);
-        if kind == Kind::Raven {
+        if kind.bird() {
             s.enemies.entities[0].mode = Mode::Rest;
         }
         let day = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
@@ -653,6 +654,7 @@ pub fn run_wildlife() -> Result<()> {
     s.enemies.entities[2].mode = Mode::Walk;
     s.enemies.spawn_kind(Kind::Raven, [350.0, 166.0]);
     s.enemies.entities[3].mode = Mode::Rest;
+    s.enemies.spawn_kind(Kind::Magpie, [315.0, 130.0]);
     let gallery = capture::read_frame(&mut gpu, &mut s, [380.0, 110.0])?;
     capture::write_ppm("/tmp/strata-wildlife.ppm", 800, 600, &gallery)?;
     gpu.reset_world(0);
@@ -822,7 +824,7 @@ pub fn run_wildlife() -> Result<()> {
     let emerging = capture::read_frame(&mut gpu, &mut s, [350.0, 110.0])?;
     capture::write_ppm("/tmp/strata-raven-emerging.ppm", 800, 600, &emerging)?;
     println!(
-        "GPU WILDLIFE PASS: supplied hare/wolf/raven-perched atlases · mirror · light · foreground · hopping hare · cooperative leaping wolves · raven landing · hidden canopy perch · rustling departure"
+        "GPU WILDLIFE PASS: supplied hare/wolf/raven-perched/magpie atlases · mirror · light · foreground · hopping hare · cooperative leaping wolves · raven landing · hidden canopy perch · rustling departure"
     );
     Ok(())
 }

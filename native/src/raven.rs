@@ -15,7 +15,7 @@ pub fn atlas() -> Vec<u32> {
 pub fn settings() -> crate::kikimora::Settings {
     crate::kikimora::Settings {
         health: 20.0,
-        speed: 42.0,
+        speed: 84.0,
         notice_radius: 85.0,
         damage: 0.0,
         attack_cooldown: 1.0,
@@ -440,7 +440,10 @@ pub fn step(
     };
     if !flight.landed {
         if flight.burst > 0.0 {
-            desired = [(flight.target[0] - e.position[0]).signum() * 110.0, -65.0];
+            desired = [
+                (flight.target[0] - e.position[0]).signum() * cfg.speed * 2.0,
+                -cfg.speed * 1.2,
+            ];
         }
         let ahead = [
             e.position[0] + desired[0] * 0.25,
