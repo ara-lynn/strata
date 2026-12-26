@@ -146,8 +146,11 @@ impl Snow {
         false
     }
     pub fn stick(&mut self, id: u32, local: [f32; 2], point: [f32; 2]) -> bool {
+        // Keep one attachment per art-pixel column instead of merging neighbours.
         if let Some(c) = self.caps.iter_mut().find(|c| {
-            c.id == id && (c.local[0] - local[0]).abs() < 1.6 && (c.local[1] - local[1]).abs() < 2.0
+            c.id == id
+                && c.local[0].floor() == local[0].floor()
+                && c.local[1].floor() == local[1].floor()
         }) {
             if c.units < 6 {
                 c.units += 1;
@@ -358,11 +361,9 @@ impl Snow {
                     continue;
                 }
                 for k in 1..=c.units {
-                    for dx in -1..=1 {
-                        let p = [q[0] + dx as f32, q[1] - k as f32];
-                        if visible(p) {
-                            out.push([p[0], p[1], SNOW as f32, 0.0]);
-                        }
+                    let p = [q[0], q[1] - k as f32];
+                    if visible(p) {
+                        out.push([p[0], p[1], SNOW as f32, 0.0]);
                     }
                 }
             }
