@@ -34,6 +34,7 @@ mod reactive_checks;
 mod renderer;
 mod skylight;
 mod snow_checks;
+mod snow_load_checks;
 mod spark_checks;
 mod surface;
 mod surface_checks;
@@ -1244,6 +1245,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--catalog-bench") {
         return frame_bench::catalog_bench();
+    }
+    if std::env::args().any(|a| a == "--snow-load-bench") {
+        return snow_load_checks::run();
     }
     if std::env::args().any(|a| a == "--frame-bench") {
         return frame_bench::run();

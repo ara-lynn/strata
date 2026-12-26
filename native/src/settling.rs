@@ -22,6 +22,27 @@ pub fn support_stamp(world: &World, contacts: &ParticleContacts<'_>, tx: i32, ty
     }
     stamp
 }
+/// A particle phase holds rigid geometry fixed. Deposits invalidate their local
+/// dependency footprint; the next phase resets all cached values.
+#[inline]
+pub(crate) fn grain_support_stamp(
+    world: &World,
+    contacts: &ParticleContacts<'_>,
+    cache: &mut crate::engine::region_cache::RegionCache,
+    position: [f32; 2],
+    reference: bool,
+) -> u64 {
+    let tile = [
+        (position[0].floor() as i32).div_euclid(32),
+        (position[1].floor() as i32).div_euclid(32),
+    ];
+    let load = || support_stamp(world, contacts, tile[0], tile[1]);
+    if reference {
+        load()
+    } else {
+        cache.get(tile, load)
+    }
+}
 #[derive(Default)]
 pub struct TileRest {
     entries: HashMap<(i32, i32), (u64, u64)>,

@@ -159,3 +159,7 @@ CPU: `./native/run.sh test --locked --offline --test snow`. GPU: `./native/run.s
 ### Снегопад на процедурном упавшем дереве
 
 Для регрессии с настоящими снежинками: `./native/run.sh test --locked --offline --test settling generated_fallen_forked_trees_reach_rest_after_snowfall`. Полный sweep восьми вариантов запускается отдельно: `./native/run.sh test --locked --offline --test settling reproduce_generated_fallen_tree_snow_motion -- --ignored --nocapture`. Можно выбрать один случай переменной `STRATA_SNOW_CASE=137:2`; он создаёт `/tmp/strata-snowfall-rest.strata`. После сборки `--settling-test /tmp/strata-snowfall-rest.strata` проверяет его с GPU. [Методика](../research/snowfall-rest-2026-12-26.md).
+
+### Большие сугробы и нагрузка осыпания
+
+`./native/target/debug/strata-native --snow-load-bench` после обычного `./native/run.sh build --locked --offline` измеряет каменный/снежный блок 70000 клеток, 12000 падающих частиц и снежные кроны. Вывод: CPU-шаг, подготовка, ожидание GPU, p50/p95/p99 кадра и контроль состояния. 30 кадров прогрева, 120 измеряемых, без UI/VSync; обычная игра не запускается. Запускайте без параллельной сборки/тестов. [Сцены, результаты и ограничения](../research/snow-load-2026-12-26.md).

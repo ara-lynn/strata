@@ -79,6 +79,9 @@ pub struct Simulation {
     pub weather: crate::weather::Weather,
     grain_rest: crate::settling::GrainRest,
     tile_rest: crate::settling::TileRest,
+    support_cache: crate::engine::region_cache::RegionCache,
+    #[cfg(test)]
+    reference_granular_work: bool,
     pub snow: crate::snow::Snow,
     pub weapon: Weapon,
     pub shots: Vec<Shot>,
@@ -524,6 +527,9 @@ impl Simulation {
             weather: crate::weather::Weather::default(),
             grain_rest: Default::default(),
             tile_rest: Default::default(),
+            support_cache: Default::default(),
+            #[cfg(test)]
+            reference_granular_work: false,
             snow: Default::default(),
             weapon: Weapon::Launcher,
             shots: Vec::new(),
@@ -1284,6 +1290,25 @@ impl Simulation {
         );
         // Only the viewport plus one chunk is active. Offscreen grains retain state.
         let cam = self.camera;
+        #[cfg(test)]
+        let reference_work = self.reference_granular_work;
+        #[cfg(not(test))]
+        let reference_work = false;
+        let cache_origin = [
+            ((cam[0] - 128.0).floor() as i32).div_euclid(32),
+            ((cam[1] - 128.0).floor() as i32).div_euclid(32),
+        ];
+        let cache_end = [
+            ((cam[0] + 528.0).floor() as i32).div_euclid(32),
+            ((cam[1] + 428.0).floor() as i32).div_euclid(32),
+        ];
+        self.support_cache.reset(
+            cache_origin,
+            [
+                (cache_end[0] - cache_origin[0] + 1) as usize,
+                (cache_end[1] - cache_origin[1] + 1) as usize,
+            ],
+        );
         let rates = crate::particle_rates::ParticleRates::new(dt);
         let material_table = crate::catalog::get().material_table();
         let mut i = 0;
@@ -1351,11 +1376,12 @@ impl Simulation {
             }
             let stamp =
                 if g.vx.abs() <= 0.1 && g.vy.abs() <= 0.1 && material_table[g.mat as usize].loose {
-                    crate::settling::support_stamp(
+                    crate::settling::grain_support_stamp(
                         &self.world,
                         &contacts,
-                        (g.x.floor() as i32).div_euclid(32),
-                        (g.y.floor() as i32).div_euclid(32),
+                        &mut self.support_cache,
+                        [g.x, g.y],
+                        reference_work,
                     )
                 } else {
                     0
@@ -1475,11 +1501,12 @@ impl Simulation {
             }
             if rest && !deposited {
                 let stamp = if stamp == 0 {
-                    crate::settling::support_stamp(
+                    crate::settling::grain_support_stamp(
                         &self.world,
                         &contacts,
-                        (g.x.floor() as i32).div_euclid(32),
-                        (g.y.floor() as i32).div_euclid(32),
+                        &mut self.support_cache,
+                        [g.x, g.y],
+                        reference_work,
                     )
                 } else {
                     stamp
@@ -1487,6 +1514,12 @@ impl Simulation {
                 self.grain_rest.observe(g, stamp, self.tick);
             }
             if deposited {
+                // Deposition reaches at most five cells from this particle. Include
+                // the adjacent tile plus the support signature's one-tile halo.
+                let tx = (g.x.floor() as i32).div_euclid(32);
+                let ty = (g.y.floor() as i32).div_euclid(32);
+                self.support_cache
+                    .invalidate([tx - 2, ty - 2], [tx + 2, ty + 2]);
                 self.grains.swap_remove(i);
             } else {
                 i += 1
@@ -1518,12 +1551,16 @@ impl Simulation {
                 }
             }
             let mut materials = [0; 416];
+            let mut below = [0; 416];
             for y in (y0..y0 + 316).rev() {
                 let row = (y.div_euclid(32) - ty0) * nx;
                 if !active[row as usize..(row + nx) as usize].iter().any(|&v| v) {
                     continue;
                 }
                 self.world.material_row(x0, y, &mut materials, 0);
+                // This pass only adds to the lower row. Its occupied cells stay
+                // occupied; removals in the current row update `materials` below.
+                self.world.material_row(x0, y + 1, &mut below, 0);
                 let mut k = 0;
                 while k < 416 {
                     let x = if direction == 1 { x0 + k } else { x0 + 415 - k };
@@ -1547,6 +1584,17 @@ impl Simulation {
                             &mut self.water_pours,
                         )
                     {
+                        materials[(x - x0) as usize] = 0;
+                        continue;
+                    }
+                    let column = (x - x0) as usize;
+                    if !reference_work
+                        && column > 0
+                        && column + 1 < materials.len()
+                        && crate::reactive_liquids::solid_material(materials[column - 1])
+                        && crate::reactive_liquids::solid_material(materials[column + 1])
+                        && crate::reactive_liquids::solid_material(below[column])
+                    {
                         continue;
                     }
                     let period = match mat {
@@ -1568,6 +1616,7 @@ impl Simulation {
                         && self.grains.len() < 24000
                     {
                         self.world.set(x, y, 0);
+                        materials[column] = 0;
                         self.grains.push(Grain {
                             ember: 0.0,
                             burning: 0.0,
@@ -1601,6 +1650,7 @@ impl Simulation {
                         )
                     {
                         self.world.set(x, y, 0);
+                        materials[column] = 0;
                         self.grains.push(Grain {
                             ember: 0.0,
                             burning: 0.0,
@@ -1626,6 +1676,7 @@ impl Simulation {
                             && !contacts.cell_overlap(x + dx, y + 1)
                         {
                             self.world.set(x, y, 0);
+                            materials[column] = 0;
                             self.world.set(x + dx, y + 1, mat);
                             break;
                         }
@@ -1666,6 +1717,86 @@ mod tests {
             s.step(&Input::default(), [0.0, 0.0], 1.0 / 60.0);
         }
         assert_eq!(mass(&s) + report.lost_total(), before);
+    }
+    #[test]
+    fn dense_granular_cache_and_interior_skip_match_the_reference_after_support_edits() {
+        fn scene(mat: u8, reference: bool) -> Simulation {
+            let mut s = Simulation::new(137);
+            s.free_camera = true;
+            s.camera = [0.0; 2];
+            s.wind = 0.0;
+            s.weather.enabled = false;
+            s.snow.enabled = false;
+            s.reference_granular_work = reference;
+            s.world.chunks.clear();
+            s.physics = Physics::new(20.0, 220.0);
+            for cy in 0..3 {
+                for cx in 0..4 {
+                    let mut c = s.world.terrain.generate(cx, cy);
+                    c.cells.fill(0);
+                    c.background.fill(0);
+                    c.water.fill(0.0);
+                    c.anchors.fill(0);
+                    s.world.chunks.insert((cx, cy), c);
+                }
+            }
+            for y in 240..300 {
+                for x in 0..512 {
+                    s.world.set(x, y, 2);
+                }
+            }
+            for y in 170..240 {
+                for x in 96..288 {
+                    s.world.set(x, y, mat);
+                }
+            }
+            s
+        }
+        for mat in [3, 7, 21] {
+            let mut fast = scene(mat, false);
+            let mut reference = scene(mat, true);
+            for frame in 0..96 {
+                if frame == 32 {
+                    for s in [&mut fast, &mut reference] {
+                        for y in 230..246 {
+                            for x in 120..140 {
+                                s.world.set(x, y, 0);
+                            }
+                        }
+                    }
+                }
+                for s in [&mut fast, &mut reference] {
+                    s.step(&Input::default(), [380.0, 100.0], 1.0 / 60.0);
+                }
+                for (&key, c) in &fast.world.chunks {
+                    assert_eq!(
+                        c.cells, reference.world.chunks[&key].cells,
+                        "material={mat} frame={frame} chunk={key:?}"
+                    );
+                }
+                let state = |s: &Simulation| {
+                    s.grains
+                        .iter()
+                        .map(|g| {
+                            (
+                                g.x.to_bits(),
+                                g.y.to_bits(),
+                                g.vx.to_bits(),
+                                g.vy.to_bits(),
+                                g.mat,
+                                g.seed,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    state(&fast),
+                    state(&reference),
+                    "particle mismatch material={mat} frame={frame}"
+                );
+                assert_eq!(fast.water_pours, reference.water_pours);
+            }
+        }
     }
     #[test]
     fn player_lands_and_jump_has_weight() {
