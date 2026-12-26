@@ -398,7 +398,7 @@ fn water_refraction(world:vec2<f32>,amount:f32)->vec2<f32> {
 }
 // One jittered, bounded inclusion per candidate cell. Different row offsets
 // hide the grid; the stone stays inside its cell, so no neighbour search is needed.
-fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>,edge_density:f32)->vec3<f32> {
+fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     let spacing=max(5,i32(round(1.0/max(profile.y,0.02))));
     let row=i32(floor(f32(ip.y)/f32(spacing)));
     let offset=i32(rock_hash(vec2<i32>(row,97))%u32(spacing));
@@ -406,23 +406,37 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>,edge_density:f32)->ve
     let tile=vec2<i32>(floor(vec2<f32>(shifted)/f32(spacing)));
     let h=rock_hash(tile+vec2<i32>(i32(mat)*31,73));
     let local=shifted-tile*spacing;
-    let center=vec2<i32>(spacing/2)+vec2<i32>(i32((h>>8u)%5u)-2,i32((h>>12u)%5u)-2);
-    let radius=vec2<i32>(1+i32((h>>16u)%3u),1+i32((h>>20u)%3u));
+    let radius=min(vec2<i32>(1+i32((h>>16u)%3u),1+i32((h>>20u)%3u)),vec2<i32>((spacing-1)/2));
+    let jittered=vec2<i32>(spacing/2)+vec2<i32>(i32((h>>8u)%5u)-2,i32((h>>12u)%5u)-2);
+    // Fit the whole ellipse into the candidate cell instead of clipping it.
+    let center=clamp(jittered,radius,vec2<i32>(spacing-1)-radius);
+    let world_center=tile*spacing+center-vec2<i32>(offset,0);
     let q=local-center;
     let shape=vec2<f32>(q)/(vec2<f32>(radius)+vec2<f32>(0.35));
-    let inside=dot(shape,shape)<=1.0&&all(local>vec2<i32>(0))&&all(local<vec2<i32>(spacing-1));
+    let inside=dot(shape,shape)<=1.0;
+    let base=palette(mat)*0.74;
+    if !inside {return base;}
     // Low-frequency abundance changes placement only, never the pixel albedo:
     // groups of stones alternate with quiet gaps instead of uniform sprinkling.
     let abundance=clamp(0.75+stone_noise(vec2<f32>(tile)*0.29+vec2<f32>(17,43))*1.65,0.08,1.65);
+    // Placement and fading belong to the whole stone, never individual pixels.
+    let edge_density=1.0-smoothstep(6.0,32.0,rock_face(world_center).distance+1.0);
     let populated=f32(h&255u)/255.0<min(0.95,profile.z*abundance)*edge_density;
-    let base=palette(mat)*0.74;
-    if !populated||!inside {return base;}
+    if !populated {return base;}
+    // Check the exact pixel silhouette, including material seams and small holes.
+    // Reject a partial candidate as a whole; no extra render pass or CPU mask.
+    for(var y= -radius.y;y<=radius.y;y++) {
+        for(var x= -radius.x;x<=radius.x;x++) {
+            let sample_shape=vec2<f32>(f32(x),f32(y))/(vec2<f32>(radius)+vec2<f32>(0.35));
+            if dot(sample_shape,sample_shape)<=1.0&&terrain_material(world_center+vec2<i32>(x,y))!=mat {return base;}
+        }
+    }
     let variation=f32((h>>24u)&3u)/3.0;
     var stone=mix(palette(mat),vec3<f32>(0.39,0.43,0.49),0.38)*(1.0+profile.x*(0.65+variation));
     // A restrained one-pixel bevel belongs to the stone, not to random grain.
     if shape.y< -0.45 {stone*=1.08;}
     if shape.y>0.45||shape.x>0.65 {stone*=0.78;}
-    return stone;
+    return mix(base,stone,edge_density);
 }
 @fragment fn fragment(in:VertexOut)->ScenePixel {
     // Integer-sized virtual pixels with letterboxing; never stretch to a fractional scale.
@@ -465,10 +479,8 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>,edge_density:f32)->ve
         // Discrete embedded stones on a quiet matrix; no fine grain overlay.
         let texture=catalog_cut_texture[min(data.r,21u)];
         if texture.x>0.0&&depth>0.0 {
-            let edge_density=1.0-smoothstep(6.0,32.0,distance);
-            let matrix=palette(data.r)*0.74;
-            let inclusions=cut_stone_albedo(data.r,ip,texture,edge_density);
-            color=mix(color,mix(matrix,inclusions,edge_density),depth);
+            let inclusions=cut_stone_albedo(data.r,ip,texture);
+            color=mix(color,inclusions,depth);
             normal=normalize(mix(normal,vec3<f32>(face.normal*edge,0.85),depth));
         }
         var illumination=relief_light(world,normal,false,edge*depth,0.0);
