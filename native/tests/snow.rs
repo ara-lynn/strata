@@ -27,6 +27,7 @@ fn flake(x: f32, y: f32) -> Flake {
         vy: 30.0,
         seed: 1,
         life: 12.0,
+        heat_grace: 0.0,
     }
 }
 #[test]
@@ -450,6 +451,7 @@ fn powder_reaches_interior_of_porose_crown_instead_of_only_edge_branches() {
             vy: 30.0,
             seed,
             life: 12.0,
+            heat_grace: 0.0,
         });
     }
     for tick in 1..=120 {
@@ -463,4 +465,154 @@ fn powder_reaches_interior_of_porose_crown_instead_of_only_edge_branches() {
         snow.caps.iter().map(|c| c.last).collect::<Vec<_>>(),
         snow.flakes.len()
     );
+}
+
+#[test]
+fn stationary_player_collects_snow_on_silhouette_and_movement_sheds_it() {
+    use strata_native::simulation::Player;
+    let (mut w, p) = arena();
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    let mut player = Player {
+        x: 100.0,
+        y: 161.0,
+        vx: 0.0,
+        vy: 0.0,
+        grounded: true,
+    };
+    for _ in 0..40 {
+        snow.set_player(Some(&player), true);
+    }
+    for tick in 1..=80 {
+        if tick % 10 == 0 {
+            snow.flakes.push(flake(99.5 + (tick % 5) as f32, 151.0));
+        }
+        snow.set_player(Some(&player), true);
+        snow.step(&mut w, &p, [0.0; 2], tick, 0.0, &[], &mut Vec::new());
+    }
+    assert!(!snow.player_coat.is_empty());
+    let saved = serde_json::to_value(&snow).unwrap();
+    let restored: Snow = serde_json::from_value(saved).unwrap();
+    assert!(restored.valid());
+    assert_eq!(restored.player_coat, snow.player_coat);
+    let n = snow.player_coat.len();
+    let before = snow.flakes.len();
+    player.x += 2.0;
+    player.vx = 76.0;
+    snow.set_player(Some(&player), true);
+    assert!(snow.player_coat.is_empty());
+    assert_eq!(snow.flakes.len(), before + n);
+    assert!(snow.flakes.iter().any(|f| f.vx > 30.0 && f.vy < 0.0));
+}
+#[test]
+fn canopy_cover_breaks_old_flat_strips_into_small_nonuniform_patches() {
+    use strata_native::fracture::Raster;
+    let (mut w, mut p) = arena();
+    let mut r = Raster {
+        width: 96,
+        height: 70,
+        origin: [130, 110],
+        cells: vec![14; 6720],
+        colors: Vec::new(),
+        trunk: Vec::new(),
+    };
+    for y in 0..70 {
+        r.cells[y * 96 + 48] = 8;
+    }
+    let id = p.make_tree(r, [178.0, 179.0], false).unwrap();
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    for x in 8..88 {
+        for _ in 0..3 {
+            snow.stick(
+                id,
+                [x as f32 + 0.5 - 48.0, -20.5],
+                [130.5 + x as f32, 124.5],
+            );
+        }
+    }
+    let before = snow.caps.iter().map(|c| c.units as usize).sum::<usize>();
+    snow.step(&mut w, &p, [0.0; 2], 1, 0.0, &[], &mut Vec::new());
+    assert!(snow.caps.iter().any(|c| c.units == 1));
+    assert!(snow.caps.iter().map(|c| c.units as usize).sum::<usize>() < before);
+    assert!(!snow.flakes.is_empty());
+    let mut run = 0;
+    let mut longest = 0;
+    for x in 8..88 {
+        if snow.caps.iter().any(|c| {
+            (c.local[0] - (x as f32 + 0.5 - 48.0)).abs() < 0.1 && (c.local[1] + 20.5).abs() < 0.1
+        }) {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    assert!(longest < 24, "continuous snow stripe: {longest}");
+}
+#[test]
+fn explosion_ejects_tree_snow_before_destroying_its_support() {
+    use strata_native::fracture::Raster;
+    let (w, mut p) = arena();
+    let r = Raster {
+        width: 24,
+        height: 40,
+        origin: [160, 140],
+        cells: vec![8; 960],
+        colors: Vec::new(),
+        trunk: Vec::new(),
+    };
+    let id = p.make_tree(r, [172.0, 179.0], false).unwrap();
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    for x in 0..12 {
+        for _ in 0..2 {
+            snow.stick(id, [x as f32 - 6.0, -15.0], [166.0 + x as f32, 145.0]);
+        }
+    }
+    let before = snow.caps.iter().map(|c| c.units as usize).sum::<usize>();
+    let mut grains = Vec::new();
+    snow.blast(&p, [172.0, 157.0], 25.0, &mut grains);
+    assert!(snow.caps.is_empty());
+    assert_eq!(snow.flakes.len() + grains.len(), before);
+    assert!(snow.flakes.iter().all(|f| f.heat_grace > 0.3));
+    assert!(
+        snow.flakes
+            .iter()
+            .any(|f| f.vx.abs() > 15.0 || f.vy < -40.0)
+    );
+    let mut world = w;
+    let heat = FireSource {
+        position: [172.0, 145.0, 12.0, 1.0],
+        flow: [0.0; 4],
+    };
+    snow.step(&mut world, &p, [0.0; 2], 1, 0.0, &[heat], &mut Vec::new());
+    assert!(
+        !snow.flakes.is_empty(),
+        "blast powder evaporated before it could leave the tree"
+    );
+}
+#[test]
+fn explosion_uses_common_snow_grains_when_airborne_budget_is_full() {
+    use strata_native::{fracture::Raster, snow::MAX_FLAKES};
+    let (_, mut p) = arena();
+    let r = Raster {
+        width: 10,
+        height: 20,
+        origin: [160, 160],
+        cells: vec![8; 200],
+        colors: Vec::new(),
+        trunk: Vec::new(),
+    };
+    let id = p.make_tree(r, [165.0, 179.0], false).unwrap();
+    let mut snow = Snow::default();
+    snow.enabled = false;
+    snow.flakes = vec![flake(100.0, 100.0); MAX_FLAKES];
+    snow.stick(id, [0.0, -9.0], [165.0, 161.0]);
+    let mut grains = Vec::new();
+    snow.blast(&p, [165.0, 170.0], 20.0, &mut grains);
+    assert!(snow.caps.is_empty());
+    assert_eq!(snow.flakes.len(), MAX_FLAKES);
+    assert_eq!(grains.len(), 1);
+    assert_eq!(grains[0].mat, SNOW);
 }

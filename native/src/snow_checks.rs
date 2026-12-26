@@ -37,6 +37,13 @@ pub fn run() -> Result<()> {
         .physics
         .make_tree(tree, [1010.0, s.world.terrain.surface(1010) as f32], false)
         .unwrap();
+    s.physics
+        .make_tree(
+            strata_native::vegetation::spruce_raster(1125, s.world.terrain.surface(1125), 165, 37),
+            [1125.0, s.world.terrain.surface(1125) as f32],
+            true,
+        )
+        .unwrap();
     s.physics.spawn(
         BodyKind::Crate,
         920.0,
@@ -84,6 +91,7 @@ pub fn run() -> Result<()> {
     let caps_before = s.snow.caps.iter().map(|c| c.units as usize).sum::<usize>();
     let point = s.snow.caps[0].last;
     s.snow.enabled = false;
+    s.snow.flakes.clear(); // Isolate melting from powder already falling out of the weather pass.
     let flame = FireSource {
         position: [point[0], point[1], 12.0, 1.0],
         flow: [0.0; 4],
@@ -115,6 +123,7 @@ pub fn run() -> Result<()> {
         vy: 0.0,
         life: 10.0,
         seed: 1,
+        heat_grace: 0.0,
     });
     let day = capture::read_frame(&mut gpu, &mut s, [1100.0, y as f32 - 60.0])?;
     s.night = true;
@@ -154,8 +163,77 @@ pub fn run() -> Result<()> {
         "snow crystals do not respond to camera motion: {shimmer}"
     );
     capture::write_ppm("/tmp/strata-snow-crystals.ppm", 800, 600, &shifted)?;
+    // Accumulation uses the actual idle sprite silhouette.
+    s.camera = cam;
+    s.teleport(875.0, s.world.terrain.surface(875) as f32 - 19.0);
+    s.camera = cam;
+    s.player.grounded = true;
+    s.player.vx = 0.0;
+    s.player.vy = 0.0;
+    s.snow.flakes.clear();
+    for _ in 0..40 {
+        s.snow.set_player(Some(&s.player), s.facing.right);
+    }
+    for tick in 1u64..=100 {
+        if tick.is_multiple_of(5) {
+            s.snow.flakes.push(Flake {
+                x: s.player.x - 6.0 + (tick % 13) as f32,
+                y: s.player.y - 9.0,
+                vx: 0.0,
+                vy: 30.0,
+                seed: tick as u32,
+                life: 12.0,
+                heat_grace: 0.0,
+            });
+        }
+        s.snow.set_player(Some(&s.player), s.facing.right);
+        s.snow.step(
+            &mut s.world,
+            &s.physics,
+            s.camera,
+            tick,
+            0.0,
+            &[],
+            &mut s.water_pours,
+        );
+    }
+    ensure!(
+        !s.snow.player_coat.is_empty(),
+        "standing player never collects snow"
+    );
+    let coated = capture::read_frame(&mut gpu, &mut s, [1100.0, y as f32 - 60.0])?;
+    capture::write_ppm("/tmp/strata-snow-player.ppm", 800, 600, &coated)?;
+    s.player.x += 2.0;
+    s.player.vx = 76.0;
+    s.snow.set_player(Some(&s.player), s.facing.right);
+    ensure!(s.snow.player_coat.is_empty(), "walking player retains snow");
+    let shed = capture::read_frame(&mut gpu, &mut s, [1100.0, y as f32 - 60.0])?;
+    capture::write_ppm("/tmp/strata-snow-player-shed.ppm", 800, 600, &shed)?;
+    if let Some(point) = s.snow.caps.iter().find(|c| c.id == tree_id).map(|c| c.last) {
+        s.blast(point[0], point[1] + 12.0, 28.0);
+        ensure!(
+            s.snow.flakes.iter().any(|f| f.heat_grace > 0.0),
+            "blast failed to eject tree snow"
+        );
+        s.snow.set_player(None, s.facing.right);
+        for tick in 101..=112 {
+            s.snow.step(
+                &mut s.world,
+                &s.physics,
+                s.camera,
+                tick,
+                0.0,
+                &[],
+                &mut s.water_pours,
+            );
+        }
+        let burst = capture::read_frame(&mut gpu, &mut s, [1100.0, y as f32 - 60.0])?;
+        capture::write_ppm("/tmp/strata-snow-blast.ppm", 800, 600, &burst)?;
+    } else {
+        anyhow::bail!("tree lost all snow before explosion check");
+    }
     println!(
-        "GPU SNOW PASS: material 21 · local snowfall · terrain blanket · adhesive tree/prop caps · melting to water · lighting · view-dependent crystals"
+        "GPU SNOW PASS: material 21 · local snowfall · terrain blanket · adhesive tree/prop caps · melting to water · lighting · view-dependent crystals · player coating/shedding · explosive powder"
     );
     Ok(())
 }

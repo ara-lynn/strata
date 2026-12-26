@@ -9,6 +9,7 @@ use rapier2d::prelude::Vector;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 pub const SNOW: u8 = 21;
+pub const MAX_FLAKES: usize = 4096;
 pub const START: i32 = 768;
 pub const END: i32 = 1536;
 pub fn region(x: i32) -> bool {
@@ -22,6 +23,8 @@ pub struct Flake {
     pub vy: f32,
     pub seed: u32,
     pub life: f32,
+    #[serde(default)]
+    pub heat_grace: f32,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Cap {
@@ -30,12 +33,42 @@ pub struct Cap {
     pub units: u8,
     pub last: [f32; 2],
 }
+#[derive(Clone, Copy)]
+struct PlayerPose {
+    position: [f32; 2],
+    facing: bool,
+}
+fn player_surface(right: bool, x: usize) -> Option<i8> {
+    static ATLAS: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+    let atlas = ATLAS.get_or_init(crate::actor::atlas);
+    (0..16)
+        .find(|&y| atlas[(y + if right { 0 } else { 28 }) * crate::actor::WIDTH + x] >> 24 != 0)
+        .map(|y| y as i8 - 1)
+}
+fn leaf_limit(id: u32, q: [f32; 2]) -> u8 {
+    let n = Noise(id ^ 0x534e4352);
+    let shape = n.sample(q[0] as f64 * 0.14 + 3.71, q[1] as f64 * 0.17 + 8.43) * 0.72
+        + n.sample(q[0] as f64 * 0.36 + 9.13, q[1] as f64 * 0.31 + 1.29) * 0.28;
+    if shape < -0.07 {
+        0
+    } else if shape < 0.25 {
+        1
+    } else if shape < 0.52 {
+        2
+    } else {
+        3
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Snow {
     pub enabled: bool,
     pub flakes: Vec<Flake>,
     pub caps: Vec<Cap>,
+    pub player_coat: Vec<[i8; 2]>,
+    still: f32,
+    #[serde(skip)]
+    player: Option<PlayerPose>,
     seeded: BTreeSet<i32>,
     #[serde(skip)]
     heat: HashMap<(i32, i32), f32>,
@@ -52,6 +85,9 @@ impl Default for Snow {
             enabled: true,
             flakes: Vec::new(),
             caps: Vec::new(),
+            player_coat: Vec::new(),
+            still: 0.0,
+            player: None,
             seeded: BTreeSet::new(),
             heat: HashMap::new(),
             index: Default::default(),
@@ -66,6 +102,8 @@ impl Clone for Snow {
             enabled: self.enabled,
             flakes: self.flakes.clone(),
             caps: self.caps.clone(),
+            player_coat: self.player_coat.clone(),
+            still: self.still,
             seeded: self.seeded.clone(),
             ..Self::default()
         }
@@ -93,10 +131,49 @@ impl Cap {
             * PX;
         Some([q.x, q.y])
     }
+    fn pixels(&self, physics: &Physics) -> Option<[[f32; 2]; 6]> {
+        let q = self.point(physics)?;
+        let leaf = physics
+            .props
+            .iter()
+            .find(|p| p.id == self.id)
+            .and_then(|p| p.raster.as_ref())
+            .is_some_and(|r| matches!(r.at(self.local[0], self.local[1]), 14 | 15));
+        let side = if Noise(self.id)
+            .hash(self.local[0] as i32, self.local[1] as i32)
+            .is_multiple_of(2)
+        {
+            1.0
+        } else {
+            -1.0
+        };
+        let patch = [
+            [0.0, -1.0],
+            [side, -1.0],
+            [0.0, -2.0],
+            [-side, -1.0],
+            [side, -2.0],
+            [0.0, -3.0],
+        ];
+        Some(std::array::from_fn(|k| {
+            if leaf {
+                [q[0] + patch[k][0], q[1] + patch[k][1]]
+            } else {
+                [q[0], q[1] - k as f32 - 1.0]
+            }
+        }))
+    }
 }
 impl Snow {
     pub fn valid(&self) -> bool {
-        self.flakes.len() <= 900
+        self.player_coat.len() <= 40
+            && self.still.is_finite()
+            && (0.0..=60.0).contains(&self.still)
+            && self
+                .player_coat
+                .iter()
+                .all(|q| (0..20).contains(&q[0]) && (-3..28).contains(&q[1]))
+            && self.flakes.len() <= MAX_FLAKES
             && self.caps.len() <= 8192
             && self.seeded.iter().all(|&x| region(x))
             && self.flakes.iter().all(|f| {
@@ -104,6 +181,8 @@ impl Snow {
                     .into_iter()
                     .all(f32::is_finite)
                     && (0.0..=20.0).contains(&f.life)
+                    && f.heat_grace.is_finite()
+                    && (0.0..=1.0).contains(&f.heat_grace)
             })
             && self.caps.iter().all(|c| {
                 c.id > 0
@@ -111,6 +190,178 @@ impl Snow {
                     && c.local.into_iter().chain(c.last).all(f32::is_finite)
                     && c.local.iter().all(|v| v.abs() <= 512.0)
             })
+    }
+    fn eject(&mut self, f: Flake, grains: &mut Vec<crate::simulation::Grain>) -> bool {
+        if self.flakes.len() < MAX_FLAKES {
+            self.flakes.push(f);
+            true
+        } else if grains.len() < 24000 {
+            grains.push(crate::simulation::Grain {
+                x: f.x,
+                y: f.y,
+                vx: f.vx,
+                vy: f.vy,
+                mat: SNOW,
+                color: 0,
+                seed: f.seed,
+                ember: 0.0,
+                burning: 0.0,
+            });
+            true
+        } else {
+            false
+        }
+    }
+    /// Snapshot snow positions before the explosion destroys or splits its supporting tree.
+    pub fn blast(
+        &mut self,
+        physics: &Physics,
+        centre: [f32; 2],
+        radius: f32,
+        grains: &mut Vec<crate::simulation::Grain>,
+    ) {
+        if radius <= 0.0 {
+            return;
+        }
+        let shaken: BTreeSet<_> = physics
+            .props
+            .iter()
+            .filter(|p| p.kind == crate::physics::BodyKind::Tree)
+            .filter(|p| {
+                let b = &physics.scene.bodies[p.handle];
+                let c = b.translation() * PX;
+                ((centre[0] - c.x).abs() - p.size[0] * 0.5)
+                    .max(0.0)
+                    .hypot(((centre[1] - c.y).abs() - p.size[1] * 0.5).max(0.0))
+                    < radius + 10.0
+            })
+            .map(|p| p.id)
+            .collect();
+        let mut i = 0;
+        while i < self.caps.len() {
+            let cap = self.caps[i].clone();
+            let point = cap.point(physics).unwrap_or(cap.last);
+            let delta = [point[0] - centre[0], point[1] - centre[1]];
+            let d = delta[0].hypot(delta[1]).max(1.0);
+            let n = Noise(cap.id ^ 0x534e424c);
+            let seed = n.hash(cap.local[0] as i32, cap.local[1] as i32);
+            if d > radius * 3.0 && (!shaken.contains(&cap.id) || !seed.is_multiple_of(4)) {
+                i += 1;
+                continue;
+            }
+            let strength = (1.0 - d / (radius * 3.0)).max(0.16);
+            let speed = (110.0 + radius * 2.5).min(260.0) * strength;
+            let mut emitted = 0;
+            for k in 0..cap.units {
+                let h = n.hash(k as i32, seed as i32);
+                let f = Flake {
+                    x: point[0] + (h % 11) as f32 * 0.06 - 0.3,
+                    y: point[1] - k as f32 - 1.0,
+                    vx: delta[0] / d * speed + ((h >> 8) % 21) as f32 - 10.0,
+                    vy: delta[1] / d * speed - 24.0 * strength,
+                    seed: h,
+                    life: 18.0,
+                    heat_grace: 0.35,
+                };
+                if self.eject(f, grains) {
+                    emitted += 1;
+                } else {
+                    break;
+                }
+            }
+            self.caps[i].units -= emitted;
+            if self.caps[i].units == 0 {
+                self.caps.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        self.cap_lookup.clear();
+        self.cover.clear();
+    }
+    pub fn set_player(&mut self, player: Option<&crate::simulation::Player>, right: bool) {
+        let Some(p) = player else {
+            self.player = None;
+            return;
+        };
+        let moved = p.vx.abs() > 1.0
+            || p.vy.abs() > 3.0
+            || !p.grounded
+            || self.player.is_some_and(|old| {
+                (p.x - old.position[0]).hypot(p.y - old.position[1]) > 0.2 || old.facing != right
+            });
+        if moved {
+            self.still = 0.0;
+            for (i, q) in self.player_coat.drain(..).enumerate() {
+                if self.flakes.len() < MAX_FLAKES {
+                    self.flakes.push(Flake {
+                        x: p.x - 10.0 + q[0] as f32 + 0.5,
+                        y: p.y - 5.0 + q[1] as f32,
+                        vx: p.vx * 0.6 + if i.is_multiple_of(2) { 18.0 } else { -18.0 },
+                        vy: -12.0 - (i % 7) as f32,
+                        seed: 7919u32.wrapping_mul(i as u32 + 1),
+                        life: 12.0,
+                        heat_grace: 0.0,
+                    });
+                }
+            }
+        } else {
+            self.still = (self.still + 1.0 / 60.0).min(60.0);
+        }
+        self.player = Some(PlayerPose {
+            position: [p.x, p.y],
+            facing: right,
+        });
+    }
+    fn collect_player(&mut self, from: [f32; 2], to: [f32; 2]) -> bool {
+        if self.still < 0.5 || self.player_coat.len() >= 40 {
+            return false;
+        }
+        let Some(p) = self.player else {
+            return false;
+        };
+        let x = (to[0] - p.position[0] + 10.0).floor() as i8;
+        if !(2..18).contains(&x) {
+            return false;
+        }
+        let Some(base) = player_surface(p.facing, x as usize) else {
+            return false;
+        };
+        let depth = self.player_coat.iter().filter(|q| q[0] == x).count() as i8;
+        let surface = p.position[1] - 5.0 + base as f32 - depth as f32 + 0.5;
+        if from[1] > surface + 0.8 || to[1] < surface {
+            return false;
+        }
+        // Two fine grains per silhouette column, never a tall column on the head.
+        let target = (x - 2..=x + 2)
+            .filter(|&xx| (2..18).contains(&xx))
+            .filter_map(|xx| {
+                let base = player_surface(p.facing, xx as usize)?;
+                let depth = self.player_coat.iter().filter(|q| q[0] == xx).count() as i8;
+                (depth < 2).then_some((base - depth - (xx - x).abs(), [xx, base - depth]))
+            })
+            .max_by_key(|v| v.0)
+            .map(|v| v.1);
+        if let Some(q) = target {
+            self.player_coat.push(q);
+            true
+        } else {
+            false
+        }
+    }
+    pub fn player_pixels(
+        &self,
+        player: &crate::simulation::Player,
+        camera: [f32; 2],
+        out: &mut Vec<[f32; 4]>,
+    ) {
+        for q in &self.player_coat {
+            let x = player.x - 10.0 + q[0] as f32;
+            let y = player.y - 5.0 + q[1] as f32;
+            if x >= camera[0] && x < camera[0] + 400.0 && y >= camera[1] && y < camera[1] + 300.0 {
+                out.push([x, y, SNOW as f32, 0.0]);
+            }
+        }
     }
     pub fn prepare_heat(&mut self, sources: &[FireSource]) {
         self.heat.clear();
@@ -261,8 +512,17 @@ impl Snow {
                     .get(&key)
                     .and_then(|&i| self.caps.get(i))
                     .map_or(0, |c| c.units);
-                if depth >= 6 {
-                    break;
+                let foliage = prop
+                    .raster
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.at(local[0], local[1]), 14 | 15));
+                let limit = if foliage { leaf_limit(id, local) } else { 6 };
+                if depth >= limit {
+                    if foliage {
+                        continue;
+                    } else {
+                        break;
+                    }
                 }
                 let candidate = Cap {
                     id,
@@ -273,14 +533,27 @@ impl Snow {
                 let Some(base) = candidate.point(physics) else {
                     break;
                 };
-                let top = base[1] - depth as f32;
+                let height = if foliage {
+                    (depth as f32 / 2.0).ceil()
+                } else {
+                    depth as f32
+                };
+                let top = base[1] - height;
                 // Never choose a deposit embedded in an overhanging part of the same crown.
                 if let Some((other, _)) = contacts.snow_at(base[0], top - 1.0)
                     && other != id
                 {
                     break;
                 }
-                let value = top - dx.abs() as f32 * 0.16;
+                let value = top - dx.abs() as f32 * 0.16
+                    + if foliage {
+                        Noise(id ^ 0x534e4352)
+                            .sample(local[0] as f64 * 0.14 + 3.71, local[1] as f64 * 0.17 + 8.43)
+                            as f32
+                            * 2.0
+                    } else {
+                        0.0
+                    };
                 if value > score {
                     score = value;
                     best = Some((local, base));
@@ -346,6 +619,24 @@ impl Snow {
         pours: &mut Vec<[i32; 4]>,
     ) {
         self.prepare_heat(sources);
+        if tick.is_multiple_of(6)
+            && pours.len() < 64
+            && let Some(p) = self.player
+            && let Some(i) = self.player_coat.iter().position(|q| {
+                self.hot(
+                    p.position[0] - 10.0 + q[0] as f32,
+                    p.position[1] - 5.0 + q[1] as f32,
+                )
+            })
+        {
+            let q = self.player_coat.swap_remove(i);
+            pours.push([
+                (p.position[0] - 10.0 + q[0] as f32).floor() as i32,
+                (p.position[1] - 5.0 + q[1] as f32).floor() as i32,
+                0,
+                256,
+            ]);
+        }
         if !((camera[0] as i32 + 416) >= START && (camera[0] as i32) < END && self.enabled)
             && self.flakes.is_empty()
             && self.caps.is_empty()
@@ -398,6 +689,7 @@ impl Snow {
                             vy: 18.0 + (h % 19) as f32,
                             seed: h,
                             life: 18.0,
+                            heat_grace: 0.0,
                         });
                     }
                 }
@@ -423,7 +715,7 @@ impl Snow {
                 }
                 let cap = self.caps.swap_remove(i);
                 for k in 0..cap.units {
-                    if self.flakes.len() < 900 {
+                    if self.flakes.len() < MAX_FLAKES {
                         self.flakes.push(Flake {
                             x: cap.last[0],
                             y: cap.last[1] - k as f32,
@@ -431,11 +723,41 @@ impl Snow {
                             vy: 25.0,
                             seed: cap.id.wrapping_add(k as u32),
                             life: 12.0,
+                            heat_grace: 0.0,
                         });
                     }
                 }
                 continue;
             };
+            let limit = physics
+                .props
+                .iter()
+                .find(|p| p.id == cap.id)
+                .and_then(|p| p.raster.as_ref())
+                .filter(|r| matches!(r.at(cap.local[0], cap.local[1]), 14 | 15))
+                .map_or(6, |_| leaf_limit(cap.id, cap.local));
+            if cap.units > limit {
+                let excess = cap.units - limit;
+                let id = cap.id;
+                self.caps[i].units = limit;
+                for k in 0..excess {
+                    if self.flakes.len() < MAX_FLAKES {
+                        self.flakes.push(Flake {
+                            x: point[0] + k as f32 * 0.6,
+                            y: point[1] - k as f32 - 1.0,
+                            vx: wind * 0.2,
+                            vy: 8.0,
+                            seed: id.wrapping_add(k as u32 * 7919),
+                            life: 12.0,
+                            heat_grace: 0.0,
+                        });
+                    }
+                }
+                if limit == 0 {
+                    self.caps.swap_remove(i);
+                    continue;
+                }
+            }
             let hot = self.hot(point[0], point[1]);
             self.caps[i].last = point;
             if tick.is_multiple_of(6) && hot && pours.len() < 64 {
@@ -487,25 +809,29 @@ impl Snow {
                 {
                     continue;
                 }
-                for depth in 1..=c.units {
-                    self.cover.insert(
-                        (q[0].floor() as i32, (q[1] - depth as f32).floor() as i32),
-                        (c.id, c.local),
-                    );
+                if let Some(points) = c.pixels(physics) {
+                    for point in points.into_iter().take(c.units as usize) {
+                        self.cover.insert(
+                            (point[0].floor() as i32, point[1].floor() as i32),
+                            (c.id, c.local),
+                        );
+                    }
                 }
             }
         }
         let mut flakes = std::mem::take(&mut self.flakes);
         flakes.retain_mut(|f| {
             f.life -= 1.0 / 60.0;
+            f.heat_grace = (f.heat_grace - 1.0 / 60.0).max(0.0);
             if f.life <= 0.0
                 || f.x < camera[0] - 64.0
                 || f.x > camera[0] + 464.0
                 || f.y > camera[1] + 330.0
-                || self.hot(f.x, f.y)
+                || (f.heat_grace == 0.0 && self.hot(f.x, f.y))
             {
                 return false;
             }
+            f.vy = (f.vy + 0.7).min(36.0);
             f.vx += (wind * 0.65 + ((tick as f32 * 0.045) + (f.seed % 97) as f32).sin() * 9.0
                 - f.vx)
                 * 0.04;
@@ -516,12 +842,24 @@ impl Snow {
                 if world.get(x.floor() as i32, y.floor() as i32).is_none() {
                     return true;
                 }
+                if self.collect_player([f.x, f.y], [x, y]) {
+                    return false;
+                }
                 let snow_hit = self
                     .cover
                     .get(&(x.floor() as i32, y.floor() as i32))
                     .copied();
                 let hit = snow_hit.or_else(|| self.index.contacts(physics).snow_at(x, y));
                 if let Some((id, local)) = hit {
+                    if f.heat_grace > 0.0
+                        && physics.props.iter().any(|p| {
+                            p.id == id && (p.kind == crate::physics::BodyKind::Tree || p.passable)
+                        })
+                    {
+                        f.x = x;
+                        f.y = y;
+                        continue;
+                    }
                     let leaf = physics
                         .props
                         .iter()
@@ -531,10 +869,7 @@ impl Snow {
                     // Porous leaf clusters let some powder reach inner branches and lower foliage.
                     if leaf
                         && !Noise(f.seed)
-                            .hash(
-                                (x.floor() as i32).div_euclid(8),
-                                (y.floor() as i32).div_euclid(10),
-                            )
+                            .hash(local[0].floor() as i32, local[1].floor() as i32)
                             .is_multiple_of(4)
                     {
                         f.x = x;
@@ -591,10 +926,11 @@ impl Snow {
                 if !visible(q) {
                     continue;
                 }
-                for k in 1..=c.units {
-                    let p = [q[0], q[1] - k as f32];
-                    if visible(p) {
-                        out.push([p[0], p[1], SNOW as f32, c.id as f32]);
+                if let Some(points) = c.pixels(physics) {
+                    for p in points.into_iter().take(c.units as usize) {
+                        if visible(p) {
+                            out.push([p[0], p[1], SNOW as f32, c.id as f32]);
+                        }
                     }
                 }
             }

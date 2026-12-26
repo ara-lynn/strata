@@ -548,6 +548,9 @@ impl Simulation {
         self.physics.teleport_player(x, y);
     }
     pub fn blast(&mut self, x: f32, y: f32, radius: f32) {
+        self.snow
+            .blast(&self.physics, [x, y], radius, &mut self.grains);
+        self.snow.sync_physics(&mut self.physics);
         for _ in 0..6 {
             if self.physics.compact_rocks(&mut self.world, 48, true) == 0 {
                 break;
@@ -1241,6 +1244,10 @@ impl Simulation {
             &mut self.water_pours,
         );
         self.fire.rain(&self.weather.wet_cells);
+        self.snow.set_player(
+            (!self.free_camera).then_some(&self.player),
+            self.facing.right,
+        );
         self.snow.step(
             &mut self.world,
             &self.physics,
