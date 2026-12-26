@@ -287,11 +287,6 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
-      },
-      "cut_texture": {
-        "contrast": 0.55,
-        "scale": 0.1,
-        "coverage": 0.46
       }
     },
     {
@@ -339,11 +334,6 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
-      },
-      "cut_texture": {
-        "contrast": 0.55,
-        "scale": 0.125,
-        "coverage": 0.62
       }
     },
     {
@@ -391,11 +381,6 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
-      },
-      "cut_texture": {
-        "contrast": 0.55,
-        "scale": 0.1,
-        "coverage": 0.46
       }
     },
     {
@@ -537,11 +522,6 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
-      },
-      "cut_texture": {
-        "contrast": 0.55,
-        "scale": 0.1,
-        "coverage": 0.46
       }
     },
     {
@@ -636,11 +616,6 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
-      },
-      "cut_texture": {
-        "contrast": 0.55,
-        "scale": 0.1,
-        "coverage": 0.46
       }
     },
     {
