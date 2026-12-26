@@ -588,3 +588,166 @@ pub fn run_poludnitsa() -> Result<()> {
     );
     Ok(())
 }
+
+pub fn run_wildlife() -> Result<()> {
+    use strata_native::kikimora::Kind;
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    for (kind, top, min_pixels) in [
+        (Kind::Hare, 171.0, 25),
+        (Kind::Wolf, 168.0, 120),
+        (Kind::Raven, 160.0, 25),
+    ] {
+        gpu.reset_world(0);
+        let mut s = scene();
+        let base = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+        s.enemies.spawn_kind(kind, [170.0, top]);
+        if kind == Kind::Raven {
+            s.enemies.entities[0].mode = Mode::Rest;
+        }
+        let day = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+        let count = changed(&base, &day);
+        ensure!(
+            count > min_pixels,
+            "wildlife sprite absent: {kind:?} {count}"
+        );
+        s.enemies.entities[0].facing_right = true;
+        let mirrored = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+        ensure!(
+            changed(&day, &mirrored) > 20,
+            "wildlife does not mirror: {kind:?}"
+        );
+        s.night = true;
+        let night = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+        ensure!(
+            changed(&night, &mirrored) > 20,
+            "wildlife ignores light: {kind:?}"
+        );
+        s.night = false;
+        s.physics
+            .make_outcrop(
+                Raster {
+                    width: 60,
+                    height: 80,
+                    origin: [140, 100],
+                    cells: vec![2; 4800],
+                    colors: Vec::new(),
+                    trunk: Vec::new(),
+                },
+                RockPlane::Foreground,
+                true,
+            )
+            .unwrap();
+        let hidden = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+        s.enemies.entities.clear();
+        let cover = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+        ensure!(
+            hidden == cover,
+            "wildlife draws through foreground: {kind:?}"
+        );
+    }
+    gpu.reset_world(0);
+    let mut s = scene();
+    s.enemies.spawn_kind(Kind::Hare, [100.0, 171.0]);
+    s.enemies.spawn_kind(Kind::Wolf, [190.0, 168.0]);
+    s.enemies.spawn_kind(Kind::Raven, [280.0, 130.0]);
+    s.enemies.entities[2].mode = Mode::Walk;
+    s.enemies.spawn_kind(Kind::Raven, [350.0, 166.0]);
+    s.enemies.entities[3].mode = Mode::Rest;
+    let gallery = capture::read_frame(&mut gpu, &mut s, [380.0, 110.0])?;
+    capture::write_ppm("/tmp/strata-wildlife.ppm", 800, 600, &gallery)?;
+    gpu.reset_world(0);
+    s = scene();
+    s.teleport(100.0, 161.0);
+    s.camera = [0.0; 2];
+    s.enemies.spawn_kind(Kind::Hare, [160.0, 171.0]);
+    for x in [220.0, 252.0, 284.0] {
+        s.enemies.spawn_kind(Kind::Wolf, [x, 168.0]);
+        s.enemies.entities.last_mut().unwrap().pack = 7;
+    }
+    s.physics
+        .make_outcrop(
+            Raster {
+                width: 32,
+                height: 10,
+                origin: [330, 170],
+                cells: vec![2; 320],
+                colors: Vec::new(),
+                trunk: Vec::new(),
+            },
+            RockPlane::Actor,
+            true,
+        )
+        .unwrap();
+    s.enemies.spawn_kind(Kind::Raven, [346.0, 145.0]);
+    let mut hopped = false;
+    let mut wolf_leap = false;
+    let mut landed = false;
+    for _ in 0..180 {
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.step(&Default::default(), [380.0, 110.0], 1.0 / 60.0);
+        gpu.advance_environment(&mut s)?;
+        let was_leaping = wolf_leap;
+        hopped |= s.enemies.entities[0].position[1] < 160.0;
+        wolf_leap |= s
+            .enemies
+            .entities
+            .iter()
+            .any(|e| e.kind == Kind::Wolf && e.lunge_launched && e.position[1] < 160.0);
+        landed |= s
+            .enemies
+            .entities
+            .iter()
+            .any(|e| e.kind == Kind::Raven && e.flight.as_ref().is_some_and(|f| f.landed));
+        if !was_leaping && wolf_leap {
+            let action = capture::read_frame(&mut gpu, &mut s, [380.0, 110.0])?;
+            capture::write_ppm("/tmp/strata-wildlife-action.ppm", 800, 600, &action)?;
+        }
+    }
+    ensure!(hopped && wolf_leap, "missing real rabbit hop or pack leap");
+    ensure!(s.hp < 100.0, "pack never lands a bite on the player");
+    // Test landing separately from the moving pack, which can physically disturb the perch.
+    gpu.reset_world(0);
+    s = scene();
+    s.free_camera = true;
+    s.physics
+        .make_outcrop(
+            Raster {
+                width: 24,
+                height: 8,
+                origin: [170, 172],
+                cells: vec![2; 192],
+                colors: Vec::new(),
+                trunk: Vec::new(),
+            },
+            RockPlane::Actor,
+            true,
+        )
+        .unwrap();
+    s.enemies.spawn_kind(Kind::Raven, [182.0, 145.0]);
+    for _ in 0..210 {
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.step(&Default::default(), [350.0, 110.0], 1.0 / 60.0);
+        gpu.advance_environment(&mut s)?;
+        landed |= s.enemies.entities[0]
+            .flight
+            .as_ref()
+            .is_some_and(|f| f.landed);
+    }
+    ensure!(landed, "raven never perches");
+    let perched = capture::read_frame(&mut gpu, &mut s, [350.0, 110.0])?;
+    capture::write_ppm("/tmp/strata-raven-perched.ppm", 800, 600, &perched)?;
+    println!(
+        "GPU WILDLIFE PASS: supplied hare/wolf/raven-perched atlases · mirror · light · foreground · hopping hare · cooperative leaping wolves · raven landing"
+    );
+    Ok(())
+}

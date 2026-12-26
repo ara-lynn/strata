@@ -98,6 +98,13 @@ pub struct ObjectFile {
     pub fox: crate::kikimora::Settings,
     #[serde(default = "crate::poludnitsa::settings")]
     pub poludnitsa: crate::kikimora::Settings,
+    #[serde(default = "crate::hare::settings")]
+    pub hare: crate::kikimora::Settings,
+    #[serde(default = "crate::wolf::settings")]
+    pub wolf: crate::kikimora::Settings,
+    #[serde(default = "crate::raven::settings")]
+    pub raven: crate::kikimora::Settings,
+
     #[serde(default)]
     pub insects: crate::insects::Settings,
     pub version: u32,
@@ -111,6 +118,10 @@ pub struct Catalog {
     pub leshy: crate::kikimora::Settings,
     pub fox: crate::kikimora::Settings,
     pub poludnitsa: crate::kikimora::Settings,
+    pub hare: crate::kikimora::Settings,
+    pub wolf: crate::kikimora::Settings,
+    pub raven: crate::kikimora::Settings,
+
     pub insects: crate::insects::Settings,
     pub materials: Vec<MaterialDef>,
     pub palette: Vec<u8>,
@@ -138,6 +149,18 @@ impl Catalog {
         );
         ensure!(o.fire_glow.valid(), "invalid fire glow");
         ensure!(o.kikimora.valid(), "invalid kikimora settings");
+        ensure!(
+            o.hare.valid() && o.hare.damage == 0.0,
+            "invalid peaceful hare settings"
+        );
+        ensure!(
+            o.raven.valid() && o.raven.damage == 0.0,
+            "invalid peaceful raven settings"
+        );
+        ensure!(
+            o.wolf.valid() && o.wolf.lunge_speed > 0.0,
+            "invalid wolf settings"
+        );
         ensure!(o.leshy.valid(), "invalid leshy settings");
         ensure!(
             o.poludnitsa.valid() && o.poludnitsa.lunge_speed > 0.0,
@@ -354,6 +377,9 @@ impl Catalog {
             leshy: o.leshy,
             fox: o.fox,
             poludnitsa: o.poludnitsa,
+            hare: o.hare,
+            wolf: o.wolf,
+            raven: o.raven,
         })
     }
     pub fn load(dir: &Path) -> Result<Self> {

@@ -126,3 +126,8 @@ git merge --ff-only origin/main
 ### Полудница
 
 `./native/run.sh run --locked --offline -- --poludnitsa-test`: атлас, свет/план, прыжок с серпом и горящие физические части. Кадры: `/tmp/strata-poludnitsa.ppm`, `/tmp/strata-poludnitsa-lunge.ppm`, `/tmp/strata-poludnitsa-burning-pieces.ppm`. CPU: `./native/run.sh test --locked --offline --test poludnitsa`.
+
+### Заяц, волк и ворон
+
+CPU: `./native/run.sh test --locked --offline --test wildlife`.
+GPU: `./native/run.sh run --locked --offline -- --wildlife-test` — атласы, отражение, свет/перекрытие, прыжки, стайный укус и посадка. Кадры: `/tmp/strata-wildlife.ppm`, `/tmp/strata-wildlife-action.ppm`, `/tmp/strata-raven-perched.ppm`.

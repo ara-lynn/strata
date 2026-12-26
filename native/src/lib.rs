@@ -96,3 +96,9 @@ pub mod enemy_debris;
 pub mod fox;
 
 pub mod poludnitsa;
+
+pub mod hare;
+
+pub mod wolf;
+
+pub mod raven;

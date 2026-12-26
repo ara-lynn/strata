@@ -23,15 +23,12 @@ impl Burst {
             crate::kikimora::Kind::Leshy => crate::leshy::atlas(),
             crate::kikimora::Kind::Kikimora => crate::kikimora::atlas(),
             crate::kikimora::Kind::Poludnitsa => crate::poludnitsa::atlas(),
+            crate::kikimora::Kind::Hare => crate::hare::atlas(),
+            crate::kikimora::Kind::Wolf => crate::wolf::atlas(),
+            crate::kikimora::Kind::Raven => crate::raven::atlas(),
         };
         let [width, height] = self.kind.frame_size();
-        let foot = if fox {
-            crate::fox::FOOT_ADJUST[self.frame as usize] as i32
-        } else if self.kind == crate::kikimora::Kind::Poludnitsa {
-            crate::poludnitsa::FOOT_ADJUST[self.frame as usize] as i32
-        } else {
-            0
-        };
+        let foot = self.kind.foot_adjust(self.frame) as i32;
         let seeds = if fox {
             [[5, 5], [12, 7], [19, 7], [5, 11], [13, 11], [16, 4]]
         } else if self.kind == crate::kikimora::Kind::Poludnitsa {
