@@ -32,6 +32,7 @@ impl Default for Weather {
 impl Weather {
     pub fn raining_at(&self, world: &World, position: [f32; 2]) -> bool {
         self.enabled
+            && !crate::snow::region(position[0] as i32)
             && position[1] < (world.terrain.surface(position[0] as i32) + 4) as f32
             && Noise(world.terrain.seed ^ 0x719).sample(position[0] as f64 * 0.0017, 41.0) > -0.1
     }

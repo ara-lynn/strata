@@ -12,7 +12,7 @@ fn solid(p:vec2<i32>,height:f32)->f32 {
     let chunk=p/128;let slot=(chunk.y%8)*8+chunk.x%8;let tag=tags[slot];
     if tag.z!=1||any(tag.xy!=chunk){return select(0.0,1.0,f32(p.y)>=height);}
     let m=textureLoad(terrain,p%1024,0).r;
-    if m<21u{return catalog_sun_shadow[m];}return 1.0;
+    if m<22u{return catalog_sun_shadow[m];}return 1.0;
 }
 @compute @workgroup_size(64)
 fn columns(@builtin(global_invocation_id) id:vec3<u32>){

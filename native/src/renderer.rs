@@ -1278,6 +1278,7 @@ impl Renderer {
         self.visible
             .extend(sim.vegetation.pixels(camera, &sim.world));
         sim.weather.write_pixels(camera, &mut self.visible);
+        sim.snow.pixels(&sim.physics, camera, &mut self.visible);
         self.visible
             .extend(sim.grass.render_pixels(&sim.world, &sim.physics, camera));
         self.particle_upload.clear();

@@ -55,7 +55,7 @@ pub(crate) fn unpack(saved: SavedChunk) -> Result<Payload> {
         .map(|v| v.unpack(AREA * 2, u32::MAX).map(Arc::new))
         .transpose()?;
     let bytes = |v: Runs| -> Result<Vec<u8>> {
-        Ok(v.unpack(AREA, 20)?.into_iter().map(|v| v as u8).collect())
+        Ok(v.unpack(AREA, 21)?.into_iter().map(|v| v as u8).collect())
     };
     let cells = bytes(saved.cells)?;
     let may_have_lava = cells.contains(&crate::reactive_liquids::LAVA);

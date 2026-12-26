@@ -925,6 +925,49 @@
       }
     },
     {
+      "id": 21,
+      "key": "snow",
+      "name": "Снег",
+      "color": [
+        222,
+        237,
+        245
+      ],
+      "editor_color": 14609909,
+      "density": 12.0,
+      "cohesive": false,
+      "debris": 21,
+      "loose": true,
+      "slump_depth": 4,
+      "blast_resistance": 0.045,
+      "foot_scatter": 1.2,
+      "acceleration": [
+        500,
+        0
+      ],
+      "terminal_speed": [
+        250,
+        0
+      ],
+      "absorption": 0.06,
+      "shadow_opacity": 0.45,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.7,
+      "glow": {
+        "intensity": 0.0,
+        "color": [
+          255,
+          255,
+          255
+        ],
+        "radius": 10
+      },
+      "spark_contact": {
+        "restitution": 0.18,
+        "tangent_retention": 0.65
+      }
+    },
+    {
       "id": 255,
       "key": "water",
       "name": "Вода",
@@ -985,6 +1028,7 @@
     18,
     19,
     20,
+    21,
     0
   ]
 }

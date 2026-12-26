@@ -30,7 +30,7 @@ fn display_to_linear(color:vec3<f32>)->vec3<f32>{
     let c=clamp(color,vec3<f32>(0),vec3<f32>(1));
     return select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));
 }
-fn opacity(m:u32)->f32{if m<21u{return catalog_shadow[m];}return 1.0;}
+fn opacity(m:u32)->f32{if m<22u{return catalog_shadow[m];}return 1.0;}
 struct House {position:vec4<f32>,state:vec4<f32>};
 @group(0) @binding(7) var buildings:texture_2d_array<u32>;
 @group(0) @binding(8) var<uniform> houses:array<House,8>;
@@ -130,7 +130,7 @@ fn cell(pos:vec2<i32>)->vec4<u32> {
     return data;
 }
 fn palette(m:u32)->vec3<f32> {
-    if m<21u{return catalog_visual[m].xyz/255.0;}
+    if m<22u{return catalog_visual[m].xyz/255.0;}
     return vec3<f32>(133,106,68)/255.0;
 }
 fn hash(pos:vec2<i32>)->f32 {
@@ -161,7 +161,7 @@ fn rock_face(ip:vec2<i32>)->RockFace {
 // Optical coefficients from lighting.js, integrated in world-pixel distance.
 // Using a minimum attenuation per sample made nearby light stop after one pixel.
 fn material_absorption(m:u32)->f32 {
-    if m<21u{return catalog_visual[m].w;}
+    if m<22u{return catalog_visual[m].w;}
     return 0.18;
 }
 fn optical_density(ip:vec2<i32>)->f32 {
@@ -606,7 +606,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     if material==63u {leaf=19u;color=vec3<f32>(0.95,0.06,0.12)*max(vec3<f32>(0.35),lamp(world,false));}
     if material==64u {leaf=20u;color=vec3<f32>(1,0.86,0.58)*max(vec3<f32>(0.35),lamp(world,false));}
     var glow=vec4<f32>(0,0,0,-1);
-    if material<21u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
+    if material<22u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
     if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
     if material==54u && grains[ii].motion.w>0.0 && any(catalog_glow[18u].rgb>vec3<f32>(0)) {glow=vec4<f32>(catalog_glow[18u].rgb*4.0*grains[ii].motion.w*smoothstep(0.0,0.2,grains[ii].data.w),min(6.0,catalog_glow[18u].w));}
     if is_insect&&grains[ii].motion.z>0.0 {

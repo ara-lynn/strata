@@ -370,6 +370,12 @@ impl FireSystem {
                     break;
                 }
                 if world.solid(jet.x as i32, jet.y as i32) || physics.point_solid(jet.x, jet.y) {
+                    if world.get(jet.x as i32, jet.y as i32) == Some(crate::snow::SNOW) {
+                        self.sources.push(FireSource {
+                            position: [jet.x, jet.y, 4.0, 0.9],
+                            flow: [jet.dx * 50.0, jet.dy * 50.0, 0.0, 0.0],
+                        });
+                    }
                     alive = false;
                     break;
                 }

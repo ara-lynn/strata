@@ -33,6 +33,7 @@ mod outcrop_checks;
 mod reactive_checks;
 mod renderer;
 mod skylight;
+mod snow_checks;
 mod spark_checks;
 mod surface;
 mod surface_checks;
@@ -1291,6 +1292,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--grass-test") {
         return grass_test();
+    }
+    if std::env::args().any(|a| a == "--snow-test") {
+        return snow_checks::run();
     }
     if std::env::args().any(|a| a == "--wildlife-test") {
         return kikimora_checks::run_wildlife();

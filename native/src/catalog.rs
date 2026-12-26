@@ -185,7 +185,7 @@ impl Catalog {
         for d in builtins
             .materials
             .iter()
-            .filter(|d| matches!(d.id, 18..=20))
+            .filter(|d| matches!(d.id, 18..=21))
         {
             if !m.materials.iter().any(|v| v.id == d.id) {
                 m.materials.push(d.clone());
@@ -194,12 +194,12 @@ impl Catalog {
         let ids: HashSet<_> = m.materials.iter().map(|v| v.id).collect();
         let keys: HashSet<_> = m.materials.iter().map(|v| &v.key).collect();
         ensure!(
-            m.materials.len() == 22
-                && ids.len() == 22
-                && keys.len() == 22
-                && (0..21).all(|id| ids.contains(&id))
+            m.materials.len() == 23
+                && ids.len() == 23
+                && keys.len() == 23
+                && (0..22).all(|id| ids.contains(&id))
                 && ids.contains(&255),
-            "material IDs 0..20 and water tool 255 must remain stable and unique"
+            "material IDs 0..21 and water tool 255 must remain stable and unique"
         );
         let mut params = std::array::from_fn(|i| MaterialParams {
             liquid: None,
@@ -427,25 +427,25 @@ impl Catalog {
     /// Shader constants are compiled once, preserving constant-folding in hot pixel code.
     pub fn shader_constants(&self) -> String {
         let mut out =
-            String::from("const catalog_visual:array<vec4<f32>,21> = array<vec4<f32>,21>(\n");
-        for id in 0..21 {
+            String::from("const catalog_visual:array<vec4<f32>,22> = array<vec4<f32>,22>(\n");
+        for id in 0..22 {
             let m = self.definition(id);
             out.push_str(&format!(
                 "vec4<f32>({}.0,{}.0,{}.0,{:?}),\n",
                 m.color[0], m.color[1], m.color[2], m.absorption
             ));
         }
-        out.push_str(");\nconst catalog_shadow:array<f32,21> = array<f32,21>(");
-        for id in 0..21 {
+        out.push_str(");\nconst catalog_shadow:array<f32,22> = array<f32,22>(");
+        for id in 0..22 {
             out.push_str(&format!("{:?},", self.definition(id).shadow_opacity));
         }
-        out.push_str(");\nconst catalog_sun_shadow:array<f32,21> = array<f32,21>(");
-        for id in 0..21 {
+        out.push_str(");\nconst catalog_sun_shadow:array<f32,22> = array<f32,22>(");
+        for id in 0..22 {
             out.push_str(&format!("{:?},", self.definition(id).sun_opacity));
         }
         out.push_str(");\n");
-        out.push_str("const catalog_glow:array<vec4<f32>,21> = array<vec4<f32>,21>(");
-        for id in 0..21 {
+        out.push_str("const catalog_glow:array<vec4<f32>,22> = array<vec4<f32>,22>(");
+        for id in 0..22 {
             let g = self.definition(id).glow;
             let c = g.radiance();
             out.push_str(&format!(

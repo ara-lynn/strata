@@ -104,3 +104,5 @@ pub mod wolf;
 pub mod raven;
 
 pub mod magpie;
+
+pub mod snow;

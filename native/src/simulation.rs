@@ -77,6 +77,7 @@ pub struct Simulation {
     pub vegetation: crate::flexible::Vegetation,
     pub grass: crate::grass::Grass,
     pub weather: crate::weather::Weather,
+    pub snow: crate::snow::Snow,
     pub weapon: Weapon,
     pub shots: Vec<Shot>,
     shot_buffer: Vec<Shot>,
@@ -519,6 +520,7 @@ impl Simulation {
             vegetation: crate::flexible::Vegetation::default(),
             grass: crate::grass::Grass::default(),
             weather: crate::weather::Weather::default(),
+            snow: Default::default(),
             weapon: Weapon::Launcher,
             shots: Vec::new(),
             shot_buffer: Vec::new(),
@@ -790,7 +792,7 @@ impl Simulation {
                 let Some(mat) = self
                     .world
                     .get(x, y)
-                    .filter(|m| matches!(m, 3 | 4 | 5 | 6 | 7 | 11 | 17))
+                    .filter(|m| matches!(m, 3 | 4 | 5 | 6 | 7 | 11 | 17 | 21))
                 else {
                     continue;
                 };
@@ -1238,6 +1240,15 @@ impl Simulation {
             &mut self.water_pours,
         );
         self.fire.rain(&self.weather.wet_cells);
+        self.snow.step(
+            &mut self.world,
+            &self.physics,
+            self.camera,
+            self.tick,
+            self.wind,
+            &self.fire.sources,
+            &mut self.water_pours,
+        );
         // Only the viewport plus one chunk is active. Offscreen grains retain state.
         let cam = self.camera;
         let rates = crate::particle_rates::ParticleRates::new(dt);
@@ -1297,6 +1308,13 @@ impl Simulation {
                     i += 1;
                     continue;
                 }
+            }
+            if g.mat == crate::snow::SNOW && self.snow.hot(g.x, g.y) && self.water_pours.len() < 64
+            {
+                self.water_pours
+                    .push([g.x.floor() as i32, g.y.floor() as i32, 0, 256]);
+                self.grains.swap_remove(i);
+                continue;
             }
             let material = &material_table[g.mat as usize];
             let acceleration = material.acceleration[0]
@@ -1418,6 +1436,18 @@ impl Simulation {
                 for k in 0..416 {
                     let x = if direction == 1 { x0 + k } else { x0 + 415 - k };
                     let mat = materials[(x - x0) as usize];
+                    if mat == crate::snow::SNOW
+                        && self.tick.is_multiple_of(6)
+                        && self.snow.melt_cell(
+                            &mut self.world,
+                            x,
+                            y,
+                            self.tick,
+                            &mut self.water_pours,
+                        )
+                    {
+                        continue;
+                    }
                     let period = match mat {
                         3 => 1,
                         4 => 2,
@@ -1425,6 +1455,7 @@ impl Simulation {
                         7 => 12,
                         11 => 1,
                         17 => 2,
+                        21 => 6,
                         8 => 4,
                         _ => continue,
                     };

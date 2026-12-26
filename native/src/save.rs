@@ -93,7 +93,7 @@ impl PackedRaster {
             origin: self.origin,
             cells: self
                 .cells
-                .unpack(self.width * self.height, 20)?
+                .unpack(self.width * self.height, 21)?
                 .into_iter()
                 .map(|v| v as u8)
                 .collect(),
@@ -126,6 +126,8 @@ pub struct Snapshot {
     scenery: crate::scenery::Scenery,
     vegetation: crate::flexible::Vegetation,
     weather: crate::weather::Weather,
+    #[serde(default)]
+    snow: crate::snow::Snow,
     generator: u32,
     seed: u32,
     tick: u64,
@@ -221,6 +223,7 @@ impl Snapshot {
             scenery: s.scenery.clone(),
             vegetation: s.vegetation.clone(),
             weather: s.weather.clone(),
+            snow: s.snow.clone(),
             generator: GENERATOR_VERSION,
             seed: s.world.terrain.seed,
             tick: s.tick,
@@ -276,6 +279,7 @@ impl Snapshot {
         })
     }
     pub fn restore(mut self) -> Result<Simulation> {
+        ensure!(self.snow.valid(), "invalid snow state");
         ensure!(self.insects.valid(), "invalid insect state");
         ensure!(self.enemies.valid(), "invalid enemy state");
         self.enemies.clear_runtime();
@@ -325,7 +329,7 @@ impl Snapshot {
                 s.world.water_momentum.insert(c.key, data);
             }
             let bytes = |r: Runs| -> Result<Vec<u8>> {
-                Ok(r.unpack(AREA, 20)?.into_iter().map(|v| v as u8).collect())
+                Ok(r.unpack(AREA, 21)?.into_iter().map(|v| v as u8).collect())
             };
             ensure!(
                 !s.world.chunks.contains_key(&c.key) && !s.world.archive.files.contains_key(&c.key),
@@ -470,6 +474,7 @@ impl Snapshot {
         s.scenery = self.scenery;
         s.vegetation = self.vegetation;
         s.weather = self.weather;
+        s.snow = self.snow;
         s.weather.reset_transient();
         s.tick = self.tick;
         s.hp = self.hp;
