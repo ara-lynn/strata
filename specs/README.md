@@ -8,6 +8,7 @@
 - [CODE-002: мир, чанки и сохранение](code/world-and-storage.md).
 - [CODE-003: рендеринг, свет и планы](code/rendering.md).
 - [CODE-004: каталог материалов и объектов](code/content-catalog.md).
+- [CODE-005: граница движка и игры](code/engine-and-game.md).
 
 ## Механики
 
