@@ -450,6 +450,11 @@ impl Kikimoras {
                     continue;
                 }
                 generated.insert(section);
+                // The first 512 px introduce one hostile, rather than every species
+                // and a full wolf pack at once. Peaceful wildlife is unaffected.
+                if section == 0 && !kind.peaceful() && kind != Kind::Kikimora {
+                    continue;
+                }
                 if kind == Kind::Wolf && !(section as u32).is_multiple_of(4)
                     || kind == Kind::Hare && !(section as u32).is_multiple_of(2)
                     || kind == Kind::Raven && section != 0 && (section as u32).is_multiple_of(2)

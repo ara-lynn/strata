@@ -159,20 +159,25 @@ fn save_restores_mixed_species_and_legacy_maps() {
 #[test]
 fn population_adds_leshy_to_visited_regions_once() {
     let mut w = World::new(137);
-    let y = w.terrain.surface(200);
-    w.bootstrap(200, y - 25);
-    let ly = w.terrain.surface(360);
-    w.bootstrap(360, ly - 10);
+    let noise = strata_native::noise::Noise(137 ^ 0x6b696b69);
+    let section = (1..32)
+        .find(|&s| !noise.hash(s, 31).is_multiple_of(3))
+        .unwrap();
+    let offset = section * 512;
+    let y = w.terrain.surface(offset + 200);
+    w.bootstrap(offset + 200, y - 25);
+    let ly = w.terrain.surface(offset + 360);
+    w.bootstrap(offset + 360, ly - 10);
     let physics = Physics::new(20.0, y as f32 - 19.0);
     let mut k = Kikimoras::default();
-    k.generated.insert(0);
-    k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
+    k.generated.insert(section);
+    k.populate(&w, &physics, [offset as f32, y as f32 - 170.0]);
     assert_eq!(
         k.entities.iter().filter(|e| e.kind == Kind::Leshy).count(),
         1
     );
     let count = k.entities.len();
-    k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
+    k.populate(&w, &physics, [offset as f32, y as f32 - 170.0]);
     assert_eq!(k.entities.len(), count);
 }
 

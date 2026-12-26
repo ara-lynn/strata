@@ -309,9 +309,9 @@ fn mixed_wildlife_save_restores_pack_and_perch_state_and_legacy_defaults() {
 #[test]
 fn automatic_wolves_form_one_pack_in_an_old_region() {
     let mut w = World::new(137);
-    let y = w.terrain.surface(250);
+    let y = w.terrain.surface(2048 + 250);
     for x in [215, 250, 285] {
-        w.bootstrap(x, w.terrain.surface(x) - 10);
+        w.bootstrap(2048 + x, w.terrain.surface(2048 + x) - 10);
     }
     let mut k = Kikimoras::default();
     for set in [
@@ -322,17 +322,40 @@ fn automatic_wolves_form_one_pack_in_an_old_region() {
         &mut k.hare_generated,
         &mut k.raven_generated,
     ] {
-        set.insert(0);
+        set.insert(4);
     }
     let physics = Physics::new(20.0, y as f32 - 19.0);
-    k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
+    k.populate(&w, &physics, [2048.0, y as f32 - 170.0]);
     assert!(k.entities.len() >= 2);
     assert!(
         k.entities
             .iter()
-            .all(|e| e.kind == Kind::Wolf && e.pack == 1)
+            .all(|e| e.kind == Kind::Wolf && e.pack == 5)
     );
     let n = k.entities.len();
-    k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
+    k.populate(&w, &physics, [2048.0, y as f32 - 170.0]);
     assert_eq!(k.entities.len(), n);
+}
+
+#[test]
+fn starting_region_has_one_hostile_and_keeps_peaceful_wildlife() {
+    for seed in [1, 42, 137, 4096] {
+        let mut w = World::new(seed);
+        for x in (0..512).step_by(32) {
+            w.bootstrap(x, w.terrain.surface(x) - 10);
+        }
+        let y = w.terrain.surface(200);
+        let physics = Physics::new(42.0, y as f32 - 19.0);
+        let mut k = Kikimoras::default();
+        let camera = [0.0, y as f32 - 170.0];
+        k.populate(&w, &physics, camera);
+        let hostile: Vec<_> = k.entities.iter().filter(|e| !e.kind.peaceful()).collect();
+        assert_eq!(hostile.len(), 1, "seed={seed}");
+        assert_eq!(hostile[0].kind, Kind::Kikimora);
+        assert!(k.entities.iter().any(|e| e.kind == Kind::Raven));
+        assert!(k.entities.iter().any(|e| e.kind == Kind::Fox));
+        let count = k.entities.len();
+        k.populate(&w, &physics, camera);
+        assert_eq!(k.entities.len(), count);
+    }
 }

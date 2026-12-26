@@ -229,14 +229,19 @@ fn a_wall_added_mid_lunge_blocks_the_blade() {
 #[test]
 fn existing_region_gets_poludnitsa_only_once() {
     let mut w = World::new(137);
-    let y = w.terrain.surface(460);
-    w.bootstrap(460, y - 10);
+    let noise = strata_native::noise::Noise(137 ^ 0x6b696b69);
+    let section = (1..32)
+        .find(|&s| !noise.hash(s, 41).is_multiple_of(3))
+        .unwrap();
+    let offset = section * 512;
+    let y = w.terrain.surface(offset + 460);
+    w.bootstrap(offset + 460, y - 10);
     let mut k = Kikimoras::default();
-    k.generated.insert(0);
-    k.leshy_generated.insert(0);
-    k.fox_generated.insert(0);
+    k.generated.insert(section);
+    k.leshy_generated.insert(section);
+    k.fox_generated.insert(section);
     let physics = Physics::new(20.0, y as f32 - 19.0);
-    let camera = [0.0, y as f32 - 170.0];
+    let camera = [offset as f32, y as f32 - 170.0];
     k.populate(&w, &physics, camera);
     assert_eq!(
         k.entities
