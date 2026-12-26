@@ -396,6 +396,30 @@ fn water_refraction(world:vec2<f32>,amount:f32)->vec2<f32> {
     let warp=drift*(0.95+stir)+vec2<f32>(slope*0.65,flow.y*0.006);
     return round(clamp(warp*smoothstep(0.05,0.6,amount),vec2<f32>(-4),vec2<f32>(4)));
 }
+// Most inclusions are small chips; larger pebbles are occasional accents.
+fn cut_stone_size(seed:u32)->i32 {
+    let bucket=seed%10u;
+    if bucket<7u {return 2+i32((seed>>4u)&1u);}
+    if bucket<9u {return 3+i32((seed>>4u)&1u);}
+    return 5+i32((seed>>4u)%3u);
+}
+// The same irregular pixel silhouette is used for drawing and whole-stone fitting.
+fn cut_stone_contains(pixel:vec2<i32>,size:vec2<i32>,seed:u32)->bool {
+    if any(pixel<vec2<i32>(0))||any(pixel>=size) {return false;}
+    let p=(vec2<f32>(pixel)+vec2<f32>(0.5))/vec2<f32>(size)*2.0-1.0;
+    let flip=select(-1.0,1.0,(seed&1u)!=0u);
+    let skew=(f32((seed>>3u)&3u)-1.5)*0.13;
+    let v=vec2<f32>(p.x*flip+skew*p.y,p.y);
+    let a=abs(v);
+    switch (seed>>6u)%6u {
+        case 0u: {return dot(v,v)<=1.0;}
+        case 1u: {return max(a.x,a.y)<0.98&&a.x+a.y<1.48&&v.x*0.6+v.y<1.05;}
+        case 2u: {return a.x*0.8+a.y<1.12&&dot(v,v)<1.22;}
+        case 3u: {return v.x> -0.94&&v.x<0.78-0.28*v.y&&a.x+a.y<1.5;}
+        case 4u: {return abs(v.x+0.3*v.y)+0.75*a.y<1.1&&dot(v,v)<1.25;}
+        default: {return dot(v,v)<1.08&&v.x-v.y*0.5<0.79;}
+    }
+}
 // One jittered, bounded inclusion per candidate cell. Different row offsets
 // hide the grid; the stone stays inside its cell, so no neighbour search is needed.
 fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
@@ -406,14 +430,16 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     let tile=vec2<i32>(floor(vec2<f32>(shifted)/f32(spacing)));
     let h=rock_hash(tile+vec2<i32>(i32(mat)*31,73));
     let local=shifted-tile*spacing;
-    let radius=min(vec2<i32>(1+i32((h>>16u)%3u),1+i32((h>>20u)%3u)),vec2<i32>((spacing-1)/2));
+    let size_hash=rock_hash(tile+vec2<i32>(i32(mat)*19,173));
+    let size=min(vec2<i32>(cut_stone_size(size_hash),cut_stone_size(size_hash>>11u)),vec2<i32>(spacing));
     let jittered=vec2<i32>(spacing/2)+vec2<i32>(i32((h>>8u)%5u)-2,i32((h>>12u)%5u)-2);
-    // Fit the whole ellipse into the candidate cell instead of clipping it.
-    let center=clamp(jittered,radius,vec2<i32>(spacing-1)-radius);
-    let world_center=tile*spacing+center-vec2<i32>(offset,0);
-    let q=local-center;
-    let shape=vec2<f32>(q)/(vec2<f32>(radius)+vec2<f32>(0.35));
-    let inside=dot(shape,shape)<=1.0;
+    // Keep both even-sized chips and large asymmetric stones inside the cell.
+    let origin=clamp(jittered-size/2,vec2<i32>(0),vec2<i32>(spacing)-size);
+    let world_origin=tile*spacing+origin-vec2<i32>(offset,0);
+    let world_center=world_origin+size/2;
+    let q=local-origin;
+    let shape=(vec2<f32>(q)+vec2<f32>(0.5))/vec2<f32>(size)*2.0-1.0;
+    let inside=cut_stone_contains(q,size,size_hash);
     let base=palette(mat)*0.74;
     if !inside {return base;}
     // Low-frequency abundance changes placement only, never the pixel albedo:
@@ -425,10 +451,9 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     if !populated {return base;}
     // Check the exact pixel silhouette, including material seams and small holes.
     // Reject a partial candidate as a whole; no extra render pass or CPU mask.
-    for(var y= -radius.y;y<=radius.y;y++) {
-        for(var x= -radius.x;x<=radius.x;x++) {
-            let sample_shape=vec2<f32>(f32(x),f32(y))/(vec2<f32>(radius)+vec2<f32>(0.35));
-            if dot(sample_shape,sample_shape)<=1.0&&terrain_material(world_center+vec2<i32>(x,y))!=mat {return base;}
+    for(var y=0;y<size.y;y++) {
+        for(var x=0;x<size.x;x++) {
+            if cut_stone_contains(vec2<i32>(x,y),size,size_hash)&&terrain_material(world_origin+vec2<i32>(x,y))!=mat {return base;}
         }
     }
     let variation=f32((h>>24u)&3u)/3.0;
