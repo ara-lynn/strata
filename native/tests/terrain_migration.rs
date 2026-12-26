@@ -130,3 +130,43 @@ fn naturally_rooted_tree_follows_the_repaired_surface_on_old_map_load() {
     assert!((after - before - (floor - y) as f32).abs() < 0.001);
     assert!(prop.passable && upgraded.physics.scene.bodies[prop.handle].is_fixed());
 }
+
+#[test]
+fn version_three_ceiling_upgrade_preserves_excavation() {
+    let mut s = legacy();
+    let old = Terrain::with_version(137, 3).unwrap();
+    for cy in 8..13 {
+        let mut c = old.generate(2, cy);
+        c.modified = true;
+        s.world.chunks.insert((2, cy), c);
+    }
+    let key = (2, 9);
+    let new = Terrain::new(137).generate(key.0, key.1);
+    let old_cells = &s.world.chunks[&key].cells;
+    let differences: Vec<_> = old_cells
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| **m != new.cells[*i])
+        .map(|(i, _)| i)
+        .collect();
+    assert!(
+        !differences.is_empty(),
+        "ceiling shape must actually change"
+    );
+    let edited = differences[0];
+    let x = key.0 * CHUNK + (edited % CHUNK as usize) as i32;
+    let y = key.1 * CHUNK + (edited / CHUNK as usize) as i32;
+    s.world.set_colored(x, y, 8, 0x234567);
+    let mut value = serde_json::to_value(Snapshot::capture(&s).unwrap()).unwrap();
+    value["generator"] = 3.into();
+    let upgraded = serde_json::from_value::<Snapshot>(value)
+        .unwrap()
+        .restore()
+        .unwrap();
+    assert_eq!(upgraded.world.get(x, y), Some(8));
+    assert_eq!(upgraded.world.color(x, y), 0x234567);
+    for i in differences.into_iter().skip(1) {
+        assert_eq!(upgraded.world.chunks[&key].cells[i], new.cells[i]);
+    }
+    assert_eq!(old.surface(317), Terrain::new(137).surface(317));
+}

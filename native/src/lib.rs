@@ -112,3 +112,5 @@ pub mod settling;
 pub mod engine;
 
 pub mod blast_residue;
+
+pub mod cut_texture;

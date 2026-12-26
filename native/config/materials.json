@@ -89,6 +89,11 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "cut_texture": {
+        "contrast": 0.24,
+        "scale": 0.13,
+        "coverage": 0.3
       }
     },
     {
@@ -136,6 +141,11 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "cut_texture": {
+        "contrast": 0.28,
+        "scale": 0.13,
+        "coverage": 0.3
       }
     },
     {
@@ -277,6 +287,11 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "cut_texture": {
+        "contrast": 0.24,
+        "scale": 0.13,
+        "coverage": 0.24
       }
     },
     {
@@ -324,6 +339,11 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "cut_texture": {
+        "contrast": 0.24,
+        "scale": 0.17,
+        "coverage": 0.24
       }
     },
     {
@@ -371,6 +391,11 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "cut_texture": {
+        "contrast": 0.24,
+        "scale": 0.13,
+        "coverage": 0.24
       }
     },
     {
@@ -512,6 +537,11 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "cut_texture": {
+        "contrast": 0.24,
+        "scale": 0.13,
+        "coverage": 0.24
       }
     },
     {
@@ -606,6 +636,11 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "cut_texture": {
+        "contrast": 0.24,
+        "scale": 0.13,
+        "coverage": 0.24
       }
     },
     {

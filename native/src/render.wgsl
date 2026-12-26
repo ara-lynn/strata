@@ -434,6 +434,18 @@ fn water_refraction(world:vec2<f32>,amount:f32)->vec2<f32> {
                 if m==12u {color=mix(vec3<f32>(0.37,0.57,0.21),vec3<f32>(0.16,0.29,0.14),f32(d)/4.0)*(0.85+hash(ip)*0.2);break;}
                 if m==0u||m==2u{break;}}
         }
+        // Quantised world-space chips: clustered dark/light art pixels, not
+        // smooth screen noise or a repeating tile. Lit by the existing sources.
+        let texture=catalog_cut_texture[min(data.r,21u)];
+        if texture.x>0.0&&depth>0.0 {
+            let cluster_noise=stone_noise(world*texture.y+vec2<f32>(31.7,19.3));
+            let grain=f32(rock_hash(ip+vec2<i32>(17,43))&255u)/255.0;
+            let mottled=cluster_noise*0.65+(grain-0.5)*0.55;
+            let dark=mottled<(-0.32+texture.z*0.65);
+            let bright=mottled>0.30;
+            let chip=select(select(0.0,texture.x*0.65,bright),-texture.x,dark);
+            color*=1.0+chip*depth;
+        }
         var illumination=relief_light(world,normal,false,edge*depth,0.0);
         if rocky||data.r==10u {
             let hard=0.16+0.84*exp(-max(0.0,distance-1.0)/5.5);

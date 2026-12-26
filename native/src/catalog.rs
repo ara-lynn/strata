@@ -16,6 +16,8 @@ static CATALOG: OnceLock<Catalog> = OnceLock::new();
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
     #[serde(default)]
+    pub cut_texture: crate::cut_texture::CutTexture,
+    #[serde(default)]
     pub liquid: Option<crate::reactive_liquids::LiquidParams>,
     #[serde(default)]
     pub spark_contact: Option<crate::spark_physics::SparkContact>,
@@ -222,6 +224,7 @@ impl Catalog {
         // Keys also form part of the save-format contract; reordering JSON is safe.
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
+            ensure!(d.cut_texture.valid(), "invalid cut texture for {}", d.key);
             ensure!(
                 d.blast_residue.valid(),
                 "invalid blast residue for {}",
@@ -461,6 +464,15 @@ impl Catalog {
             out.push_str(&format!(
                 "vec4<f32>({:?},{:?},{:?},{:?}),",
                 c[0], c[1], c[2], g.radius
+            ));
+        }
+        out.push_str(");\n");
+        out.push_str("const catalog_cut_texture:array<vec4<f32>,22> = array<vec4<f32>,22>(");
+        for id in 0..22 {
+            let t = self.definition(id).cut_texture;
+            out.push_str(&format!(
+                "vec4<f32>({:?},{:?},{:?},0.0),",
+                t.contrast, t.scale, t.coverage
             ));
         }
         out.push_str(");\n");

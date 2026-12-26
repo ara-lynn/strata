@@ -5,7 +5,7 @@ pub const AREA: usize = (CHUNK * CHUNK) as usize;
 pub const WIDTH: i32 = 16384;
 pub const HEIGHT: i32 = 5120;
 pub const SKY: i32 = 1024;
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 4;
 
 #[derive(Clone)]
 pub struct Chunk {
@@ -25,6 +25,7 @@ struct Column {
     s: i32,
     beds: [f64; 3],
     layers: Vec<(f64, f64)>,
+    ceilings: Vec<f64>,
 }
 #[derive(Clone, Copy)]
 pub struct Terrain {
@@ -43,7 +44,7 @@ impl Terrain {
         }
     }
     pub fn with_version(seed: u32, version: u32) -> Option<Self> {
-        matches!(version, 2 | GENERATOR_VERSION).then_some(Self {
+        matches!(version, 2 | 3 | GENERATOR_VERSION).then_some(Self {
             version,
             ..Self::new(seed)
         })
@@ -85,7 +86,7 @@ impl Terrain {
             s as f64 + 58.0 + n.sample(x * 0.0025, 21.0) * 13.0,
             s as f64 + 86.0 + n.sample(x * 0.003, 35.0) * 8.0,
         ];
-        let layers = (0..=((HEIGHT - s) as f64 / 192.0).ceil() as i32)
+        let layers: Vec<_> = (0..=((HEIGHT - s) as f64 / 192.0).ceil() as i32)
             .map(|l| {
                 let l = l as f64;
                 (
@@ -102,7 +103,26 @@ impl Terrain {
                 )
             })
             .collect();
-        Column { s, beds, layers }
+        let ceilings = if self.version >= 4 {
+            (0..layers.len())
+                .map(|l| {
+                    let l = l as f64;
+                    // Global coordinates and precomputed per column, not per cell.
+                    let chips = n.sample(x * 0.29 + 37.0, l * 13.0 + 71.0) * 1.8;
+                    let ridges = n.sample(x * 0.085, l * 19.0 + 43.0) * 3.4;
+                    let teeth = (n.sample(x * 0.041 + 11.0, l * 7.0 + 93.0) - 0.12).max(0.0) * 6.0;
+                    (chips + ridges + teeth).clamp(-3.0, 6.0)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Column {
+            s,
+            beds,
+            layers,
+            ceilings,
+        }
     }
     fn material(self, x: i32, y: i32, c: &Column) -> u8 {
         if y < c.s {
@@ -134,7 +154,13 @@ impl Terrain {
         }
         let l = ((depth as f64 - 64.0) / 192.0 + 0.5).floor().max(0.0) as usize;
         let room = c.layers[l.min(c.layers.len() - 1)];
-        if (y as f64 - room.0).abs() < room.1 {
+        let delta = y as f64 - room.0;
+        let inside = if self.version >= 4 {
+            delta > -room.1 + c.ceilings[l.min(c.ceilings.len() - 1)] && delta < room.1
+        } else {
+            delta.abs() < room.1
+        };
+        if inside {
             return true;
         }
         if depth >= 45 {
@@ -269,6 +295,35 @@ impl Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ceiling_relief_changes_roofs_without_raising_cave_floors() {
+        let terrain = Terrain::new(137);
+        let old = Terrain::with_version(137, 3).unwrap();
+        let mut changed = 0;
+        for x in (160..800).step_by(3) {
+            let c = terrain.column(x);
+            let before = old.column(x);
+            for (level, &(center, half)) in c.layers.iter().take(8).enumerate() {
+                let roof = (center - half).floor() as i32;
+                for y in roof - 4..=roof + 7 {
+                    changed += usize::from(terrain.cave(x, y, &c) != old.cave(x, y, &before));
+                }
+                let floor = (center + half).floor() as i32;
+                for y in floor - 2..=floor + 2 {
+                    assert_eq!(
+                        terrain.cave(x, y, &c),
+                        old.cave(x, y, &before),
+                        "floor changed at {x},{y}, level {level}"
+                    );
+                }
+            }
+            assert_eq!(c.s, before.s);
+        }
+        assert!(
+            changed > 500,
+            "roof relief must change the actual cave silhouette"
+        );
+    }
     #[test]
     fn generation_does_not_depend_on_where_the_chunk_is_cut() {
         for seed in [137, 4, 42] {
