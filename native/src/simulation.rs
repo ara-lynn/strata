@@ -90,7 +90,6 @@ pub struct Simulation {
     pub wind: f32,
     pub tool_animation: f32,
     cooldown: f32,
-    jump_was_down: bool,
     interact_was_down: bool,
     spawn_cooldown: f32,
     foot_distance: f32,
@@ -534,7 +533,6 @@ impl Simulation {
             wind: 8.0,
             tool_animation: 0.0,
             cooldown: 0.0,
-            jump_was_down: false,
             interact_was_down: false,
             spawn_cooldown: 0.0,
             foot_distance: 0.0,
@@ -955,7 +953,7 @@ impl Simulation {
             PhysicsStep {
                 camera: self.camera,
                 direction: (input.right as i32 - input.left as i32) as f32,
-                jump: input.jump && !self.jump_was_down,
+                jump: input.jump,
                 free_camera: self.free_camera,
                 tick: self.tick,
                 dt,
@@ -1007,7 +1005,6 @@ impl Simulation {
             let upper = (self.player.y - 5.0).clamp(0.0, HEIGHT as f32 - VIEW[1]);
             self.camera[1] = self.camera[1].clamp(lower, upper.max(lower));
         }
-        self.jump_was_down = input.jump;
         self.camera[0] = self.camera[0].clamp(0.0, WIDTH as f32 - VIEW[0]);
         self.camera[1] = self.camera[1].clamp(0.0, HEIGHT as f32 - VIEW[1]);
         self.cooldown = (self.cooldown - dt).max(0.0);
