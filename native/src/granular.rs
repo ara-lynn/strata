@@ -10,13 +10,11 @@ pub fn deposit(
     let [px, py] = position;
     let x = px.floor() as i32;
     let y = py.floor() as i32;
-    let blocked = |xx: i32, yy: i32| {
-        world.solid(xx, yy) || physics.point_solid(xx as f32 + 0.5, yy as f32 + 0.5)
-    };
+    let blocked = |xx: i32, yy: i32| world.solid(xx, yy) || physics.cell_overlap(xx, yy);
     let embedded = world
         .get(x, y)
         .is_some_and(crate::reactive_liquids::solid_material)
-        || physics.point_solid(px, py);
+        || physics.cell_overlap(x, y);
     let noise = Noise(world.terrain.seed);
     let mut best = None;
     let mut score = f32::MAX;
@@ -27,8 +25,7 @@ pub fn deposit(
             }
             let xx = x + dx;
             let yy = y + dy;
-            if world.get(xx, yy) != Some(0) || physics.point_solid(xx as f32 + 0.5, yy as f32 + 0.5)
-            {
+            if world.get(xx, yy) != Some(0) || physics.cell_overlap(xx, yy) {
                 continue;
             }
             let supported = blocked(xx, yy + 1);
@@ -52,7 +49,7 @@ pub fn deposit(
                 && [-1, 1].iter().any(|side| {
                     (0..=3).all(|d| {
                         world.get(xx + side, yy + d) == Some(0)
-                            && !physics.point_solid((xx + side) as f32 + 0.5, (yy + d) as f32 + 0.5)
+                            && !physics.cell_overlap(xx + side, yy + d)
                     })
                 })
             {
@@ -114,8 +111,7 @@ pub fn downhill(
     };
     for side in [parity, -parity] {
         if (0..=limit).all(|d| {
-            world.get(x + side, y + d) == Some(0)
-                && !physics.point_solid((x + side) as f32 + 0.5, (y + d) as f32 + 0.5)
+            world.get(x + side, y + d) == Some(0) && !physics.cell_overlap(x + side, y + d)
         }) {
             return Some(side);
         }

@@ -5,6 +5,14 @@ use std::collections::HashMap;
 const SIDE: f32 = 32.0;
 pub trait SolidQuery {
     fn point_solid(&self, x: f32, y: f32) -> bool;
+    /// A settled grain occupies a whole pixel, not just its centre.
+    fn cell_overlap(&self, x: i32, y: i32) -> bool {
+        [0.01, 0.5, 0.99].into_iter().any(|dx| {
+            [0.01, 0.5, 0.99]
+                .into_iter()
+                .any(|dy| self.point_solid(x as f32 + dx, y as f32 + dy))
+        })
+    }
 }
 impl SolidQuery for Physics {
     fn point_solid(&self, x: f32, y: f32) -> bool {
@@ -14,6 +22,7 @@ impl SolidQuery for Physics {
 #[derive(Default)]
 pub struct ParticleIndex {
     bins: HashMap<(i32, i32), Vec<usize>>,
+    signatures: Vec<u64>,
 }
 pub struct ParticleContacts<'a> {
     index: &'a ParticleIndex,
@@ -30,17 +39,44 @@ impl ParticleIndex {
         for bin in self.bins.values_mut() {
             bin.clear();
         }
+        self.signatures.clear();
         for (i, p) in physics.props.iter().enumerate() {
+            self.signatures.push(0);
             if !chemical && (p.passable || !p.physics_enabled) {
                 continue;
             }
             let b = &physics.scene.bodies[p.handle];
+            // Chemical queries never use sleep signatures. Passable trees are absent
+            // from granular contacts, so do not walk their skeleton colliders here.
+            if !chemical {
+                let mut hash = p.id as u64;
+                for v in [b.translation().x, b.translation().y, b.rotation().angle()] {
+                    hash = hash.rotate_left(9) ^ v.to_bits() as u64;
+                }
+                for &h in b.colliders() {
+                    let c = &physics.scene.colliders[h];
+                    if !c.is_sensor() {
+                        let (index, generation) = h.into_raw_parts();
+                        hash = hash.rotate_left(11) ^ (index as u64 | ((generation as u64) << 32));
+                        if let Some(pose) = c.position_wrt_parent() {
+                            for v in [
+                                pose.translation.x,
+                                pose.translation.y,
+                                pose.rotation.angle(),
+                            ] {
+                                hash = hash.rotate_left(7) ^ v.to_bits() as u64;
+                            }
+                        }
+                    }
+                }
+                self.signatures[i] = hash;
+            }
             let t = b.translation() * PX;
             // Match both reference narrow-phase bounds, including deformation
-            // and the 1.5px moving-surface contact probes.
+            // the 1.5px moving-surface probes and up to 6px of attached snow.
             let extent = ((p.size[0] + p.size[1]) * 0.5
                 + p.skeleton.as_ref().map_or(0.0, |r| r.displacement_extent())
-                + 1.0)
+                + 8.0)
                 .max(p.size[0].hypot(p.size[1]) * 0.5 + 2.0);
             let min = (
                 ((t.x - extent) / SIDE).floor() as i32,
@@ -71,6 +107,11 @@ impl ParticleContacts<'_> {
             .bins
             .get(&(((x / SIDE).floor() as i32), ((y / SIDE).floor() as i32)))
             .map_or(&[], Vec::as_slice)
+    }
+    pub fn support_stamp(&self, x: i32, y: i32) -> u64 {
+        self.candidates(x as f32, y as f32)
+            .iter()
+            .fold(0u64, |h, &i| h.rotate_left(13) ^ self.index.signatures[i])
     }
     pub fn chemical_at(&self, x: f32, y: f32) -> Option<(u32, i32, i32, u8)> {
         self.candidates(x, y)
@@ -138,8 +179,9 @@ impl ParticleContacts<'_> {
 }
 impl SolidQuery for ParticleContacts<'_> {
     fn point_solid(&self, x: f32, y: f32) -> bool {
-        self.candidates(x, y)
-            .iter()
-            .any(|&i| self.physics.prop_solid(&self.physics.props[i], x, y, false))
+        self.candidates(x, y).iter().any(|&i| {
+            let p = &self.physics.props[i];
+            self.physics.prop_solid(p, x, y, false) || self.physics.prop_snow_solid(p, x, y)
+        })
     }
 }

@@ -106,3 +106,5 @@ pub mod raven;
 pub mod magpie;
 
 pub mod snow;
+
+pub mod settling;

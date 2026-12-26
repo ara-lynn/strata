@@ -1293,6 +1293,13 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--grass-test") {
         return grass_test();
     }
+    if std::env::args().any(|a| a == "--settling-test") {
+        let path = std::env::args()
+            .skip_while(|a| a != "--settling-test")
+            .nth(1)
+            .ok_or_else(|| anyhow::anyhow!("--settling-test requires a fixture snapshot path"))?;
+        return fallen_checks::settling(std::path::Path::new(&path));
+    }
     if std::env::args().any(|a| a == "--snow-test") {
         return snow_checks::run();
     }

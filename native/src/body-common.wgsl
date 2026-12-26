@@ -45,7 +45,10 @@ fn rigid_inside(b:Rigid,world:vec2<f32>)->bool {
     var margin=2.0;
     if b.flex_right.w!=0.0{margin+=max(max(max(abs(b.flex_left.x),abs(b.flex_left.y)),abs(b.flex_left.z)),max(max(abs(b.flex_right.x),abs(b.flex_right.y)),abs(b.flex_right.z)))*b.shape.x*0.5;}
     if any(abs(world-b.pose.xy)>b.details.yz+vec2<f32>(margin)){return false;}
-    let local=rigid_local(b,world);
+    let delta=world-b.pose.xy;
+    var local=vec2<f32>(delta.x*b.pose.z+delta.y*b.pose.w,-delta.x*b.pose.w+delta.y*b.pose.z);
+    // The fallen trunk uses its rigid rest raster; only its soft canopy is folded.
+    if !(b.skeleton.w>0.0&&b.flex_right.y>0.5) {local=rigid_local(b,world);}
     if b.construction.x>0.0{return all(abs(local)<b.construction.xy*0.5);}
     if b.art.w>0.5{let pixel=rigid_raw_pixel(b,local+b.shape.xy*0.5);let mat=pixel&31u;return mat!=0u&&mat!=14u&&(pixel&128u)==0u;}
     if b.shape.z>0.5{return dot(local,local)<b.shape.x*b.shape.x*0.25;}

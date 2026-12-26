@@ -77,6 +77,8 @@ pub struct Simulation {
     pub vegetation: crate::flexible::Vegetation,
     pub grass: crate::grass::Grass,
     pub weather: crate::weather::Weather,
+    grain_rest: crate::settling::GrainRest,
+    tile_rest: crate::settling::TileRest,
     pub snow: crate::snow::Snow,
     pub weapon: Weapon,
     pub shots: Vec<Shot>,
@@ -520,6 +522,8 @@ impl Simulation {
             vegetation: crate::flexible::Vegetation::default(),
             grass: crate::grass::Grass::default(),
             weather: crate::weather::Weather::default(),
+            grain_rest: Default::default(),
+            tile_rest: Default::default(),
             snow: Default::default(),
             weapon: Weapon::Launcher,
             shots: Vec::new(),
@@ -1324,6 +1328,27 @@ impl Simulation {
                 self.grains.swap_remove(i);
                 continue;
             }
+            let stamp =
+                if g.vx.abs() <= 0.1 && g.vy.abs() <= 0.1 && material_table[g.mat as usize].loose {
+                    crate::settling::support_stamp(
+                        &self.world,
+                        &contacts,
+                        (g.x.floor() as i32).div_euclid(32),
+                        (g.y.floor() as i32).div_euclid(32),
+                    )
+                } else {
+                    0
+                };
+            if self.grain_rest.resting(
+                g,
+                stamp,
+                (!self.free_camera).then_some(&self.player),
+                self.wind,
+                self.tick,
+            ) {
+                i += 1;
+                continue;
+            }
             let material = &material_table[g.mat as usize];
             let acceleration = material.acceleration[0]
                 + if material.acceleration[1] == 0.0 {
@@ -1427,6 +1452,19 @@ impl Simulation {
                     }
                 }
             }
+            if rest && !deposited {
+                let stamp = if stamp == 0 {
+                    crate::settling::support_stamp(
+                        &self.world,
+                        &contacts,
+                        (g.x.floor() as i32).div_euclid(32),
+                        (g.y.floor() as i32).div_euclid(32),
+                    )
+                } else {
+                    stamp
+                };
+                self.grain_rest.observe(g, stamp, self.tick);
+            }
             if deposited {
                 self.grains.swap_remove(i);
             } else {
@@ -1438,11 +1476,45 @@ impl Simulation {
             let x0 = cam[0] as i32 - 8;
             let y0 = cam[1] as i32 - 8;
             let direction = if self.tick.is_multiple_of(4) { 1 } else { -1 };
+            let tx0 = x0.div_euclid(32);
+            let ty0 = y0.div_euclid(32);
+            let nx = (x0 + 415).div_euclid(32) - tx0 + 1;
+            let ny = (y0 + 315).div_euclid(32) - ty0 + 1;
+            let mut active = [false; 224];
+            for ry in 0..ny {
+                for rx in 0..nx {
+                    let tx = tx0 + rx;
+                    let ty = ty0 + ry;
+                    let stamp = crate::settling::support_stamp(&self.world, &contacts, tx, ty);
+                    let near = !self.free_camera
+                        && (self.player.x - tx as f32 * 32.0 - 16.0).abs() < 32.0
+                        && (self.player.y + 19.0 - ty as f32 * 32.0 - 16.0).abs() < 32.0;
+                    let hot =
+                        !self.fire.sources.is_empty() || !self.reactive_liquids.sources.is_empty();
+                    active[(ry * nx + rx) as usize] =
+                        self.tile_rest
+                            .active((tx, ty), stamp, self.tick, near || hot);
+                }
+            }
             let mut materials = [0; 416];
             for y in (y0..y0 + 316).rev() {
+                let row = (y.div_euclid(32) - ty0) * nx;
+                if !active[row as usize..(row + nx) as usize].iter().any(|&v| v) {
+                    continue;
+                }
                 self.world.material_row(x0, y, &mut materials, 0);
-                for k in 0..416 {
+                let mut k = 0;
+                while k < 416 {
                     let x = if direction == 1 { x0 + k } else { x0 + 415 - k };
+                    if !active[(row + x.div_euclid(32) - tx0) as usize] {
+                        k += if direction == 1 {
+                            32 - x.rem_euclid(32)
+                        } else {
+                            x.rem_euclid(32) + 1
+                        };
+                        continue;
+                    }
+                    k += 1;
                     let mat = materials[(x - x0) as usize];
                     if mat == crate::snow::SNOW
                         && self.tick.is_multiple_of(6)
@@ -1471,7 +1543,7 @@ impl Simulation {
                         continue;
                     }
                     if self.world.get(x, y + 1) == Some(0)
-                        && !contacts.point_solid(x as f32 + 0.5, y as f32 + 1.5)
+                        && !contacts.cell_overlap(x, y + 1)
                         && self.grains.len() < 24000
                     {
                         self.world.set(x, y, 0);
@@ -1530,7 +1602,7 @@ impl Simulation {
                         }
                         if (dx == 0 || self.world.get(x + dx, y) == Some(0))
                             && self.world.get(x + dx, y + 1) == Some(0)
-                            && !contacts.point_solid((x + dx) as f32 + 0.5, (y + 1) as f32 + 0.5)
+                            && !contacts.cell_overlap(x + dx, y + 1)
                         {
                             self.world.set(x, y, 0);
                             self.world.set(x + dx, y + 1, mat);

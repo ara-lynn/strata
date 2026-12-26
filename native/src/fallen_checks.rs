@@ -113,3 +113,48 @@ pub fn run() -> Result<()> {
     );
     Ok(())
 }
+
+/// GPU replay of the deterministic fixture written by tests/settling.rs.
+pub fn settling(path: &std::path::Path) -> Result<()> {
+    let mut s = strata_native::save::Snapshot::read(path)?.restore()?;
+    s.camera = [0.0; 2];
+    s.free_camera = true;
+    s.weather.enabled = false;
+    s.snow.enabled = false;
+    s.wind = 0.0;
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    for _ in 0..300 {
+        s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    let handles: Vec<_> = s
+        .physics
+        .props
+        .iter()
+        .filter(|p| p.skeleton.as_ref().is_some_and(|r| r.fallen))
+        .map(|p| p.handle)
+        .collect();
+    ensure!(!handles.is_empty(), "fixture has no fallen log");
+    capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
+    let mut terrain_bytes = 0;
+    for _ in 0..120 {
+        s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+        ensure!(
+            handles
+                .iter()
+                .all(|&h| s.physics.scene.bodies[h].is_sleeping()),
+            "render/environment feedback woke the buried log"
+        );
+        capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
+        terrain_bytes += gpu.terrain_upload_bytes;
+    }
+    ensure!(
+        terrain_bytes == 0,
+        "resting terrain uploaded {terrain_bytes} bytes"
+    );
+    let image = capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
+    capture::write_ppm("/tmp/strata-settling-rest.ppm", 800, 600, &image)?;
+    println!(
+        "GPU settling PASS: 120 rendered steps, buried log asleep, {terrain_bytes} terrain bytes uploaded"
+    );
+    Ok(())
+}

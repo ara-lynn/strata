@@ -62,6 +62,10 @@ pub struct Skeleton {
     base_grid: Vec<[f32; 2]>,
     #[serde(skip)]
     rigid_nodes: Vec<bool>,
+    #[serde(skip)]
+    fold_stamp: Option<u64>,
+    #[serde(skip)]
+    fold_settled: bool,
 }
 fn add(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
     [a[0] + b[0], a[1] + b[1]]
@@ -317,6 +321,8 @@ impl Skeleton {
         transforms
     }
     pub fn pose(&mut self) {
+        self.fold_stamp = None;
+        self.fold_settled = false;
         let t = self.transforms(1.0);
         self.grid.clear();
         for (i, skin) in self.skin.iter().enumerate() {
@@ -576,7 +582,18 @@ impl Skeleton {
         scene: &PhysicsWorld,
         handle: RigidBodyHandle,
         player: RigidBodyHandle,
+        stamp: u64,
     ) {
+        if self.fold_settled && self.fold_stamp == Some(stamp) {
+            return;
+        }
+        let hash = |values: &[f32]| {
+            values
+                .iter()
+                .fold(0u64, |h, v| h.rotate_left(11) ^ v.to_bits() as u64)
+        };
+        let before = hash(&self.folds);
+        let axis = self.fold_axis;
         self.fallen = true;
         for b in &mut self.bones {
             b.velocity = 0.0;
@@ -622,7 +639,11 @@ impl Skeleton {
                     .cast_ray(&ray, (point.y + 2.0 - start) / PX, true)
                     .map_or(0.0, |(_, toi)| (point.y - start - toi * PX + 2.0).max(0.0))
             };
-            *fold += (goal - *fold) * 0.3;
+            *fold = if (goal - *fold).abs() < 1.0 / 1024.0 {
+                goal
+            } else {
+                *fold + (goal - *fold) * 0.3
+            };
             if *fold < 0.001 || self.rigid_nodes[i] {
                 *fold = 0.0;
             }
@@ -647,7 +668,12 @@ impl Skeleton {
                 }
             }
         }
-        self.pose();
+        let changed = before != hash(&self.folds) || axis != self.fold_axis;
+        if changed {
+            self.pose();
+        }
+        self.fold_stamp = Some(stamp);
+        self.fold_settled = !changed;
     }
     pub fn attach_colliders(&mut self, scene: &PhysicsWorld, body: RigidBodyHandle) {
         self.colliders = scene.bodies[body]

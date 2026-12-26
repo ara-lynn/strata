@@ -669,7 +669,11 @@ impl Physics {
             [(0.0, 0.0), (-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5)]
                 .iter()
                 .any(|&(dx, dy)| {
-                    let local = p.unbend([q.x + dx, q.y + dy]);
+                    let local = if p.skeleton.as_ref().is_some_and(|s| s.fallen) {
+                        [q.x + dx, q.y + dy]
+                    } else {
+                        p.unbend([q.x + dx, q.y + dy])
+                    };
                     r.actor_solid_at(local[0], local[1])
                 })
         } else if p.kind == BodyKind::Rock {
@@ -677,12 +681,14 @@ impl Physics {
         } else {
             q.x.abs() <= p.size[0] * 0.5 + 1.5 && q.y.abs() <= p.size[1] * 0.5 + 1.5
         };
-        touching.then(|| {
-            [
-                b.linvel().x * PX - b.angvel() * (y - t.y),
-                b.linvel().y * PX + b.angvel() * (x - t.x),
-            ]
-        })
+        touching
+            .then(|| {
+                [
+                    b.linvel().x * PX - b.angvel() * (y - t.y),
+                    b.linvel().y * PX + b.angvel() * (x - t.x),
+                ]
+            })
+            .filter(|v| v[0].hypot(v[1]) >= 3.0)
     }
     pub fn moving_contact(&self, x: f32, y: f32) -> bool {
         self.contact_velocity(x, y).is_some()
@@ -1456,6 +1462,47 @@ impl Physics {
         p.skeleton = Some(rig);
         Ok(())
     }
+    fn fold_support_stamp(&self) -> u64 {
+        let mut stamp = 0u64;
+        for (&(x, y), tile) in &self.tiles {
+            let mut h = ((x as u32 as u64) << 32 | y as u32 as u64)
+                ^ tile
+                    .revision
+                    .unwrap_or(u64::MAX)
+                    .wrapping_mul(0x9e3779b97f4a7c15);
+            h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            h = (h ^ (h >> 27)).wrapping_mul(0x94d049bb133111eb);
+            stamp = stamp.wrapping_add(h ^ (h >> 31));
+        }
+        for p in &self.props {
+            if p.passable {
+                continue;
+            }
+            let b = &self.scene.bodies[p.handle];
+            if !b.is_enabled() {
+                continue;
+            }
+            let mut h = p.id as u64;
+            for v in [b.translation().x, b.translation().y, b.rotation().angle()] {
+                h = h.rotate_left(11) ^ v.to_bits() as u64;
+            }
+            for &c in b.colliders() {
+                let (index, generation) = c.into_raw_parts();
+                h = h.rotate_left(7) ^ (index as u64 | ((generation as u64) << 32));
+                if let Some(local) = self.scene.colliders[c].position_wrt_parent() {
+                    for v in [
+                        local.translation.x,
+                        local.translation.y,
+                        local.rotation.angle(),
+                    ] {
+                        h = h.rotate_left(11) ^ v.to_bits() as u64;
+                    }
+                }
+            }
+            stamp = stamp.wrapping_add(h);
+        }
+        stamp
+    }
     pub fn step_skeletons(
         &mut self,
         camera: [f32; 2],
@@ -1463,6 +1510,15 @@ impl Physics {
         wind: f32,
         shakes: &[(u32, f32)],
     ) {
+        let stamp = if self
+            .props
+            .iter()
+            .any(|p| p.physics_enabled && !p.passable && p.skeleton.is_some())
+        {
+            self.fold_support_stamp()
+        } else {
+            0
+        };
         let mut shed = Vec::new();
         let shakes: HashMap<_, _> = shakes.iter().copied().collect();
         for p in &mut self.props {
@@ -1484,7 +1540,7 @@ impl Physics {
             if !p.passable {
                 // Soft contacts modify only the skin. They never apply a support
                 // impulse to the log or move its rigid trunk colliders.
-                rig.fold_against(&self.scene, p.handle, self.player);
+                rig.fold_against(&self.scene, p.handle, self.player, stamp);
                 continue;
             }
             let local_wind = inv
@@ -2112,22 +2168,23 @@ impl Physics {
         }
     }
     pub(crate) fn snow_solid(&self, x: f32, y: f32) -> bool {
-        self.snow_bodies.iter().any(|(&id, s)| {
-            let Some(p) = self.props.iter().find(|p| p.id == id) else {
-                return false;
-            };
-            let b = &self.scene.bodies[p.handle];
-            if !b.is_enabled() {
-                return false;
-            }
-            let q = b
-                .position()
-                .inverse_transform_point(Vector::new(x / PX, y / PX))
-                * PX;
-            s.rects
-                .iter()
-                .any(|r| q.x >= r[0] && q.x < r[0] + r[2] && q.y >= r[1] && q.y < r[1] + r[3])
-        })
+        !self.snow_bodies.is_empty() && self.props.iter().any(|p| self.prop_snow_solid(p, x, y))
+    }
+    pub(crate) fn prop_snow_solid(&self, p: &Prop, x: f32, y: f32) -> bool {
+        let Some(s) = self.snow_bodies.get(&p.id) else {
+            return false;
+        };
+        let b = &self.scene.bodies[p.handle];
+        if !b.is_enabled() {
+            return false;
+        }
+        let q = b
+            .position()
+            .inverse_transform_point(Vector::new(x / PX, y / PX))
+            * PX;
+        s.rects
+            .iter()
+            .any(|r| q.x >= r[0] && q.x < r[0] + r[2] && q.y >= r[1] && q.y < r[1] + r[3])
     }
     pub(crate) fn snow_at_prop(&self, p: &Prop, x: f32, y: f32) -> Option<[f32; 2]> {
         let b = self.scene.bodies.get(p.handle)?;
@@ -2183,7 +2240,11 @@ impl Physics {
         }
         if let Some(r) = &prop.raster {
             if actor || !r.trunk.is_empty() {
-                let q = prop.unbend([local.x, local.y]);
+                let q = if prop.skeleton.as_ref().is_some_and(|s| s.fallen) {
+                    [local.x, local.y]
+                } else {
+                    prop.unbend([local.x, local.y])
+                };
                 r.actor_solid_at(q[0], q[1])
             } else {
                 !matches!(r.at(local.x, local.y), 0 | 14)

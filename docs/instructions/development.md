@@ -143,3 +143,15 @@ CPU: `./native/run.sh test --locked --offline --test snow`. GPU: `./native/run.s
 Проверка `snow` включает стойку персонажа на снежном слое камня, перенос коллизии с объектом и равномерное оседание на земле/камне. `--snow-test` дополнительно проверяет изменение бликов при движении камеры: `/tmp/strata-snow-crystals.ppm`.
 
 `--snow-test` дополнен хвойным деревом и кадрами `/tmp/strata-snow-player.ppm`, `/tmp/strata-snow-player-shed.ppm`, `/tmp/strata-snow-blast.ppm`. CPU `snow` проверяет пятна вместо полос, покров неподвижного персонажа/осыпание и сохранение снежных единиц при взрыве, включая заполненный воздушный бюджет.
+
+## Дрожание сыпучих материалов над упавшими телами
+
+`./native/run.sh test --locked --offline --test settling` проверяет покой, сохранность материала и пробуждение при изменении опоры. Для воспроизводимого замера отдельно запустите:
+
+```sh
+./native/run.sh test --locked --offline --test settling -- --ignored --nocapture
+./native/run.sh build --locked --offline
+./native/target/debug/strata-native --settling-test /tmp/strata-settling-repro.strata
+```
+
+Первый запуск печатает CPU p50/p95/p99 и счётчики дрожания/загрузок сетки тела, записывает диагностическое сохранение в `/tmp`. Второй GPU-прогон проверяет 120 отрисованных шагов покоя и создаёт `/tmp/strata-settling-rest.ppm`. Это диагностические команды; они не запускают окно игры. [Методика и ограничения замера](../research/settling-2026-12-26.md).
