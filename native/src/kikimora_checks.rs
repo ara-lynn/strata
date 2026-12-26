@@ -355,3 +355,102 @@ pub fn run_leshy() -> Result<()> {
     );
     Ok(())
 }
+
+pub fn run_fox() -> Result<()> {
+    use strata_native::kikimora::Kind;
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = scene();
+    let empty = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    s.enemies.spawn_kind(Kind::Fox, [170.0, 172.0]);
+    let day = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    let count = changed(&empty, &day);
+    ensure!(count > 60, "fox sprite absent: {count}");
+    s.enemies.entities[0].facing_right = true;
+    let right = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    ensure!(changed(&day, &right) > 35, "fox does not mirror");
+    s.night = true;
+    let night = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    ensure!(changed(&night, &right) > 50, "fox ignores lighting");
+    s.night = false;
+    s.physics
+        .make_outcrop(
+            Raster {
+                width: 60,
+                height: 72,
+                origin: [140, 108],
+                cells: vec![2; 4320],
+                colors: Vec::new(),
+                trunk: Vec::new(),
+            },
+            RockPlane::Foreground,
+            true,
+        )
+        .unwrap();
+    let hidden = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    s.enemies.entities.clear();
+    let cover = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    ensure!(hidden == cover, "fox draws through foreground");
+    gpu.reset_world(0);
+    s = scene();
+    for (i, mode) in [Mode::Walk, Mode::Idle, Mode::Rest, Mode::Dead]
+        .into_iter()
+        .enumerate()
+    {
+        s.enemies
+            .spawn_kind(Kind::Fox, [100.0 + i as f32 * 75.0, 172.0]);
+        let e = s.enemies.entities.last_mut().unwrap();
+        e.mode = mode;
+        e.mode_age = 0.8;
+        e.facing_right = true;
+        if mode == Mode::Dead {
+            e.health = 0.0;
+        }
+    }
+    let gallery = capture::read_frame(&mut gpu, &mut s, [360.0, 120.0])?;
+    capture::write_ppm("/tmp/strata-fox.ppm", 800, 600, &gallery)?;
+    gpu.reset_world(0);
+    s = scene();
+    s.teleport(100.0, 161.0);
+    s.camera = [0.0; 2];
+    s.enemies.spawn_kind(Kind::Fox, [145.0, 172.0]);
+    let hp = s.hp;
+    for _ in 0..20 {
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.step(&Default::default(), [350.0, 120.0], 1.0 / 60.0);
+        gpu.advance_environment(&mut s)?;
+    }
+    ensure!(
+        s.enemies.entities[0].position[0] > 158.0 && s.hp == hp,
+        "fox must flee without hurting player"
+    );
+    gpu.reset_world(0);
+    s = scene();
+    s.enemies.spawn_kind(Kind::Fox, [170.0, 172.0]);
+    s.blast(170.0, 180.0, 32.0);
+    ensure!(
+        s.enemies.entities[0].shattered && s.blood_trails.len() >= 4,
+        "fox did not break into sprite pieces"
+    );
+    s.free_camera = true;
+    for _ in 0..12 {
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.step(&Default::default(), [350.0, 120.0], 1.0 / 60.0);
+        gpu.advance_environment(&mut s)?;
+    }
+    let burst = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    capture::write_ppm("/tmp/strata-fox-pieces.ppm", 800, 600, &burst)?;
+    println!(
+        "GPU FOX PASS: {count} source pixels · 22x14 frames · mirror · lighting · foreground · peaceful escape · physical explosion pieces"
+    );
+    Ok(())
+}

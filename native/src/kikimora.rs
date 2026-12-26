@@ -1,4 +1,4 @@
-//! Persistent hostile actor; Rapier handles are transient and separate from props.
+//! Persistent actors with species-specific behavior; Rapier handles are transient.
 use crate::{
     physics::{PX, Physics},
     simulation::Player,
@@ -73,18 +73,21 @@ pub enum Kind {
     #[default]
     Kikimora,
     Leshy,
+    Fox,
 }
 impl Kind {
     pub fn height(self) -> f32 {
         match self {
             Self::Kikimora => BODY_HEIGHT,
             Self::Leshy => 32.0,
+            Self::Fox => 8.0,
         }
     }
     pub fn half(self) -> f32 {
         match self {
             Self::Kikimora => BODY_WIDTH * 0.5,
             Self::Leshy => 7.0,
+            Self::Fox => 7.0,
         }
     }
     pub fn corpse_half(self) -> f32 {
@@ -92,17 +95,17 @@ impl Kind {
     }
     pub fn settings(self) -> &'static Settings {
         let c = crate::catalog::get();
-        if self == Self::Leshy {
-            &c.leshy
-        } else {
-            &c.kikimora
+        match self {
+            Self::Leshy => &c.leshy,
+            Self::Fox => &c.fox,
+            Self::Kikimora => &c.kikimora,
         }
     }
     pub fn frame_size(self) -> [usize; 2] {
-        if self == Self::Leshy {
-            [28, 40]
-        } else {
-            [20, 28]
+        match self {
+            Self::Leshy => [28, 40],
+            Self::Fox => [22, 14],
+            Self::Kikimora => [20, 28],
         }
     }
 }
@@ -149,7 +152,15 @@ fn burn_fuel() -> f32 {
 impl Enemy {
     pub fn frame(&self) -> u32 {
         let (base, count, fps) = match self.mode {
-            Mode::Walk => (0, 8, 4.0),
+            Mode::Walk => (
+                0,
+                8,
+                if self.kind == Kind::Fox {
+                    if self.alert > 0.0 { 10.0 } else { 6.0 }
+                } else {
+                    4.0
+                },
+            ),
             Mode::Idle => (12, 4, 4.0),
             Mode::Attack => (8, 4, 10.0),
             Mode::Rest => (16, 4, 2.0),
@@ -160,6 +171,13 @@ impl Enemy {
             n.min(count - 1)
         } else {
             n % count
+        }
+    }
+    pub fn foot_adjust(&self) -> u8 {
+        if self.kind == Kind::Fox {
+            crate::fox::FOOT_ADJUST[self.frame() as usize]
+        } else {
+            FOOT_ADJUST[self.frame() as usize]
         }
     }
     pub fn sprite_code(&self) -> u32 {
@@ -214,6 +232,7 @@ pub struct Kikimoras {
     pub entities: Vec<Enemy>,
     pub generated: BTreeSet<i32>,
     pub leshy_generated: BTreeSet<i32>,
+    pub fox_generated: BTreeSet<i32>,
     next_id: u32,
     #[serde(skip)]
     active: Vec<Active>,
@@ -275,6 +294,7 @@ impl Kikimoras {
                 .generated
                 .iter()
                 .chain(&self.leshy_generated)
+                .chain(&self.fox_generated)
                 .all(|s| (0..32).contains(s))
             && self.entities.iter().all(|e| {
                 e.id > 0
@@ -295,7 +315,7 @@ impl Kikimoras {
                     && e.thread.as_ref().is_none_or(|t| {
                         t.valid() && e.mode == Mode::Attack && e.kind == Kind::Kikimora
                     })
-                    && (!e.shattered || (e.kind == Kind::Kikimora && e.mode == Mode::Dead))
+                    && (!e.shattered || (e.kind != Kind::Leshy && e.mode == Mode::Dead))
                     && e.health >= 0.0
                     && e.health <= 1000.0
                     && e.age >= 0.0
@@ -311,17 +331,21 @@ impl Kikimoras {
         for section in (camera[0] as i32).div_euclid(512).max(0)
             ..=((camera[0] + 399.0) as i32).div_euclid(512).min(31)
         {
-            for kind in [Kind::Kikimora, Kind::Leshy] {
-                let generated = if kind == Kind::Kikimora {
-                    &mut self.generated
-                } else {
-                    &mut self.leshy_generated
+            for kind in [Kind::Kikimora, Kind::Leshy, Kind::Fox] {
+                let generated = match kind {
+                    Kind::Kikimora => &mut self.generated,
+                    Kind::Leshy => &mut self.leshy_generated,
+                    Kind::Fox => &mut self.fox_generated,
                 };
                 if generated.contains(&section) {
                     continue;
                 }
                 let x = section * 512
-                    + if kind == Kind::Kikimora { 160 } else { 340 }
+                    + match kind {
+                        Kind::Kikimora => 160,
+                        Kind::Leshy => 340,
+                        Kind::Fox => 70,
+                    }
                     + (noise.hash(section, 11) % 40) as i32;
                 let surface = world.terrain.surface(x);
                 if (surface as f32) < camera[1] - 32.0
@@ -335,7 +359,14 @@ impl Kikimoras {
                 generated.insert(section);
                 if section != 0
                     && noise
-                        .hash(section, if kind == Kind::Leshy { 31 } else { 27 })
+                        .hash(
+                            section,
+                            match kind {
+                                Kind::Leshy => 31,
+                                Kind::Fox => 37,
+                                Kind::Kikimora => 27,
+                            },
+                        )
                         .is_multiple_of(3)
                 {
                     continue;
@@ -420,6 +451,9 @@ impl Kikimoras {
             ));
         }
         e.alert = 2.0;
+        if e.kind == Kind::Fox {
+            e.last_seen = [e.position[0] - push[0].signum() * 32.0, e.position[1]];
+        }
         for (v, p) in e.knockback.iter_mut().zip(push) {
             *v = (*v + p).clamp(-250.0, 250.0);
         }
@@ -474,8 +508,9 @@ impl Kikimoras {
             let burst = self
                 .entities
                 .iter()
-                .find(|e| e.id == id && e.kind == Kind::Kikimora)
+                .find(|e| e.id == id && e.kind != Kind::Leshy)
                 .map(|e| crate::enemy_debris::Burst {
+                    kind: e.kind,
                     position: e.position,
                     frame: e.frame(),
                     right: e.facing_right,
@@ -600,13 +635,22 @@ impl Kikimoras {
                     .user_data(TAG | e.id as u128);
                 let collider = if corpse {
                     ColliderBuilder::cuboid(e.kind.half() * 1.4 / PX, e.kind.corpse_half() / PX)
+                } else if e.kind == Kind::Fox {
+                    ColliderBuilder::capsule_x(
+                        (e.kind.half() - e.kind.height() * 0.5) / PX,
+                        e.kind.height() * 0.5 / PX,
+                    )
                 } else {
                     ColliderBuilder::capsule_y(
                         (e.kind.height() * 0.5 - e.kind.half()) / PX,
                         e.kind.half() / PX,
                     )
                 }
-                .mass(if e.kind == Kind::Leshy { 110.0 } else { 55.0 })
+                .mass(match e.kind {
+                    Kind::Leshy => 110.0,
+                    Kind::Fox => 18.0,
+                    Kind::Kikimora => 55.0,
+                })
                 .friction(0.0)
                 .restitution(0.0)
                 .collision_groups(InteractionGroups::new(
@@ -683,7 +727,10 @@ impl Kikimoras {
                 let delta = [p.x - e.position[0], p.y - e.position[1]];
                 let distance = delta[0].hypot(delta[1]);
                 let clear = crate::raycast::trace(
-                    [e.position[0], e.position[1] + 8.0],
+                    [
+                        e.position[0],
+                        e.position[1] + if e.kind == Kind::Fox { 3.0 } else { 8.0 },
+                    ],
                     [p.x, p.y + 8.0],
                     |q| {
                         world.solid(q[0], q[1])
@@ -705,6 +752,13 @@ impl Kikimoras {
                     target = Some(e.last_seen);
                 }
             }
+            if e.kind == Kind::Fox {
+                near = false;
+                if e.mode == Mode::Attack {
+                    e.mode(Mode::Idle);
+                    e.thread = None;
+                }
+            }
             if e.mode == Mode::Attack {
                 if e.mode_age >= crate::red_thread::RedThread::DURATION {
                     e.thread = None;
@@ -723,7 +777,14 @@ impl Kikimoras {
             }
             let mut direction = 0.0f32;
             if e.mode != Mode::Attack {
-                if let Some(t) = target {
+                if let Some(t) = target.filter(|_| e.kind == Kind::Fox) {
+                    direction = if (e.position[0] - t[0]).abs() < 0.1 {
+                        if e.id.is_multiple_of(2) { 1.0 } else { -1.0 }
+                    } else {
+                        (e.position[0] - t[0]).signum()
+                    };
+                    e.mode(Mode::Walk);
+                } else if let Some(t) = target {
                     if (t[0] - e.position[0]).abs() > config.attack_range * 0.8 {
                         direction = (t[0] - e.position[0]).signum();
                         e.mode(Mode::Walk);

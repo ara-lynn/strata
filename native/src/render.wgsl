@@ -490,12 +490,12 @@ if !tile_reference{break;}}}
     // All actors share this insertion point: after the rear/prop plane and
     // before foreground bodies, building facades and atmospheric fire.
     for(var n=0u;n<u32(p.enemy_info.x);n++) {
-        let e=p.enemies[n];let leshy=e.data.z>0.5;let size=select(vec2<i32>(20,28),vec2<i32>(28,40),leshy);
-        var q=vec2<i32>(world-floor(e.data.xy)+select(vec2<f32>(10,7),vec2<f32>(14,8),leshy));
+        let e=p.enemies[n];let leshy=e.data.z>0.5&&e.data.z<1.5;let fox=e.data.z>1.5;let size=select(select(vec2<i32>(20,28),vec2<i32>(28,40),leshy),vec2<i32>(22,14),fox);
+        var q=vec2<i32>(world-floor(e.data.xy)+select(select(vec2<f32>(10,7),vec2<f32>(14,8),leshy),vec2<f32>(11,6),fox));
         if any(q<vec2<i32>(0))||any(q>=size){continue;}
         let code=u32(e.data.w);let frame=code&31u;if frame>=28u{continue;}
         if (code&32u)!=0u{q.x=size.x-1-q.x;}
-        let base=u32(p.actor.y)*56u+select(0u,15680u,leshy);
+        let base=u32(p.actor.y)*56u+select(select(0u,15680u,leshy),47040u,fox);
         let rgba=actor_atlas[base+frame*u32(size.x*size.y)+u32(q.y*size.x+q.x)];
         if (rgba>>24u)==0u{continue;}
         var tint=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;

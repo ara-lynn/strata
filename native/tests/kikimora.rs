@@ -407,6 +407,7 @@ fn saved_thread_rejects_unbounded_geometry() {
 fn exploding_sprite_preserves_every_source_pixel_in_physical_pieces() {
     use strata_native::enemy_debris::{BloodTrails, Burst};
     let burst = Burst {
+        kind: strata_native::kikimora::Kind::Kikimora,
         position: [170.0, 159.0],
         frame: 12,
         right: false,

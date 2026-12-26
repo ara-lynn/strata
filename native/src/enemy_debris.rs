@@ -8,6 +8,7 @@ use crate::{
 use rapier2d::prelude::Vector;
 #[derive(Clone)]
 pub struct Burst {
+    pub kind: crate::kikimora::Kind,
     pub position: [f32; 2],
     pub frame: u32,
     pub right: bool,
@@ -16,13 +17,28 @@ pub struct Burst {
 }
 impl Burst {
     pub fn pieces(&self) -> Vec<Raster> {
-        let atlas = crate::kikimora::atlas();
-        let seeds = [[10, 4], [8, 11], [3, 15], [16, 14], [8, 23], [15, 7]];
+        let fox = self.kind == crate::kikimora::Kind::Fox;
+        let atlas = match self.kind {
+            crate::kikimora::Kind::Fox => crate::fox::atlas(),
+            crate::kikimora::Kind::Leshy => crate::leshy::atlas(),
+            crate::kikimora::Kind::Kikimora => crate::kikimora::atlas(),
+        };
+        let [width, height] = self.kind.frame_size();
+        let foot = if fox {
+            crate::fox::FOOT_ADJUST[self.frame as usize] as i32
+        } else {
+            0
+        };
+        let seeds = if fox {
+            [[5, 5], [12, 7], [19, 7], [5, 11], [13, 11], [16, 4]]
+        } else {
+            [[10, 4], [8, 11], [3, 15], [16, 14], [8, 23], [15, 7]]
+        };
         let mut groups: [Vec<(usize, usize, u32)>; 6] = Default::default();
-        for y in 0..28 {
-            for x in 0..20 {
-                let sx = if self.right { 19 - x } else { x };
-                let rgba = atlas[self.frame as usize * 560 + y * 20 + sx];
+        for y in 0..height {
+            for x in 0..width {
+                let sx = if self.right { width - 1 - x } else { x };
+                let rgba = atlas[self.frame as usize * width * height + y * width + sx];
                 if rgba >> 24 == 0 {
                     continue;
                 }
@@ -48,8 +64,11 @@ impl Burst {
                     width: w,
                     height: h,
                     origin: [
-                        self.position[0].floor() as i32 - 10 + x0 as i32,
-                        self.position[1].floor() as i32 - 7 + y0 as i32,
+                        self.position[0].floor() as i32 - width as i32 / 2 + x0 as i32,
+                        self.position[1].floor() as i32
+                            - (height as i32 - self.kind.height() as i32)
+                            + foot
+                            + y0 as i32,
                     ],
                     cells: vec![0; w * h],
                     colors: vec![0; w * h],

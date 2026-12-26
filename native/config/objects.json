@@ -388,5 +388,6 @@
     "jump_speed": 205,
     "attack_range": 40
   },
-  "leshy": {"health":110,"speed":22,"notice_radius":180,"damage":14,"attack_cooldown":1.4,"jump_speed":205,"attack_range":24}
+  "leshy": {"health":110,"speed":22,"notice_radius":180,"damage":14,"attack_cooldown":1.4,"jump_speed":205,"attack_range":24},
+  "fox": {"health":28,"speed":58,"notice_radius":110,"damage":0,"attack_cooldown":0.8,"jump_speed":165,"attack_range":16}
 }

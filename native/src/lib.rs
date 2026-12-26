@@ -92,3 +92,5 @@ pub mod red_thread;
 pub mod leshy;
 
 pub mod enemy_debris;
+
+pub mod fox;

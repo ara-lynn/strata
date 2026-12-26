@@ -116,3 +116,8 @@ git merge --ff-only origin/main
 ### Леший и фрагменты кикиморы
 
 `./native/run.sh run --locked --offline -- --leshy-test`: атлас 28×40, поворот, свет, перекрытие, физические листья, разрыв кикиморы и кровь от частей. Кадры: `/tmp/strata-leshy.ppm`, `/tmp/strata-leshy-leaves.ppm`, `/tmp/strata-kikimora-pieces.ppm`. CPU: `./native/run.sh test --locked --offline --test leshy --test kikimora`.
+
+
+### Лиса
+
+`./native/run.sh run --locked --offline -- --fox-test`: кадры 22×14, свет, отражение, передний план, мирное бегство, части от взрыва. Изображения `/tmp/strata-fox.ppm`, `/tmp/strata-fox-pieces.ppm`. CPU: `./native/run.sh test --locked --offline --test fox`.

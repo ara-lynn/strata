@@ -201,6 +201,7 @@ impl Renderer {
         let mut actor_pixels = strata_native::actor::atlas();
         actor_pixels.extend(strata_native::kikimora::atlas());
         actor_pixels.extend(strata_native::leshy::atlas());
+        actor_pixels.extend(strata_native::fox::atlas());
         let actor = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Guide pixel actor atlas"),
             contents: bytemuck::cast_slice(&actor_pixels),
@@ -1175,8 +1176,7 @@ impl Renderer {
             enemy_upload[index] = RenderParticle {
                 data: [
                     enemy.position[0],
-                    enemy.position[1]
-                        + strata_native::kikimora::FOOT_ADJUST[enemy.frame() as usize] as f32,
+                    enemy.position[1] + enemy.foot_adjust() as f32,
                     enemy.kind as u8 as f32,
                     enemy.sprite_code() as f32,
                 ],
