@@ -91,7 +91,7 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.55,
+        "contrast": 0.42,
         "scale": 0.125,
         "coverage": 0.62
       }
@@ -143,7 +143,7 @@
         "denominator": 3
       },
       "cut_texture": {
-        "contrast": 0.55,
+        "contrast": 0.42,
         "scale": 0.125,
         "coverage": 0.62
       }

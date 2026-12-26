@@ -406,18 +406,21 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>,edge_density:f32)->ve
     let tile=vec2<i32>(floor(vec2<f32>(shifted)/f32(spacing)));
     let h=rock_hash(tile+vec2<i32>(i32(mat)*31,73));
     let local=shifted-tile*spacing;
-    let center=vec2<i32>(spacing/2)+vec2<i32>(i32((h>>8u)%3u)-1,i32((h>>12u)%3u)-1);
+    let center=vec2<i32>(spacing/2)+vec2<i32>(i32((h>>8u)%5u)-2,i32((h>>12u)%5u)-2);
     let radius=vec2<i32>(1+i32((h>>16u)%3u),1+i32((h>>20u)%3u));
     let q=local-center;
     let shape=vec2<f32>(q)/(vec2<f32>(radius)+vec2<f32>(0.35));
     let inside=dot(shape,shape)<=1.0&&all(local>vec2<i32>(0))&&all(local<vec2<i32>(spacing-1));
-    let populated=f32(h&255u)/255.0<profile.z*edge_density;
+    // Low-frequency abundance changes placement only, never the pixel albedo:
+    // groups of stones alternate with quiet gaps instead of uniform sprinkling.
+    let abundance=clamp(0.75+stone_noise(vec2<f32>(tile)*0.29+vec2<f32>(17,43))*1.65,0.08,1.65);
+    let populated=f32(h&255u)/255.0<min(0.95,profile.z*abundance)*edge_density;
     let base=palette(mat)*0.74;
     if !populated||!inside {return base;}
     let variation=f32((h>>24u)&3u)/3.0;
     var stone=mix(palette(mat),vec3<f32>(0.39,0.43,0.49),0.38)*(1.0+profile.x*(0.65+variation));
     // A restrained one-pixel bevel belongs to the stone, not to random grain.
-    if shape.y< -0.45 {stone*=1.12;}
+    if shape.y< -0.45 {stone*=1.08;}
     if shape.y>0.45||shape.x>0.65 {stone*=0.78;}
     return stone;
 }
