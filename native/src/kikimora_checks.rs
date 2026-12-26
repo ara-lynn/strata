@@ -219,8 +219,13 @@ pub fn run() -> Result<()> {
                 flow: [0.0; 4],
             });
         }
-        s.enemies
-            .emit_effects(&mut s.sparks, &mut s.fire.sources, s.camera, tick);
+        s.enemies.emit_effects(
+            &mut s.sparks,
+            &mut s.fire.sources,
+            &mut s.grains,
+            s.camera,
+            tick,
+        );
         gpu.advance_environment(&mut s)?;
         if tick == 35 {
             let burning = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
@@ -241,6 +246,112 @@ pub fn run() -> Result<()> {
     );
     println!(
         "GPU KIKIMORA PASS: {pixels} sprite pixels · supplied 28-frame atlas · mirror · day/night lighting · foreground/facade occlusion · self flame without external source · paused AI · separate red thread · sustained burning and sparks · GPU heat kills enemy"
+    );
+    Ok(())
+}
+
+pub fn run_leshy() -> Result<()> {
+    use strata_native::kikimora::Kind;
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = scene();
+    let base = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    s.enemies.spawn_kind(Kind::Leshy, [170.0, 148.0]);
+    let day = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    let count = changed(&base, &day);
+    ensure!(count > 350, "Leshy 28x40 sprite absent: {count}");
+    s.enemies.entities[0].facing_right = true;
+    let right = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    ensure!(changed(&day, &right) > 150, "Leshy does not mirror");
+    s.night = true;
+    let night = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    ensure!(changed(&night, &right) > 150, "Leshy ignores lighting");
+    s.night = false;
+    s.physics
+        .make_outcrop(
+            Raster {
+                width: 60,
+                height: 72,
+                origin: [140, 108],
+                cells: vec![2; 4320],
+                colors: Vec::new(),
+                trunk: Vec::new(),
+            },
+            RockPlane::Foreground,
+            true,
+        )
+        .unwrap();
+    let hidden = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    s.enemies.entities.clear();
+    let cover = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    ensure!(hidden == cover, "Leshy draws through foreground");
+    gpu.reset_world(0);
+    s = scene();
+    for (i, mode) in [Mode::Walk, Mode::Attack, Mode::Idle, Mode::Dead]
+        .into_iter()
+        .enumerate()
+    {
+        s.enemies
+            .spawn_kind(Kind::Leshy, [100.0 + i as f32 * 75.0, 148.0]);
+        let e = s.enemies.entities.last_mut().unwrap();
+        e.mode = mode;
+        e.mode_age = if mode == Mode::Dead { 1.0 } else { 0.2 };
+        e.facing_right = true;
+        if mode == Mode::Dead {
+            e.health = 0.0;
+        }
+    }
+    let gallery = capture::read_frame(&mut gpu, &mut s, [360.0, 120.0])?;
+    capture::write_ppm("/tmp/strata-leshy.ppm", 800, 600, &gallery)?;
+    let id = s.enemies.entities[0].id;
+    s.enemies.damage(id, 18.0, [100.0, -40.0]);
+    s.enemies.emit_effects(
+        &mut s.sparks,
+        &mut s.fire.sources,
+        &mut s.grains,
+        s.camera,
+        1,
+    );
+    ensure!(
+        s.grains.len() == 12 && s.grains.iter().all(|g| g.mat == 14),
+        "missing physical hit leaves"
+    );
+    let leaves = capture::read_frame(&mut gpu, &mut s, [360.0, 120.0])?;
+    ensure!(leaves != gallery, "hit leaves/impact absent from rendering");
+    capture::write_ppm("/tmp/strata-leshy-leaves.ppm", 800, 600, &leaves)?;
+    gpu.reset_world(0);
+    s = scene();
+    s.enemies.spawn([170.0, 159.0]);
+    s.blast(170.0, 170.0, 32.0);
+    ensure!(
+        s.enemies.entities[0].shattered,
+        "explosion leaves whole Kikimora sprite"
+    );
+    ensure!(s.blood_trails.len() >= 4, "missing physical sprite pieces");
+    let mut blood = Vec::new();
+    for tick in 1..=3 {
+        s.blood_trails
+            .step(&s.physics, &mut blood, s.camera, tick, 1.0 / 60.0);
+    }
+    ensure!(
+        blood.len() >= s.blood_trails.len(),
+        "not every piece emits blood"
+    );
+    s.sparks.extend(blood);
+    s.free_camera = true;
+    for _ in 0..12 {
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.step(&Default::default(), [330.0, 120.0], 1.0 / 60.0);
+        gpu.advance_environment(&mut s)?;
+    }
+    let exploded = capture::read_frame(&mut gpu, &mut s, [330.0, 120.0])?;
+    capture::write_ppm("/tmp/strata-kikimora-pieces.ppm", 800, 600, &exploded)?;
+    println!(
+        "GPU LESHY PASS: {count} source pixels · 28x40 frames · mirror · lighting · foreground · physical leaves · Kikimora sprite pieces with blood trails"
     );
     Ok(())
 }

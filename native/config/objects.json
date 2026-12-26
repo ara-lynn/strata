@@ -387,5 +387,6 @@
     "attack_cooldown": 1.2,
     "jump_speed": 205,
     "attack_range": 40
-  }
+  },
+  "leshy": {"health":110,"speed":22,"notice_radius":180,"damage":14,"attack_cooldown":1.4,"jump_speed":205,"attack_range":24}
 }

@@ -162,6 +162,10 @@ fn explosives_and_tools_kill_and_death_does_not_loop() {
     k.blast([170.0, 170.0], 32.0);
     assert_eq!(k.entities[0].mode, Mode::Dead);
     assert!(!k.damage(id, 10.0, [0.0; 2]));
+    assert!(k.entities[0].shattered);
+    assert_eq!(k.entities[0].opacity(), 0.0);
+    assert_eq!(k.bursts.len(), 1);
+    k.entities[0].shattered = false; // Ordinary deaths still use the non-looping fade.
     k.entities[0].mode_age = 2.0;
     assert_eq!(k.entities[0].frame(), 27);
     assert_eq!(k.entities[0].opacity(), 1.0);
@@ -243,7 +247,13 @@ fn surface_population_is_once_and_config_is_backward_compatible() {
     let physics = Physics::new(20.0, y as f32 - 19.0);
     let mut k = Kikimoras::default();
     k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
-    assert_eq!(k.entities.len(), 1);
+    assert_eq!(
+        k.entities
+            .iter()
+            .filter(|e| e.kind == strata_native::kikimora::Kind::Kikimora)
+            .count(),
+        1
+    );
     let snapshot = serde_json::to_value(&k).unwrap();
     k.populate(&w, &physics, [0.0, y as f32 - 170.0]);
     assert_eq!(serde_json::to_value(&k).unwrap(), snapshot);
@@ -340,7 +350,7 @@ fn ignition_persists_without_heat_emits_sparks_and_water_extinguishes() {
     assert!(k.entities[0].burn_fuel < 6.0);
     let mut sparks = Vec::new();
     let mut sources = Vec::new();
-    k.emit_effects(&mut sparks, &mut sources, [0.0; 2], 19);
+    k.emit_effects(&mut sparks, &mut sources, &mut Vec::new(), [0.0; 2], 19);
     assert!(sparks.iter().any(|s| s.kind == 49 && s.vy < 0.0));
     assert_eq!(sources.len(), 3);
     assert!(
@@ -354,7 +364,7 @@ fn ignition_persists_without_heat_emits_sparks_and_water_extinguishes() {
     assert_eq!(k.entities[0].burning, 0.0);
     sources.clear();
     sparks.clear();
-    k.emit_effects(&mut sparks, &mut sources, [0.0; 2], 18);
+    k.emit_effects(&mut sparks, &mut sources, &mut Vec::new(), [0.0; 2], 18);
     assert!(sources.is_empty() && sparks.is_empty());
 }
 
@@ -391,4 +401,53 @@ fn saved_thread_rejects_unbounded_geometry() {
     assert_eq!(t.points, roundtrip.points);
     t.points[1][0] = 1e30;
     assert!(!t.valid());
+}
+
+#[test]
+fn exploding_sprite_preserves_every_source_pixel_in_physical_pieces() {
+    use strata_native::enemy_debris::{BloodTrails, Burst};
+    let burst = Burst {
+        position: [170.0, 159.0],
+        frame: 12,
+        right: false,
+        source: [170.0, 170.0],
+        radius: 32.0,
+    };
+    let pieces = burst.pieces();
+    let source = strata_native::kikimora::atlas();
+    assert!(pieces.len() >= 4);
+    let mut reconstructed = vec![0u32; 560];
+    for r in &pieces {
+        for y in 0..r.height {
+            for x in 0..r.width {
+                let i = y * r.width + x;
+                if r.cells[i] == 0 {
+                    continue;
+                }
+                let sx = r.origin[0] + x as i32 - 160;
+                let sy = r.origin[1] + y as i32 - 152;
+                let dst = sy as usize * 20 + sx as usize;
+                assert_eq!(reconstructed[dst], 0, "duplicate source pixel");
+                reconstructed[dst] = r.colors[i] | 0xff000000;
+            }
+        }
+    }
+    assert_eq!(reconstructed, &source[12 * 560..13 * 560]);
+    let mut physics = Physics::new(20.0, 161.0);
+    let mut grains = Vec::new();
+    let mut trails = BloodTrails::default();
+    trails.spawn(burst, &mut physics, &mut grains);
+    assert_eq!(trails.len(), pieces.len());
+    let mut blood = Vec::new();
+    for tick in 1..=3 {
+        trails.step(&physics, &mut blood, [0.0; 2], tick, 1.0 / 60.0);
+    }
+    assert_eq!(blood.len(), pieces.len());
+    assert!(blood.iter().all(|p| p.kind == 52));
+    for p in &physics.props {
+        let b = &physics.scene.bodies[p.handle];
+        assert!(b.linvel().length() > 0.1);
+    }
+    trails.step(&physics, &mut blood, [0.0; 2], 4, 2.0);
+    assert!(trails.is_empty());
 }

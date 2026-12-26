@@ -92,6 +92,8 @@ pub struct MaterialFile {
 pub struct ObjectFile {
     #[serde(default)]
     pub kikimora: crate::kikimora::Settings,
+    #[serde(default = "crate::leshy::settings")]
+    pub leshy: crate::kikimora::Settings,
     #[serde(default)]
     pub insects: crate::insects::Settings,
     pub version: u32,
@@ -102,6 +104,7 @@ pub struct ObjectFile {
 }
 pub struct Catalog {
     pub kikimora: crate::kikimora::Settings,
+    pub leshy: crate::kikimora::Settings,
     pub insects: crate::insects::Settings,
     pub materials: Vec<MaterialDef>,
     pub palette: Vec<u8>,
@@ -129,6 +132,7 @@ impl Catalog {
         );
         ensure!(o.fire_glow.valid(), "invalid fire glow");
         ensure!(o.kikimora.valid(), "invalid kikimora settings");
+        ensure!(o.leshy.valid(), "invalid leshy settings");
         ensure!(
             o.insects.fly.valid() && o.insects.firefly.valid(),
             "invalid insect settings"
@@ -333,6 +337,7 @@ impl Catalog {
             fire_glow: o.fire_glow,
             insects: o.insects,
             kikimora: o.kikimora,
+            leshy: o.leshy,
         })
     }
     pub fn load(dir: &Path) -> Result<Self> {

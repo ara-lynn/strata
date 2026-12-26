@@ -55,6 +55,7 @@ pub struct Grain {
 }
 pub struct Simulation {
     pub enemies: crate::kikimora::Kikimoras,
+    pub blood_trails: crate::enemy_debris::BloodTrails,
     pub insects: crate::insects::Insects,
     pub bubbles: crate::bubbles::Bubbles,
     particle_index: crate::particle_contacts::ParticleIndex,
@@ -492,6 +493,7 @@ impl Simulation {
         }
         Self {
             enemies: Default::default(),
+            blood_trails: Default::default(),
             insects: Default::default(),
             world,
             map_metadata: Default::default(),
@@ -702,6 +704,10 @@ impl Simulation {
             false,
         );
         self.release_detached();
+        for burst in self.enemies.bursts.drain(..) {
+            self.blood_trails
+                .spawn(burst, &mut self.physics, &mut self.grains);
+        }
     }
     fn raster_debris(&mut self, r: &Raster, source: [f32; 2]) {
         for p in r.voxels() {
@@ -963,6 +969,8 @@ impl Simulation {
             self.tick,
         );
         self.hp = (self.hp - enemy_damage).max(0.0);
+        self.blood_trails
+            .step(&self.physics, &mut self.sparks, self.camera, self.tick, dt);
         self.bubbles.bodies(
             &self.world,
             &self.physics,
@@ -1046,6 +1054,7 @@ impl Simulation {
         self.enemies.emit_effects(
             &mut self.sparks,
             &mut self.fire.sources,
+            &mut self.grains,
             self.camera,
             self.tick,
         );

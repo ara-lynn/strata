@@ -111,3 +111,8 @@ git merge --ff-only origin/main
 `--kikimora-test` также проверяет отдельную красную нить; записывает `/tmp/strata-kikimora-burning.ppm` с GPU-пламенем. Тесты поведения охватывают прерывание атаки, импульс, конечное топливо и тушение водой.
 
 Тест кикиморы проверяет собственное пламя без постоянного внешнего источника (подача отключается после 10 тиков), закрытый/открытый фасад и передний план. `/tmp/strata-kikimora-burning.ppm` снимается на 35-м тике.
+
+
+### Леший и фрагменты кикиморы
+
+`./native/run.sh run --locked --offline -- --leshy-test`: атлас 28×40, поворот, свет, перекрытие, физические листья, разрыв кикиморы и кровь от частей. Кадры: `/tmp/strata-leshy.ppm`, `/tmp/strata-leshy-leaves.ppm`, `/tmp/strata-kikimora-pieces.ppm`. CPU: `./native/run.sh test --locked --offline --test leshy --test kikimora`.

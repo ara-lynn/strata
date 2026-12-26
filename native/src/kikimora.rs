@@ -13,9 +13,7 @@ pub const FRAMES: usize = 28;
 pub const FOOT_ADJUST: [u8; 28] = [0; 28];
 const TAG: u128 = 0x6b696b696d6f7261u128 << 64;
 pub const BODY_WIDTH: f32 = 10.0;
-const HALF: f32 = BODY_WIDTH * 0.5;
 pub const BODY_HEIGHT: f32 = 21.0;
-const HEIGHT: f32 = BODY_HEIGHT;
 pub fn atlas() -> Vec<u32> {
     include_bytes!("../assets/kikimora.rgba")
         .as_chunks::<4>()
@@ -70,6 +68,44 @@ impl Settings {
             && (16.0..=64.0).contains(&self.attack_range)
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    #[default]
+    Kikimora,
+    Leshy,
+}
+impl Kind {
+    pub fn height(self) -> f32 {
+        match self {
+            Self::Kikimora => BODY_HEIGHT,
+            Self::Leshy => 32.0,
+        }
+    }
+    pub fn half(self) -> f32 {
+        match self {
+            Self::Kikimora => BODY_WIDTH * 0.5,
+            Self::Leshy => 7.0,
+        }
+    }
+    pub fn corpse_half(self) -> f32 {
+        if self == Self::Leshy { 3.0 } else { 2.0 }
+    }
+    pub fn settings(self) -> &'static Settings {
+        let c = crate::catalog::get();
+        if self == Self::Leshy {
+            &c.leshy
+        } else {
+            &c.kikimora
+        }
+    }
+    pub fn frame_size(self) -> [usize; 2] {
+        if self == Self::Leshy {
+            [28, 40]
+        } else {
+            [20, 28]
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     Walk,
@@ -81,6 +117,10 @@ pub enum Mode {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Enemy {
     pub id: u32,
+    #[serde(default)]
+    pub kind: Kind,
+    #[serde(default)]
+    pub shattered: bool,
     pub position: [f32; 2],
     pub velocity: [f32; 2],
     pub home: [f32; 2],
@@ -126,6 +166,9 @@ impl Enemy {
         self.frame() + if self.facing_right { 32 } else { 0 }
     }
     pub fn opacity(&self) -> f32 {
+        if self.shattered {
+            return 0.0;
+        }
         if self.mode == Mode::Dead {
             ((8.0 - self.mode_age) / 2.0).clamp(0.0, 1.0)
         } else {
@@ -135,7 +178,7 @@ impl Enemy {
     pub fn visible(&self, camera: [f32; 2], margin: f32) -> bool {
         self.position[0] >= camera[0] - margin
             && self.position[0] < camera[0] + 400.0 + margin
-            && self.position[1] + HEIGHT >= camera[1] - margin
+            && self.position[1] + self.kind.height() >= camera[1] - margin
             && self.position[1] < camera[1] + 300.0 + margin
     }
     fn mode(&mut self, m: Mode) {
@@ -170,6 +213,7 @@ struct Exposure {
 pub struct Kikimoras {
     pub entities: Vec<Enemy>,
     pub generated: BTreeSet<i32>,
+    pub leshy_generated: BTreeSet<i32>,
     next_id: u32,
     #[serde(skip)]
     active: Vec<Active>,
@@ -178,7 +222,9 @@ pub struct Kikimoras {
     #[serde(skip)]
     pub probes: Vec<[i32; 4]>,
     #[serde(skip)]
-    impacts: Vec<([f32; 2], [f32; 2])>,
+    pub bursts: Vec<crate::enemy_debris::Burst>,
+    #[serde(skip)]
+    impacts: Vec<([f32; 2], [f32; 2], Kind)>,
 }
 impl Kikimoras {
     pub fn clear_runtime(&mut self) {
@@ -186,8 +232,12 @@ impl Kikimoras {
         self.exposure.clear();
         self.probes.clear();
         self.impacts.clear();
+        self.bursts.clear();
     }
     pub fn spawn(&mut self, position: [f32; 2]) -> Option<u32> {
+        self.spawn_kind(Kind::Kikimora, position)
+    }
+    pub fn spawn_kind(&mut self, kind: Kind, position: [f32; 2]) -> Option<u32> {
         if self.entities.len() >= 128 || !position.into_iter().all(f32::is_finite) {
             return None;
         }
@@ -195,10 +245,12 @@ impl Kikimoras {
         let id = self.next_id;
         self.entities.push(Enemy {
             id,
+            kind,
+            shattered: false,
             position,
             velocity: [0.0; 2],
             home: position,
-            health: crate::catalog::get().kikimora.health,
+            health: kind.settings().health,
             mode: Mode::Idle,
             mode_age: 0.0,
             age: 0.0,
@@ -219,7 +271,11 @@ impl Kikimoras {
     pub fn valid(&self) -> bool {
         let mut ids = HashSet::new();
         self.entities.len() <= 128
-            && self.generated.iter().all(|s| (0..32).contains(s))
+            && self
+                .generated
+                .iter()
+                .chain(&self.leshy_generated)
+                .all(|s| (0..32).contains(s))
             && self.entities.iter().all(|e| {
                 e.id > 0
                     && e.id <= self.next_id
@@ -236,9 +292,10 @@ impl Kikimoras {
                     && (0.0..=4.0).contains(&e.burning)
                     && e.burn_fuel.is_finite()
                     && (0.0..=6.0).contains(&e.burn_fuel)
-                    && e.thread
-                        .as_ref()
-                        .is_none_or(|t| t.valid() && e.mode == Mode::Attack)
+                    && e.thread.as_ref().is_none_or(|t| {
+                        t.valid() && e.mode == Mode::Attack && e.kind == Kind::Kikimora
+                    })
+                    && (!e.shattered || (e.kind == Kind::Kikimora && e.mode == Mode::Dead))
                     && e.health >= 0.0
                     && e.health <= 1000.0
                     && e.age >= 0.0
@@ -254,39 +311,62 @@ impl Kikimoras {
         for section in (camera[0] as i32).div_euclid(512).max(0)
             ..=((camera[0] + 399.0) as i32).div_euclid(512).min(31)
         {
-            if self.generated.contains(&section) {
-                continue;
-            }
-            let x = section * 512 + 160 + (noise.hash(section, 11) % 100) as i32;
-            let surface = world.terrain.surface(x);
-            if (surface as f32) < camera[1] - 32.0
-                || (surface as f32) > camera[1] + 330.0
-                || !world
-                    .chunks
-                    .contains_key(&World::location(x, surface - 22).0)
-            {
-                continue;
-            }
-            self.generated.insert(section);
-            if section != 0 && noise.hash(section, 27).is_multiple_of(3) {
-                continue;
-            }
-            for offset in [0, 16, -16, 32, -32] {
-                let x = x + offset;
-                let Some(floor) = ((surface - 30)..surface + 65)
-                    .find(|&y| [-4, 0, 4].into_iter().any(|dx| world.solid(x + dx, y)))
-                else {
-                    continue;
+            for kind in [Kind::Kikimora, Kind::Leshy] {
+                let generated = if kind == Kind::Kikimora {
+                    &mut self.generated
+                } else {
+                    &mut self.leshy_generated
                 };
-                let top = floor - HEIGHT as i32 - 1;
-                if (top..floor).all(|y| {
-                    [-5, 0, 5].into_iter().all(|dx| {
-                        world.get(x + dx, y) == Some(0)
-                            && !physics.point_actor_solid((x + dx) as f32, y as f32)
-                    })
-                }) {
-                    self.spawn([x as f32, top as f32]);
-                    break;
+                if generated.contains(&section) {
+                    continue;
+                }
+                let x = section * 512
+                    + if kind == Kind::Kikimora { 160 } else { 340 }
+                    + (noise.hash(section, 11) % 40) as i32;
+                let surface = world.terrain.surface(x);
+                if (surface as f32) < camera[1] - 32.0
+                    || (surface as f32) > camera[1] + 330.0
+                    || !world
+                        .chunks
+                        .contains_key(&World::location(x, surface - 22).0)
+                {
+                    continue;
+                }
+                generated.insert(section);
+                if section != 0
+                    && noise
+                        .hash(section, if kind == Kind::Leshy { 31 } else { 27 })
+                        .is_multiple_of(3)
+                {
+                    continue;
+                }
+                for offset in [0, 16, -16, 32, -32] {
+                    let x = x + offset;
+                    if self
+                        .entities
+                        .iter()
+                        .any(|e| (e.position[0] - x as f32).abs() < 48.0)
+                    {
+                        continue;
+                    }
+                    let half = kind.half() as i32;
+                    let Some(floor) = ((surface - 30)..surface + 65).find(|&y| {
+                        [-half, 0, half]
+                            .into_iter()
+                            .any(|dx| world.solid(x + dx, y))
+                    }) else {
+                        continue;
+                    };
+                    let top = floor - kind.height() as i32 - 1;
+                    if (top..floor).all(|y| {
+                        [-half, 0, half].into_iter().all(|dx| {
+                            world.get(x + dx, y) == Some(0)
+                                && !physics.point_actor_solid((x + dx) as f32, y as f32)
+                        })
+                    }) {
+                        self.spawn_kind(kind, [x as f32, top as f32]);
+                        break;
+                    }
                 }
             }
         }
@@ -325,8 +405,19 @@ impl Kikimoras {
         e.mode(Mode::Idle);
         e.cooldown = e.cooldown.max(0.35);
         if self.impacts.len() < 64 {
-            self.impacts
-                .push(([e.position[0], e.position[1] + 10.0], push));
+            self.impacts.push((
+                [
+                    e.position[0],
+                    e.position[1]
+                        + if e.kind == Kind::Leshy {
+                            3.0
+                        } else {
+                            e.kind.height() * 0.4
+                        },
+                ],
+                push,
+                e.kind,
+            ));
         }
         e.alert = 2.0;
         for (v, p) in e.knockback.iter_mut().zip(push) {
@@ -347,8 +438,8 @@ impl Kikimoras {
             .filter(|e| e.health > 0.0)
             .filter(|e| {
                 let q = [
-                    point[0].clamp(e.position[0] - HALF, e.position[0] + HALF),
-                    point[1].clamp(e.position[1], e.position[1] + HEIGHT),
+                    point[0].clamp(e.position[0] - e.kind.half(), e.position[0] + e.kind.half()),
+                    point[1].clamp(e.position[1], e.position[1] + e.kind.height()),
                 ];
                 (q[0] - point[0]).hypot(q[1] - point[1]) <= radius
             })
@@ -368,8 +459,8 @@ impl Kikimoras {
             .filter(|e| e.health > 0.0)
             .filter_map(|e| {
                 let q = [
-                    point[0].clamp(e.position[0] - HALF, e.position[0] + HALF),
-                    point[1].clamp(e.position[1], e.position[1] + HEIGHT),
+                    point[0].clamp(e.position[0] - e.kind.half(), e.position[0] + e.kind.half()),
+                    point[1].clamp(e.position[1], e.position[1] + e.kind.height()),
                 ];
                 let distance = (q[0] - point[0]).hypot(q[1] - point[1]);
                 (distance < radius * 1.4).then_some((
@@ -380,7 +471,29 @@ impl Kikimoras {
             })
             .collect();
         for (id, damage, side) in hits {
+            let burst = self
+                .entities
+                .iter()
+                .find(|e| e.id == id && e.kind == Kind::Kikimora)
+                .map(|e| crate::enemy_debris::Burst {
+                    position: e.position,
+                    frame: e.frame(),
+                    right: e.facing_right,
+                    source: point,
+                    radius,
+                });
             self.damage(id, damage, [side * radius * 2.0, -radius * 2.0]);
+            if let Some(burst) = burst
+                && let Some(e) = self
+                    .entities
+                    .iter_mut()
+                    .find(|e| e.id == id && e.health == 0.0)
+            {
+                e.shattered = true;
+                if self.bursts.len() < 16 {
+                    self.bursts.push(burst);
+                }
+            }
         }
     }
     pub fn trace(&self, from: [f32; 2], to: [f32; 2]) -> Option<(u32, [f32; 2], f32)> {
@@ -388,8 +501,11 @@ impl Kikimoras {
             .iter()
             .filter(|e| e.health > 0.0)
             .filter_map(|e| {
-                let min = [e.position[0] - HALF, e.position[1]];
-                let max = [e.position[0] + HALF, e.position[1] + HEIGHT];
+                let min = [e.position[0] - e.kind.half(), e.position[1]];
+                let max = [
+                    e.position[0] + e.kind.half(),
+                    e.position[1] + e.kind.height(),
+                ];
                 let mut enter = 0.0f32;
                 let mut exit = 1.0f32;
                 for axis in 0..2 {
@@ -431,7 +547,10 @@ impl Kikimoras {
             .retain(|e| e.mode != Mode::Dead || e.mode_age < 8.0);
         self.active.retain(|a| {
             let retain = self.entities.iter().any(|e| {
-                e.id == a.id && e.visible(camera, 48.0) && (e.mode == Mode::Dead) == a.corpse
+                e.id == a.id
+                    && !e.shattered
+                    && e.visible(camera, 48.0)
+                    && (e.mode == Mode::Dead) == a.corpse
             }) && physics
                 .scene
                 .bodies
@@ -448,8 +567,12 @@ impl Kikimoras {
             }
             retain
         });
-        let config = &crate::catalog::get().kikimora;
         for e in &mut self.entities {
+            let config = e.kind.settings();
+            if e.shattered {
+                e.mode_age += dt;
+                continue;
+            }
             if !e.visible(camera, 48.0) {
                 continue;
             }
@@ -460,7 +583,11 @@ impl Kikimoras {
                     continue;
                 }
                 let corpse = e.mode == Mode::Dead;
-                let offset = if corpse { HEIGHT - 2.0 } else { HEIGHT * 0.5 };
+                let offset = if corpse {
+                    e.kind.height() - e.kind.corpse_half()
+                } else {
+                    e.kind.height() * 0.5
+                };
                 let builder = RigidBodyBuilder::dynamic()
                     .translation(Vector::new(
                         e.position[0] / PX,
@@ -472,11 +599,14 @@ impl Kikimoras {
                     .gravity_scale(650.0 / 1200.0)
                     .user_data(TAG | e.id as u128);
                 let collider = if corpse {
-                    ColliderBuilder::cuboid(7.0 / PX, 2.0 / PX)
+                    ColliderBuilder::cuboid(e.kind.half() * 1.4 / PX, e.kind.corpse_half() / PX)
                 } else {
-                    ColliderBuilder::capsule_y((HEIGHT * 0.5 - HALF) / PX, HALF / PX)
+                    ColliderBuilder::capsule_y(
+                        (e.kind.height() * 0.5 - e.kind.half()) / PX,
+                        e.kind.half() / PX,
+                    )
                 }
-                .mass(55.0)
+                .mass(if e.kind == Kind::Leshy { 110.0 } else { 55.0 })
                 .friction(0.0)
                 .restitution(0.0)
                 .collision_groups(InteractionGroups::new(
@@ -508,13 +638,17 @@ impl Kikimoras {
                 continue;
             }
             let exposure = self.exposure.get(&e.id).filter(|s| {
-                (s.position[0] - e.position[0]).hypot(s.position[1] - e.position[1] - HEIGHT * 0.5)
+                (s.position[0] - e.position[0])
+                    .hypot(s.position[1] - e.position[1] - e.kind.height() * 0.5)
                     < 20.0
             });
             let water = exposure.map_or(0.0, |s| s.water).clamp(0.0, 1.0);
             let heat = exposure.map_or(0.0, |s| s.heat);
             let material = world
-                .get(e.position[0] as i32, (e.position[1] + 14.0) as i32)
+                .get(
+                    e.position[0] as i32,
+                    (e.position[1] + e.kind.height() * 0.67) as i32,
+                )
                 .unwrap_or(0);
             if water > 0.25 {
                 e.burning = 0.0;
@@ -565,7 +699,7 @@ impl Kikimoras {
                     e.alert = 0.0;
                 }
                 near = delta[0].abs() < config.attack_range
-                    && (p.y + 19.0 - e.position[1] - HEIGHT).abs() < 14.0
+                    && (p.y + 19.0 - e.position[1] - e.kind.height()).abs() < 14.0
                     && clear;
                 if e.alert > 0.0 {
                     target = Some(e.last_seen);
@@ -578,10 +712,12 @@ impl Kikimoras {
                 }
             } else if near && e.cooldown == 0.0 && e.hurt <= 0.0 {
                 e.facing_right = target.is_some_and(|t| t[0] > e.position[0]);
-                e.thread = Some(crate::red_thread::RedThread::new(
-                    e.facing_right,
-                    config.attack_range,
-                ));
+                if e.kind == Kind::Kikimora {
+                    e.thread = Some(crate::red_thread::RedThread::new(
+                        e.facing_right,
+                        config.attack_range,
+                    ));
+                }
                 e.mode(Mode::Attack);
                 e.cooldown = config.attack_cooldown;
             }
@@ -620,15 +756,19 @@ impl Kikimoras {
             e.grounded = [-3.0, 0.0, 3.0].into_iter().any(|dx| {
                 world.solid(
                     (e.position[0] + dx) as i32,
-                    (e.position[1] + HEIGHT + 0.7) as i32,
-                ) || physics.point_actor_solid(e.position[0] + dx, e.position[1] + HEIGHT + 0.7)
+                    (e.position[1] + e.kind.height() + 0.7) as i32,
+                ) || physics
+                    .point_actor_solid(e.position[0] + dx, e.position[1] + e.kind.height() + 0.7)
             });
-            let front = e.position[0] + direction * (HALF + 1.0);
+            let front = e.position[0] + direction * (e.kind.half() + 1.0);
             let obstacle = direction != 0.0
-                && [3.0, 10.0, 17.0].into_iter().any(|dy| {
-                    world.solid(front as i32, (e.position[1] + dy) as i32)
-                        || physics.point_actor_solid(front, e.position[1] + dy)
-                });
+                && [0.14, 0.48, 0.81]
+                    .into_iter()
+                    .map(|t| t * e.kind.height())
+                    .any(|dy| {
+                        world.solid(front as i32, (e.position[1] + dy) as i32)
+                            || physics.point_actor_solid(front, e.position[1] + dy)
+                    });
             let body = &mut physics.scene.bodies[handle];
             let mut v = body.linvel() * PX;
             v.x = direction
@@ -657,16 +797,37 @@ impl Kikimoras {
         &mut self,
         sparks: &mut Vec<crate::weapons::Spark>,
         sources: &mut Vec<crate::fire::FireSource>,
+        leaves: &mut Vec<crate::simulation::Grain>,
         camera: [f32; 2],
         tick: u64,
     ) {
         let noise = crate::noise::Noise(tick as u32 ^ 0xa741);
-        for (p, push) in self.impacts.drain(..) {
+        for (p, push, kind) in self.impacts.drain(..) {
             if p[0] < camera[0] - 48.0
                 || p[0] > camera[0] + 448.0
                 || p[1] < camera[1] - 48.0
                 || p[1] > camera[1] + 348.0
             {
+                continue;
+            }
+            if kind == Kind::Leshy {
+                for n in 0..12 {
+                    if leaves.len() >= 24000 {
+                        break;
+                    }
+                    let h = noise.hash(n, p[0] as i32);
+                    leaves.push(crate::simulation::Grain {
+                        x: p[0] + (h % 13) as f32 - 6.0,
+                        y: p[1] - 5.0 + ((h >> 8) % 9) as f32,
+                        vx: push[0] * 0.3 + ((h >> 16) % 121) as f32 - 60.0,
+                        vy: -35.0 - ((h >> 24) % 75) as f32,
+                        mat: 14,
+                        color: 0,
+                        seed: h.max(1),
+                        ember: 0.0,
+                        burning: 0.0,
+                    });
+                }
                 continue;
             }
             for n in 0..5 {
@@ -726,6 +887,10 @@ impl Kikimoras {
         self.probes.clear();
         let mut damage = 0.0;
         for e in &mut self.entities {
+            let config = e.kind.settings();
+            if e.shattered {
+                continue;
+            }
             if !e.visible(camera, 48.0) {
                 continue;
             }
@@ -736,12 +901,38 @@ impl Kikimoras {
                 let v = body.linvel() * PX;
                 e.position = [
                     t.x,
-                    t.y - if a.corpse { HEIGHT - 2.0 } else { HEIGHT * 0.5 },
+                    t.y - if a.corpse {
+                        e.kind.height() - e.kind.corpse_half()
+                    } else {
+                        e.kind.height() * 0.5
+                    },
                 ];
                 e.velocity = [v.x, v.y];
             }
             if e.mode == Mode::Dead {
                 continue;
+            }
+            if e.kind == Kind::Leshy
+                && e.mode == Mode::Attack
+                && !e.attack_hit
+                && e.mode_age >= 0.22
+            {
+                e.attack_hit = true;
+                if let Some(p) = player
+                    && (p.x - e.position[0]).abs() < config.attack_range + 3.0
+                    && (p.y + 19.0 - e.position[1] - e.kind.height()).abs() < 14.0
+                    && crate::raycast::trace(
+                        [e.position[0], e.position[1] + 10.0],
+                        [p.x, p.y + 8.0],
+                        |q| {
+                            world.solid(q[0], q[1])
+                                || physics.point_actor_solid(q[0] as f32 + 0.5, q[1] as f32 + 0.5)
+                        },
+                    )
+                    .is_none()
+                {
+                    damage += config.damage;
+                }
             }
             if let Some(thread) = &mut e.thread {
                 let side = if thread.right { 1.0 } else { -1.0 };
@@ -758,13 +949,13 @@ impl Kikimoras {
                         .is_some_and(|p| thread.hits([p.x - 4.0, p.y], [p.x + 4.0, p.y + 19.0]))
                 {
                     e.attack_hit = true;
-                    damage += crate::catalog::get().kikimora.damage;
+                    damage += config.damage;
                 }
             }
             if self.probes.len() < 32 {
                 self.probes.push([
                     e.position[0] as i32,
-                    (e.position[1] + HEIGHT * 0.5) as i32,
+                    (e.position[1] + e.kind.height() * 0.5) as i32,
                     e.id as i32,
                     6,
                 ]);
