@@ -448,6 +448,23 @@ fn exploding_sprite_preserves_every_source_pixel_in_physical_pieces() {
         let b = &physics.scene.bodies[p.handle];
         assert!(b.linvel().length() > 0.1);
     }
+    let velocities: Vec<_> = physics
+        .props
+        .iter()
+        .map(|p| physics.scene.bodies[p.handle].linvel() * strata_native::physics::PX)
+        .collect();
+    assert!(
+        velocities.iter().any(|v| v.x.abs() > 140.0),
+        "grenade fragments need a strong outward throw"
+    );
+    assert!(
+        velocities.iter().any(|v| v.y < -220.0),
+        "fragments need enough lift to travel before landing"
+    );
+    assert!(
+        velocities.iter().all(|v| v.y <= -140.0),
+        "lower pieces should launch rather than drop immediately"
+    );
     trails.step(&physics, &mut blood, [0.0; 2], 4, 2.0);
     assert!(trails.is_empty());
 }

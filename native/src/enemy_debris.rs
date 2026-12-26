@@ -85,8 +85,11 @@ impl BloodTrails {
                 centre[1] - burst.source[1] - 5.0,
             ];
             let length = d[0].hypot(d[1]).max(1.0);
-            let strength = (burst.radius * 3.0).clamp(70.0, 180.0);
-            let velocity = [d[0] / length * strength, d[1] / length * strength - 45.0];
+            let strength = (burst.radius * 7.5).clamp(180.0, 420.0);
+            let velocity = [
+                d[0] / length * strength,
+                (d[1] / length * strength - 100.0).min(-140.0),
+            ];
             if let Some(id) = physics.spawn_raster(r.clone()) {
                 let p = physics.props.iter().find(|p| p.id == id).unwrap();
                 let b = &mut physics.scene.bodies[p.handle];
