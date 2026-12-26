@@ -359,3 +359,116 @@ fn starting_region_has_one_hostile_and_keeps_peaceful_wildlife() {
         assert_eq!(k.entities.len(), count);
     }
 }
+
+#[test]
+fn raven_hides_in_canopy_then_bursts_out_with_spring_and_leaf_impulses() {
+    use strata_native::{fracture::Raster, raven::Perch};
+    let (w, mut physics, mut player) = arena();
+    let mut r = Raster {
+        width: 50,
+        height: 80,
+        origin: [170, 100],
+        cells: vec![0; 4000],
+        colors: Vec::new(),
+        trunk: Vec::new(),
+    };
+    for y in 4..35 {
+        for x in 4..46 {
+            r.cells[y * 50 + x] = 14;
+        }
+    }
+    for y in 0..80 {
+        for x in 24..28 {
+            r.cells[y * 50 + x] = 8;
+        }
+    }
+    for y in 30..33 {
+        for x in 3..47 {
+            r.cells[y * 50 + x] = 8;
+        }
+    }
+    let id = physics.make_tree(r, [195.0, 179.0], false).unwrap();
+    let perch = strata_native::raven::choose_perch(&w, &physics, [150.0, 110.0], None).unwrap();
+    assert!(matches!(perch, Perch::Canopy { id: pid, .. } if pid == id));
+    let point = perch.point(&w, &physics).unwrap();
+    let mut k = Kikimoras::default();
+    k.spawn_kind(Kind::Raven, [point[0], point[1] - 6.2]);
+    k.entities[0].flight.as_mut().unwrap().perch = Some(perch);
+    quiet_tick(&mut k, &w, &mut physics, &mut player, 1);
+    assert!(k.entities[0].flight.as_ref().unwrap().landed);
+    assert_eq!(k.entities[0].opacity(), 0.0);
+    assert!(!physics.released_pixels.is_empty());
+    assert!(physics.released_pixels.len() <= 9);
+    let rig = physics
+        .props
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap()
+        .skeleton
+        .as_ref()
+        .unwrap();
+    assert!(rig.bones.iter().any(|b| b.velocity.abs() > 0.1));
+    let snapshot = serde_json::to_string(&k).unwrap();
+    let restored: Kikimoras = serde_json::from_str(&snapshot).unwrap();
+    assert!(restored.valid());
+    assert!(matches!(
+        restored.entities[0].flight.as_ref().unwrap().perch,
+        Some(Perch::Canopy { .. })
+    ));
+    physics.released_pixels.clear();
+    quiet_tick(&mut k, &w, &mut physics, &mut player, 2);
+    assert!(
+        physics.released_pixels.is_empty(),
+        "rest must not shed continuously"
+    );
+    player.x = k.entities[0].position[0] - 10.0;
+    k.before_physics(&w, &mut physics, Some(&player), [0.0; 2], 3, 1.0 / 60.0);
+    let bird = &k.entities[0];
+    assert!(!bird.flight.as_ref().unwrap().landed);
+    assert!(bird.flight.as_ref().unwrap().burst > 0.4);
+    assert_eq!(bird.opacity(), 1.0);
+    assert!(!physics.released_pixels.is_empty());
+    assert!(physics.released_pixels.len() <= 14);
+    let count = physics.released_pixels.len();
+    for n in 4..8 {
+        quiet_tick(&mut k, &w, &mut physics, &mut player, n);
+    }
+    assert_eq!(
+        physics.released_pixels.len(),
+        count,
+        "departure impulse fires once"
+    );
+    assert!(k.entities[0].velocity[0].abs() > 65.0);
+    let mut timed: Kikimoras = serde_json::from_str(&snapshot).unwrap();
+    timed.entities[0].flight.as_mut().unwrap().rest = 0.001;
+    quiet_tick(&mut timed, &w, &mut physics, &mut player, 8);
+    assert!(!timed.entities[0].flight.as_ref().unwrap().landed);
+    assert!(timed.entities[0].flight.as_ref().unwrap().burst > 0.4);
+    let mut legacy: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+    legacy["entities"][0]["flight"]
+        .as_object_mut()
+        .unwrap()
+        .remove("burst");
+    assert!(serde_json::from_value::<Kikimoras>(legacy).unwrap().valid());
+    // An absent crown must never retain an invisible bird.
+    let prop = physics.props.iter_mut().find(|p| p.id == id).unwrap();
+    prop.raster
+        .as_mut()
+        .unwrap()
+        .cells
+        .iter_mut()
+        .filter(|c| **c == 14)
+        .for_each(|c| *c = 0);
+    let perch: Kikimoras = serde_json::from_str(&snapshot).unwrap();
+    assert!(
+        perch.entities[0]
+            .flight
+            .as_ref()
+            .unwrap()
+            .perch
+            .as_ref()
+            .unwrap()
+            .point(&w, &physics)
+            .is_none()
+    );
+}

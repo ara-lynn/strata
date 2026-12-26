@@ -746,8 +746,83 @@ pub fn run_wildlife() -> Result<()> {
     ensure!(landed, "raven never perches");
     let perched = capture::read_frame(&mut gpu, &mut s, [350.0, 110.0])?;
     capture::write_ppm("/tmp/strata-raven-perched.ppm", 800, 600, &perched)?;
+    gpu.reset_world(0);
+    s = scene();
+    let raster = strata_native::vegetation::tree_raster_variant(
+        230,
+        180,
+        145,
+        137,
+        strata_native::vegetation::TreeShape::Forked,
+        false,
+    );
+    s.physics.make_tree(raster, [230.0, 180.0], false).unwrap();
+    let perch = strata_native::raven::choose_perch(&s.world, &s.physics, [175.0, 65.0], None)
+        .ok_or_else(|| anyhow::anyhow!("no real crown perch"))?;
+    ensure!(
+        matches!(perch, strata_native::raven::Perch::Canopy { .. }),
+        "raven ignores real foliage"
+    );
+    let point = perch.point(&s.world, &s.physics).unwrap();
+    s.enemies
+        .spawn_kind(Kind::Raven, [point[0], point[1] - 6.2]);
+    s.enemies.entities[0].flight.as_mut().unwrap().perch = Some(perch);
+    s.enemies
+        .before_physics(&s.world, &mut s.physics, None, [0.0; 2], 1, 1.0 / 60.0);
+    ensure!(
+        s.enemies.entities[0].flight.as_ref().unwrap().landed,
+        "missed canopy landing"
+    );
+    let concealed = capture::read_frame(&mut gpu, &mut s, [350.0, 110.0])?;
+    capture::write_ppm("/tmp/strata-raven-canopy.ppm", 800, 600, &concealed)?;
+    let bird = s.enemies.entities.pop().unwrap();
+    let empty = capture::read_frame(&mut gpu, &mut s, [350.0, 110.0])?;
+    ensure!(
+        empty == concealed,
+        "perched bird should be concealed by canopy"
+    );
+    s.enemies.entities.push(bird);
+    s.player.x = point[0] - 8.0;
+    s.enemies.before_physics(
+        &s.world,
+        &mut s.physics,
+        Some(&s.player),
+        [0.0; 2],
+        2,
+        1.0 / 60.0,
+    );
+    ensure!(
+        s.enemies.entities[0].opacity() == 1.0,
+        "bird failed to emerge"
+    );
+    ensure!(
+        !s.physics.released_pixels.is_empty(),
+        "no leaves on canopy departure"
+    );
+    for tick in 3..22 {
+        s.enemies
+            .before_physics(&s.world, &mut s.physics, None, [0.0; 2], tick, 1.0 / 60.0);
+        s.physics.step_skeletons([0.0; 2], tick, 0.0, &[]);
+        s.physics.step(
+            &s.world,
+            &mut s.player,
+            PhysicsStep {
+                camera: [0.0; 2],
+                direction: 0.0,
+                jump: false,
+                free_camera: true,
+                tick,
+                dt: 1.0 / 60.0,
+            },
+        );
+        s.enemies
+            .after_physics(&s.world, &s.physics, None, [0.0; 2], tick);
+    }
+    s.physics.flush_debris(&mut s.grains, 22, 137);
+    let emerging = capture::read_frame(&mut gpu, &mut s, [350.0, 110.0])?;
+    capture::write_ppm("/tmp/strata-raven-emerging.ppm", 800, 600, &emerging)?;
     println!(
-        "GPU WILDLIFE PASS: supplied hare/wolf/raven-perched atlases · mirror · light · foreground · hopping hare · cooperative leaping wolves · raven landing"
+        "GPU WILDLIFE PASS: supplied hare/wolf/raven-perched atlases · mirror · light · foreground · hopping hare · cooperative leaping wolves · raven landing · hidden canopy perch · rustling departure"
     );
     Ok(())
 }

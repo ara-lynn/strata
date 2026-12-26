@@ -131,3 +131,5 @@ git merge --ff-only origin/main
 
 CPU: `./native/run.sh test --locked --offline --test wildlife`.
 GPU: `./native/run.sh run --locked --offline -- --wildlife-test` — атласы, отражение, свет/перекрытие, прыжки, стайный укус и посадка. Кадры: `/tmp/strata-wildlife.ppm`, `/tmp/strata-wildlife-action.ppm`, `/tmp/strata-raven-perched.ppm`.
+
+`--wildlife-test` также сохраняет `/tmp/strata-raven-canopy.ppm` и `/tmp/strata-raven-emerging.ppm`: скрытый в кроне ворон и вылет с листьями.

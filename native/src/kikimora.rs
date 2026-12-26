@@ -236,7 +236,12 @@ impl Enemy {
         self.frame() + if self.facing_right { 32 } else { 0 }
     }
     pub fn opacity(&self) -> f32 {
-        if self.shattered {
+        if self.shattered
+            || (self.health > 0.0
+                && self.flight.as_ref().is_some_and(|f| {
+                    f.landed && matches!(f.perch, Some(crate::raven::Perch::Canopy { .. }))
+                }))
+        {
             return 0.0;
         }
         if self.mode == Mode::Dead {
@@ -586,9 +591,6 @@ impl Kikimoras {
         }
         e.alert = 2.0;
         if e.kind.peaceful() {
-            if let Some(f) = &mut e.flight {
-                f.take_off();
-            }
             e.last_seen = [e.position[0] - push[0].signum() * 32.0, e.position[1]];
         }
         for (v, p) in e.knockback.iter_mut().zip(push) {

@@ -36,12 +36,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Perch {
     Body { id: u32, local: [f32; 2] },
+    Canopy { id: u32, local: [f32; 2] },
     Ground { cell: [i32; 2] },
 }
 impl Perch {
     pub fn valid(&self) -> bool {
         match self {
-            Self::Body { id, local } => {
+            Self::Body { id, local } | Self::Canopy { id, local } => {
                 *id > 0 && local.iter().all(|v| v.is_finite() && v.abs() <= 512.0)
             }
             Self::Ground { cell } => {
@@ -54,8 +55,13 @@ impl Perch {
             Self::Ground { cell } => world
                 .solid(cell[0], cell[1])
                 .then_some([cell[0] as f32 + 0.5, cell[1] as f32]),
-            Self::Body { id, local } => {
+            Self::Body { id, local } | Self::Canopy { id, local } => {
                 let p = physics.props.iter().find(|p| p.id == *id)?;
+                if matches!(self, Self::Canopy { .. })
+                    && (p.kind != BodyKind::Tree || p.raster.is_none())
+                {
+                    return None;
+                }
                 let b = physics.scene.bodies.get(p.handle)?;
                 if !b.is_enabled() || (b.linvel() * PX).length() > 50.0 || b.angvel().abs() > 1.0 {
                     return None;
@@ -67,9 +73,16 @@ impl Perch {
                         || y < 0
                         || x >= r.width as i32
                         || y >= r.height as i32
-                        || matches!(r.cells[y as usize * r.width + x as usize], 0 | 14)
-                        || (y > 0
-                            && !matches!(r.cells[(y as usize - 1) * r.width + x as usize], 0 | 14))
+                        || if matches!(self, Self::Canopy { .. }) {
+                            canopy_density(r, x, y) < 4
+                        } else {
+                            matches!(r.cells[y as usize * r.width + x as usize], 0 | 14)
+                                || (y > 0
+                                    && !matches!(
+                                        r.cells[(y as usize - 1) * r.width + x as usize],
+                                        0 | 14
+                                    ))
+                        }
                     {
                         return None;
                     }
@@ -84,12 +97,27 @@ impl Perch {
         }
     }
 }
+fn canopy_density(r: &crate::fracture::Raster, x: i32, y: i32) -> usize {
+    [-3, 0, 3]
+        .into_iter()
+        .flat_map(|dy| [-3, 0, 3].map(|dx| (x + dx, y + dy)))
+        .filter(|&(x, y)| {
+            x >= 0
+                && y >= 0
+                && x < r.width as i32
+                && y < r.height as i32
+                && matches!(r.cells[y as usize * r.width + x as usize], 14 | 15)
+        })
+        .count()
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Flight {
     pub target: [f32; 2],
     pub search_in: f32,
     pub rest: f32,
     pub landed: bool,
+    #[serde(default)]
+    pub burst: f32,
     pub perch: Option<Perch>,
 }
 impl Flight {
@@ -99,6 +127,7 @@ impl Flight {
             search_in: 0.7,
             rest: 0.0,
             landed: false,
+            burst: 0.0,
             perch: None,
         }
     }
@@ -106,6 +135,8 @@ impl Flight {
         self.target.iter().all(|v| v.is_finite())
             && self.search_in.is_finite()
             && self.rest.is_finite()
+            && self.burst.is_finite()
+            && (0.0..=1.0).contains(&self.burst)
             && (0.0..=10.0).contains(&self.search_in)
             && (0.0..=10.0).contains(&self.rest)
             && self.perch.as_ref().is_none_or(Perch::valid)
@@ -117,6 +148,28 @@ impl Flight {
         self.search_in = 1.0;
         self.rest = 0.0;
     }
+}
+// A short local spring impulse and a few real leaf particles, once per transition.
+fn rustle(perch: &Perch, world: &World, physics: &mut Physics, side: f32, departing: bool) {
+    let Perch::Canopy { id, local } = perch else {
+        return;
+    };
+    let Some(point) = perch.point(world, physics) else {
+        return;
+    };
+    if let Some(prop) = physics.props.iter_mut().find(|p| p.id == *id)
+        && let Some(rig) = prop.skeleton.as_mut()
+        && !rig.bones.is_empty()
+    {
+        let index = rig.nearest(*local);
+        for (i, bone) in rig.bones.iter_mut().enumerate().skip(1) {
+            if i == index || (bone.b[0] - local[0]).hypot(bone.b[1] - local[1]) < 28.0 {
+                bone.velocity =
+                    (bone.velocity + side * if departing { 0.9 } else { 0.4 }).clamp(-1.4, 1.4);
+            }
+        }
+    }
+    physics.shed_leaves(*id, point[0], point[1], if departing { 15.0 } else { 9.0 });
 }
 fn body_candidates(world: &World, physics: &Physics, from: [f32; 2]) -> Vec<Perch> {
     let mut result = Vec::with_capacity(48);
@@ -150,6 +203,24 @@ fn body_candidates(world: &World, physics: &Physics, from: [f32; 2]) -> Vec<Perc
             });
             continue;
         };
+        if p.kind == BodyKind::Tree {
+            let mut added = 0;
+            for y in (4..r.height.saturating_sub(4)).step_by((r.height / 18).max(4)) {
+                for x in (4..r.width.saturating_sub(4)).step_by((r.width / 16).max(4)) {
+                    if added < 12 && result.len() < 48 && canopy_density(r, x as i32, y as i32) >= 7
+                    {
+                        result.push(Perch::Canopy {
+                            id: p.id,
+                            local: [
+                                x as f32 + 0.5 - p.size[0] * 0.5,
+                                y as f32 + 0.5 - p.size[1] * 0.5,
+                            ],
+                        });
+                        added += 1;
+                    }
+                }
+            }
+        }
         let points: Vec<_> = if p.kind == BodyKind::Tree {
             if let Some(rig) = &p.skeleton {
                 rig.bones
@@ -241,7 +312,15 @@ pub fn choose_perch(
             if score > 200.0 {
                 return None;
             }
-            Some((score, p))
+            Some((
+                score
+                    - if matches!(p, Perch::Canopy { .. }) {
+                        140.0
+                    } else {
+                        0.0
+                    },
+                p,
+            ))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, p)| p)
@@ -258,15 +337,37 @@ pub fn step(
     let cfg = e.kind.settings();
     e.alert = (e.alert - dt).max(0.0);
     flight.search_in = (flight.search_in - dt).max(0.0);
+    flight.burst = (flight.burst - dt).max(0.0);
+    let canopy = flight.landed && matches!(flight.perch, Some(Perch::Canopy { .. }));
     if let Some(p) = player
-        && (p.x - e.position[0]).hypot(p.y - e.position[1]) < cfg.notice_radius
+        && (if canopy {
+            (p.x - e.position[0]).abs() < 48.0 && (p.y - e.position[1]).abs() < 180.0
+        } else {
+            (p.x - e.position[0]).hypot(p.y - e.position[1]) < cfg.notice_radius
+        })
         && crate::raycast::trace(e.position, [p.x, p.y + 8.0], |q| world.solid(q[0], q[1]))
             .is_none()
     {
         e.alert = 1.2;
         e.last_seen = [p.x, p.y];
     }
-    if e.hurt > 0.0 || e.alert > 0.0 {
+    if e.hurt > 0.0 || e.alert > 0.0 || e.burning > 0.0 {
+        if flight.landed {
+            if let Some(perch) = &flight.perch {
+                rustle(
+                    perch,
+                    world,
+                    physics,
+                    if e.position[0] >= e.last_seen[0] {
+                        1.0
+                    } else {
+                        -1.0
+                    },
+                    true,
+                );
+            }
+            flight.burst = 0.45;
+        }
         flight.take_off();
         let side = if (e.position[0] - e.last_seen[0]).abs() < 1.0 {
             if e.id.is_multiple_of(2) { 1.0 } else { -1.0 }
@@ -285,6 +386,16 @@ pub fn step(
     if flight.landed {
         flight.rest = (flight.rest - dt).max(0.0);
         if flight.rest == 0.0 {
+            if let Some(perch) = &flight.perch {
+                rustle(
+                    perch,
+                    world,
+                    physics,
+                    if e.id.is_multiple_of(2) { 1.0 } else { -1.0 },
+                    true,
+                );
+            }
+            flight.burst = 0.45;
             flight.take_off();
             flight.target = [
                 e.position[0] + if e.id.is_multiple_of(2) { 65.0 } else { -65.0 },
@@ -306,7 +417,17 @@ pub fn step(
     let distance = delta[0].hypot(delta[1]);
     if !flight.landed && flight.perch.is_some() && distance < 1.5 {
         flight.landed = true;
-        flight.rest = 3.0 + (e.id % 4) as f32;
+        flight.rest =
+            3.0 + (crate::noise::Noise(e.id).hash((e.age * 60.0) as i32, 47) % 600) as f32 / 100.0;
+        if let Some(perch) = &flight.perch {
+            rustle(
+                perch,
+                world,
+                physics,
+                if e.facing_right { 1.0 } else { -1.0 },
+                false,
+            );
+        }
     }
     let mut desired = if flight.landed {
         [0.0; 2]
@@ -318,6 +439,9 @@ pub fn step(
         ]
     };
     if !flight.landed {
+        if flight.burst > 0.0 {
+            desired = [(flight.target[0] - e.position[0]).signum() * 110.0, -65.0];
+        }
         let ahead = [
             e.position[0] + desired[0] * 0.25,
             e.position[1] + 3.0 + desired[1] * 0.25,
@@ -349,7 +473,7 @@ pub fn step(
         body.set_linvel(Vector::ZERO, true);
     } else {
         let old = body.linvel() * PX;
-        let response = 1.0 - (-7.0 * dt).exp();
+        let response = 1.0 - (-if flight.burst > 0.0 { 35.0 } else { 7.0 } * dt).exp();
         let v = Vector::new(
             old.x + (desired[0] - old.x) * response + e.knockback[0],
             old.y + (desired[1] - old.y) * response + e.knockback[1],
