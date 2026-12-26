@@ -490,12 +490,12 @@ if !tile_reference{break;}}}
     // All actors share this insertion point: after the rear/prop plane and
     // before foreground bodies, building facades and atmospheric fire.
     for(var n=0u;n<u32(p.enemy_info.x);n++) {
-        let e=p.enemies[n];let leshy=e.data.z>0.5&&e.data.z<1.5;let fox=e.data.z>1.5;let size=select(select(vec2<i32>(20,28),vec2<i32>(28,40),leshy),vec2<i32>(22,14),fox);
-        var q=vec2<i32>(world-floor(e.data.xy)+select(select(vec2<f32>(10,7),vec2<f32>(14,8),leshy),vec2<f32>(11,6),fox));
+        let e=p.enemies[n];let leshy=e.data.z>0.5&&e.data.z<1.5;let fox=e.data.z>1.5&&e.data.z<2.5;let poludnitsa=e.data.z>2.5;let size=select(select(vec2<i32>(20,28),vec2<i32>(28,40),leshy||poludnitsa),vec2<i32>(22,14),fox);
+        var q=vec2<i32>(world-floor(e.data.xy)+select(select(select(vec2<f32>(10,7),vec2<f32>(14,8),leshy),vec2<f32>(11,6),fox),vec2<f32>(14,10),poludnitsa));
         if any(q<vec2<i32>(0))||any(q>=size){continue;}
         let code=u32(e.data.w);let frame=code&31u;if frame>=28u{continue;}
         if (code&32u)!=0u{q.x=size.x-1-q.x;}
-        let base=u32(p.actor.y)*56u+select(select(0u,15680u,leshy),47040u,fox);
+        let base=u32(p.actor.y)*56u+select(select(select(0u,15680u,leshy),47040u,fox),55664u,poludnitsa);
         let rgba=actor_atlas[base+frame*u32(size.x*size.y)+u32(q.y*size.x+q.x)];
         if (rgba>>24u)==0u{continue;}
         var tint=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;
@@ -603,6 +603,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         if rgb==0x111b13u||rgb==0x1d2b1du||rgb==0x2d3e2au||rgb==0x415439u||rgb==0x586b49u||rgb==0x70815au||rgb==0x8c9a70u||rgb==0xa9b48bu {leaf+=4u;}
     }
     if material==63u {leaf=19u;color=vec3<f32>(0.95,0.06,0.12)*max(vec3<f32>(0.35),lamp(world,false));}
+    if material==64u {leaf=20u;color=vec3<f32>(1,0.86,0.58)*max(vec3<f32>(0.35),lamp(world,false));}
     var glow=vec4<f32>(0,0,0,-1);
     if material<21u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
     if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
@@ -694,7 +695,7 @@ fn facade_covers(world:vec2<i32>)->bool {
         if wing {color*=select(3.5,0.5,in.leaf>=17u);alpha*=0.4;emission=vec4<f32>(0,0,0,-1);}
         else if q.y==1u&&in.leaf>=17u {color*=0.22;emission=vec4<f32>(0,0,0,-1);}
     }
-    if in.leaf==19u {let world=vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy));if terrain_material(world)!=0u||facade_covers(world){discard;}}
+    if in.leaf==19u||in.leaf==20u {let world=vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy));if terrain_material(world)!=0u||facade_covers(world){discard;}}
     if foreground_covers(in.pos.xy){discard;}
     // Light surviving weather pixels, not all six quad vertices. Shared lamp()
     // includes the cave flashlight, colored sources, skylight and occlusion.

@@ -202,6 +202,7 @@ impl Renderer {
         actor_pixels.extend(strata_native::kikimora::atlas());
         actor_pixels.extend(strata_native::leshy::atlas());
         actor_pixels.extend(strata_native::fox::atlas());
+        actor_pixels.extend(strata_native::poludnitsa::atlas());
         let actor = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Guide pixel actor atlas"),
             contents: bytemuck::cast_slice(&actor_pixels),
@@ -1322,6 +1323,19 @@ impl Renderer {
             for point in thread.pixels() {
                 self.particle_upload.push(RenderParticle::new(
                     [point[0], point[1], 63.0, 0.0],
+                    [0.0; 2],
+                ));
+            }
+        }
+        for e in sim.enemies.entities.iter().filter(|e| {
+            e.kind == strata_native::kikimora::Kind::Poludnitsa
+                && e.mode == strata_native::kikimora::Mode::Attack
+                && e.lunge_launched
+                && e.visible(camera, 40.0)
+        }) {
+            for point in strata_native::poludnitsa::trail(e.position, e.facing_right, e.mode_age) {
+                self.particle_upload.push(RenderParticle::new(
+                    [point[0], point[1], 64.0, 0.0],
                     [0.0; 2],
                 ));
             }

@@ -32,6 +32,7 @@ pub struct Settings {
     pub attack_cooldown: f32,
     pub jump_speed: f32,
     pub attack_range: f32,
+    pub lunge_speed: f32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -43,6 +44,7 @@ impl Default for Settings {
             attack_cooldown: 1.2,
             jump_speed: 205.0,
             attack_range: 40.0,
+            lunge_speed: 0.0,
         }
     }
 }
@@ -56,6 +58,7 @@ impl Settings {
             self.attack_cooldown,
             self.jump_speed,
             self.attack_range,
+            self.lunge_speed,
         ]
         .into_iter()
         .all(f32::is_finite)
@@ -66,6 +69,7 @@ impl Settings {
             && (0.5..=5.0).contains(&self.attack_cooldown)
             && (50.0..=350.0).contains(&self.jump_speed)
             && (16.0..=64.0).contains(&self.attack_range)
+            && (0.0..=400.0).contains(&self.lunge_speed)
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +78,7 @@ pub enum Kind {
     Kikimora,
     Leshy,
     Fox,
+    Poludnitsa,
 }
 impl Kind {
     pub fn height(self) -> f32 {
@@ -81,6 +86,7 @@ impl Kind {
             Self::Kikimora => BODY_HEIGHT,
             Self::Leshy => 32.0,
             Self::Fox => 8.0,
+            Self::Poludnitsa => 30.0,
         }
     }
     pub fn half(self) -> f32 {
@@ -88,6 +94,7 @@ impl Kind {
             Self::Kikimora => BODY_WIDTH * 0.5,
             Self::Leshy => 7.0,
             Self::Fox => 7.0,
+            Self::Poludnitsa => 6.0,
         }
     }
     pub fn corpse_half(self) -> f32 {
@@ -98,6 +105,7 @@ impl Kind {
         match self {
             Self::Leshy => &c.leshy,
             Self::Fox => &c.fox,
+            Self::Poludnitsa => &c.poludnitsa,
             Self::Kikimora => &c.kikimora,
         }
     }
@@ -105,6 +113,7 @@ impl Kind {
         match self {
             Self::Leshy => [28, 40],
             Self::Fox => [22, 14],
+            Self::Poludnitsa => [28, 40],
             Self::Kikimora => [20, 28],
         }
     }
@@ -138,6 +147,10 @@ pub struct Enemy {
     pub alert: f32,
     pub last_seen: [f32; 2],
     pub attack_hit: bool,
+    #[serde(default)]
+    pub lunge_launched: bool,
+    #[serde(default)]
+    pub last_sickle: Option<[f32; 2]>,
     pub knockback: [f32; 2],
     #[serde(default)]
     pub thread: Option<crate::red_thread::RedThread>,
@@ -176,6 +189,8 @@ impl Enemy {
     pub fn foot_adjust(&self) -> u8 {
         if self.kind == Kind::Fox {
             crate::fox::FOOT_ADJUST[self.frame() as usize]
+        } else if self.kind == Kind::Poludnitsa {
+            crate::poludnitsa::FOOT_ADJUST[self.frame() as usize]
         } else {
             FOOT_ADJUST[self.frame() as usize]
         }
@@ -204,6 +219,8 @@ impl Enemy {
             self.mode = m;
             self.mode_age = 0.0;
             self.attack_hit = false;
+            self.lunge_launched = false;
+            self.last_sickle = None;
         }
     }
     fn die(&mut self) {
@@ -233,6 +250,7 @@ pub struct Kikimoras {
     pub generated: BTreeSet<i32>,
     pub leshy_generated: BTreeSet<i32>,
     pub fox_generated: BTreeSet<i32>,
+    pub poludnitsa_generated: BTreeSet<i32>,
     next_id: u32,
     #[serde(skip)]
     active: Vec<Active>,
@@ -280,6 +298,8 @@ impl Kikimoras {
             alert: 0.0,
             last_seen: position,
             attack_hit: false,
+            lunge_launched: false,
+            last_sickle: None,
             knockback: [0.0; 2],
             thread: None,
             burning: 0.0,
@@ -295,6 +315,7 @@ impl Kikimoras {
                 .iter()
                 .chain(&self.leshy_generated)
                 .chain(&self.fox_generated)
+                .chain(&self.poludnitsa_generated)
                 .all(|s| (0..32).contains(s))
             && self.entities.iter().all(|e| {
                 e.id > 0
@@ -316,6 +337,11 @@ impl Kikimoras {
                         t.valid() && e.mode == Mode::Attack && e.kind == Kind::Kikimora
                     })
                     && (!e.shattered || (e.kind != Kind::Leshy && e.mode == Mode::Dead))
+                    && e.last_sickle.is_none_or(|p| {
+                        e.kind == Kind::Poludnitsa
+                            && p.into_iter().all(f32::is_finite)
+                            && (p[0] - e.position[0]).hypot(p[1] - e.position[1]) < 64.0
+                    })
                     && e.health >= 0.0
                     && e.health <= 1000.0
                     && e.age >= 0.0
@@ -331,11 +357,12 @@ impl Kikimoras {
         for section in (camera[0] as i32).div_euclid(512).max(0)
             ..=((camera[0] + 399.0) as i32).div_euclid(512).min(31)
         {
-            for kind in [Kind::Kikimora, Kind::Leshy, Kind::Fox] {
+            for kind in [Kind::Kikimora, Kind::Leshy, Kind::Fox, Kind::Poludnitsa] {
                 let generated = match kind {
                     Kind::Kikimora => &mut self.generated,
                     Kind::Leshy => &mut self.leshy_generated,
                     Kind::Fox => &mut self.fox_generated,
+                    Kind::Poludnitsa => &mut self.poludnitsa_generated,
                 };
                 if generated.contains(&section) {
                     continue;
@@ -345,6 +372,7 @@ impl Kikimoras {
                         Kind::Kikimora => 160,
                         Kind::Leshy => 340,
                         Kind::Fox => 70,
+                        Kind::Poludnitsa => 440,
                     }
                     + (noise.hash(section, 11) % 40) as i32;
                 let surface = world.terrain.surface(x);
@@ -364,6 +392,7 @@ impl Kikimoras {
                             match kind {
                                 Kind::Leshy => 31,
                                 Kind::Fox => 37,
+                                Kind::Poludnitsa => 41,
                                 Kind::Kikimora => 27,
                             },
                         )
@@ -505,6 +534,13 @@ impl Kikimoras {
             })
             .collect();
         for (id, damage, side) in hits {
+            if let Some(e) = self
+                .entities
+                .iter_mut()
+                .find(|e| e.id == id && e.kind == Kind::Poludnitsa)
+            {
+                e.burning = 4.0;
+            }
             let burst = self
                 .entities
                 .iter()
@@ -649,6 +685,7 @@ impl Kikimoras {
                 .mass(match e.kind {
                     Kind::Leshy => 110.0,
                     Kind::Fox => 18.0,
+                    Kind::Poludnitsa => 50.0,
                     Kind::Kikimora => 55.0,
                 })
                 .friction(0.0)
@@ -740,7 +777,9 @@ impl Kikimoras {
                 .is_none();
                 if distance < config.notice_radius && clear {
                     e.alert = 2.0;
-                    e.last_seen = [p.x, p.y];
+                    if e.kind != Kind::Poludnitsa || e.mode != Mode::Attack {
+                        e.last_seen = [p.x, p.y];
+                    }
                 }
                 if distance > config.notice_radius + 100.0 {
                     e.alert = 0.0;
@@ -760,11 +799,21 @@ impl Kikimoras {
                 }
             }
             if e.mode == Mode::Attack {
-                if e.mode_age >= crate::red_thread::RedThread::DURATION {
+                if e.mode_age
+                    >= if e.kind == Kind::Poludnitsa {
+                        crate::poludnitsa::ATTACK_DURATION
+                    } else {
+                        crate::red_thread::RedThread::DURATION
+                    }
+                {
                     e.thread = None;
                     e.mode(Mode::Idle);
                 }
-            } else if near && e.cooldown == 0.0 && e.hurt <= 0.0 {
+            } else if near
+                && e.cooldown == 0.0
+                && e.hurt <= 0.0
+                && (e.kind != Kind::Poludnitsa || e.grounded)
+            {
                 e.facing_right = target.is_some_and(|t| t[0] > e.position[0]);
                 if e.kind == Kind::Kikimora {
                     e.thread = Some(crate::red_thread::RedThread::new(
@@ -837,6 +886,20 @@ impl Kikimoras {
                 * if target.is_some() { 1.0 } else { 0.45 }
                 * (1.0 - water * 0.55)
                 + e.knockback[0];
+            if e.kind == Kind::Poludnitsa
+                && e.mode == Mode::Attack
+                && e.mode_age >= crate::poludnitsa::WINDUP
+            {
+                let side = if e.facing_right { 1.0 } else { -1.0 };
+                if !e.lunge_launched && e.grounded {
+                    v.y = -config.jump_speed;
+                    e.lunge_launched = true;
+                }
+                if e.lunge_launched && e.mode_age < 0.48 {
+                    let distance = (e.last_seen[0] - side * 12.0 - e.position[0]) * side;
+                    v.x = side * (distance / dt).clamp(0.0, config.lunge_speed) + e.knockback[0];
+                }
+            }
             if obstacle && e.grounded && e.cooldown < 0.8 {
                 v.y = -config.jump_speed;
                 e.cooldown = e.cooldown.max(0.6);
@@ -972,6 +1035,42 @@ impl Kikimoras {
             }
             if e.mode == Mode::Dead {
                 continue;
+            }
+            if e.kind == Kind::Poludnitsa && e.mode == Mode::Attack && e.lunge_launched {
+                if let Some(blade) =
+                    crate::poludnitsa::blade(e.position, e.facing_right, e.mode_age)
+                {
+                    if !e.attack_hit
+                        && let Some(p) = player
+                    {
+                        let inside = |q: [i32; 2]| {
+                            (q[0] as f32) >= p.x - 6.0
+                                && (q[0] as f32) <= p.x + 6.0
+                                && (q[1] as f32) >= p.y - 2.0
+                                && (q[1] as f32) <= p.y + 21.0
+                        };
+                        let wall = |q: [i32; 2]| {
+                            world.solid(q[0], q[1])
+                                || physics.point_actor_solid(q[0] as f32 + 0.5, q[1] as f32 + 0.5)
+                        };
+                        let segments = [
+                            [blade[0], blade[1]],
+                            [e.last_sickle.unwrap_or(blade[1]), blade[1]],
+                        ];
+                        if crate::raycast::trace(blade[0], [p.x, p.y + 9.0], wall).is_none()
+                            && segments.iter().any(|s| {
+                                crate::raycast::trace(s[0], s[1], |q| wall(q) || inside(q))
+                                    .is_some_and(|hit| !wall(hit.cell) && inside(hit.cell))
+                            })
+                        {
+                            e.attack_hit = true;
+                            damage += config.damage;
+                        }
+                    }
+                    e.last_sickle = Some(blade[1]);
+                } else {
+                    e.last_sickle = None;
+                }
             }
             if e.kind == Kind::Leshy
                 && e.mode == Mode::Attack

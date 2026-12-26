@@ -22,15 +22,20 @@ impl Burst {
             crate::kikimora::Kind::Fox => crate::fox::atlas(),
             crate::kikimora::Kind::Leshy => crate::leshy::atlas(),
             crate::kikimora::Kind::Kikimora => crate::kikimora::atlas(),
+            crate::kikimora::Kind::Poludnitsa => crate::poludnitsa::atlas(),
         };
         let [width, height] = self.kind.frame_size();
         let foot = if fox {
             crate::fox::FOOT_ADJUST[self.frame as usize] as i32
+        } else if self.kind == crate::kikimora::Kind::Poludnitsa {
+            crate::poludnitsa::FOOT_ADJUST[self.frame as usize] as i32
         } else {
             0
         };
         let seeds = if fox {
             [[5, 5], [12, 7], [19, 7], [5, 11], [13, 11], [16, 4]]
+        } else if self.kind == crate::kikimora::Kind::Poludnitsa {
+            [[14, 7], [14, 18], [5, 20], [23, 20], [10, 33], [20, 33]]
         } else {
             [[10, 4], [8, 11], [3, 15], [16, 14], [8, 23], [15, 7]]
         };
@@ -91,6 +96,7 @@ struct Trail {
 #[derive(Default)]
 pub struct BloodTrails {
     trails: Vec<Trail>,
+    pending_ignitions: Vec<crate::fire::Fuel>,
 }
 impl BloodTrails {
     pub fn spawn(&mut self, burst: Burst, physics: &mut Physics, grains: &mut Vec<Grain>) {
@@ -114,6 +120,23 @@ impl BloodTrails {
                 let b = &mut physics.scene.bodies[p.handle];
                 b.set_linvel(Vector::new(velocity[0] / PX, velocity[1] / PX), true);
                 b.set_angvel((i as f32 - 2.5) * 2.2, true);
+                if burst.kind == crate::kikimora::Kind::Poludnitsa {
+                    let occupied: Vec<_> = r
+                        .cells
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, m)| **m != 0)
+                        .map(|(i, _)| i)
+                        .collect();
+                    for fraction in [0, 1, 2] {
+                        let at = occupied[(occupied.len() - 1) * fraction / 2];
+                        self.pending_ignitions.push(crate::fire::Fuel::Body(
+                            id,
+                            (at % r.width) as i32,
+                            (at / r.width) as i32,
+                        ));
+                    }
+                }
                 if self.trails.len() < 96 {
                     self.trails.push(Trail { id, left: 1.4 });
                 }
@@ -138,6 +161,11 @@ impl BloodTrails {
                     }
                 }
             }
+        }
+    }
+    pub fn ignite_new(&mut self, fire: &mut crate::fire::FireSystem) {
+        for fuel in self.pending_ignitions.drain(..) {
+            fire.ignite(fuel);
         }
     }
     pub fn step(

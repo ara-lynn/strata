@@ -454,3 +454,137 @@ pub fn run_fox() -> Result<()> {
     );
     Ok(())
 }
+
+pub fn run_poludnitsa() -> Result<()> {
+    use strata_native::kikimora::Kind;
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = scene();
+    let empty = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    s.enemies.spawn_kind(Kind::Poludnitsa, [170.0, 150.0]);
+    let day = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    let count = changed(&empty, &day);
+    ensure!(count > 300, "Poludnitsa sprite absent: {count}");
+    s.enemies.entities[0].facing_right = true;
+    let mirrored = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    ensure!(changed(&day, &mirrored) > 80, "Poludnitsa does not mirror");
+    s.night = true;
+    let night = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    ensure!(
+        changed(&night, &mirrored) > 150,
+        "Poludnitsa ignores lighting"
+    );
+    s.night = false;
+    s.physics
+        .make_outcrop(
+            Raster {
+                width: 60,
+                height: 80,
+                origin: [140, 100],
+                cells: vec![2; 4800],
+                colors: Vec::new(),
+                trunk: Vec::new(),
+            },
+            RockPlane::Foreground,
+            true,
+        )
+        .unwrap();
+    let hidden = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    s.enemies.entities.clear();
+    let cover = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    ensure!(hidden == cover, "Poludnitsa draws through foreground");
+    gpu.reset_world(0);
+    s = scene();
+    for (i, mode) in [Mode::Walk, Mode::Idle, Mode::Attack, Mode::Dead]
+        .into_iter()
+        .enumerate()
+    {
+        s.enemies
+            .spawn_kind(Kind::Poludnitsa, [100.0 + i as f32 * 75.0, 150.0]);
+        let e = s.enemies.entities.last_mut().unwrap();
+        e.mode = mode;
+        e.mode_age = if mode == Mode::Dead { 1.0 } else { 0.2 };
+        e.facing_right = true;
+        if mode == Mode::Dead {
+            e.health = 0.0;
+        }
+    }
+    let gallery = capture::read_frame(&mut gpu, &mut s, [360.0, 120.0])?;
+    capture::write_ppm("/tmp/strata-poludnitsa.ppm", 800, 600, &gallery)?;
+    gpu.reset_world(0);
+    s = scene();
+    s.teleport(100.0, 161.0);
+    s.camera = [0.0; 2];
+    s.enemies.spawn_kind(Kind::Poludnitsa, [150.0, 150.0]);
+    let hp = s.hp;
+    let mut leap = false;
+    for n in 0..60 {
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.step(&Default::default(), [350.0, 120.0], 1.0 / 60.0);
+        gpu.advance_environment(&mut s)?;
+        leap |= s.enemies.entities[0].position[1] < 140.0;
+        if n == 23 {
+            let strike = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+            capture::write_ppm("/tmp/strata-poludnitsa-lunge.ppm", 800, 600, &strike)?;
+        }
+    }
+    ensure!(
+        leap && s.hp == hp - 16.0,
+        "sickle leap must land one hit: hp {} -> {}",
+        hp,
+        s.hp
+    );
+    gpu.reset_world(0);
+    s = scene();
+    s.enemies.spawn_kind(Kind::Poludnitsa, [170.0, 150.0]);
+    s.blast(170.0, 170.0, 32.0);
+    s.free_camera = true;
+    let pieces = s.blood_trails.len();
+    ensure!(
+        s.enemies.entities[0].shattered && pieces >= 4,
+        "missing Poludnitsa pieces"
+    );
+    ensure!(
+        s.fire.saved_sites().len() >= pieces,
+        "pieces did not ignite"
+    );
+    for _ in 0..24 {
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.step(&Default::default(), [350.0, 120.0], 1.0 / 60.0);
+        gpu.advance_environment(&mut s)?;
+    }
+    ensure!(
+        s.fire.sources.iter().any(|f| f.position[3] > 0.0),
+        "no fire from burning pieces"
+    );
+    let burning = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    capture::write_ppm(
+        "/tmp/strata-poludnitsa-burning-pieces.ppm",
+        800,
+        600,
+        &burning,
+    )?;
+    gpu.environment.gas.reset(&gpu.device, &gpu.queue, s.tick);
+    let without_gas = capture::read_frame(&mut gpu, &mut s, [350.0, 120.0])?;
+    let flame = burning
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(without_gas.as_chunks::<3>().0.iter())
+        .filter(|(a, b)| a != b && a[0] > 150 && a[0] as u16 > a[2] as u16 * 2)
+        .count();
+    ensure!(flame > 10, "GPU flames absent from burning pieces: {flame}");
+    println!(
+        "GPU POLUDNITSA PASS: {count} source pixels · 28x40 frames · mirror · light · foreground · leaping sickle strike · burning physical pieces ({flame} flame pixels)"
+    );
+    Ok(())
+}

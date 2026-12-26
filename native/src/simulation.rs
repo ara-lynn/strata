@@ -706,6 +706,7 @@ impl Simulation {
             self.blood_trails
                 .spawn(burst, &mut self.physics, &mut self.grains);
         }
+        self.blood_trails.ignite_new(&mut self.fire);
     }
     fn raster_debris(&mut self, r: &Raster, source: [f32; 2]) {
         for p in r.voxels() {

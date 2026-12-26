@@ -96,6 +96,8 @@ pub struct ObjectFile {
     pub leshy: crate::kikimora::Settings,
     #[serde(default = "crate::fox::settings")]
     pub fox: crate::kikimora::Settings,
+    #[serde(default = "crate::poludnitsa::settings")]
+    pub poludnitsa: crate::kikimora::Settings,
     #[serde(default)]
     pub insects: crate::insects::Settings,
     pub version: u32,
@@ -108,6 +110,7 @@ pub struct Catalog {
     pub kikimora: crate::kikimora::Settings,
     pub leshy: crate::kikimora::Settings,
     pub fox: crate::kikimora::Settings,
+    pub poludnitsa: crate::kikimora::Settings,
     pub insects: crate::insects::Settings,
     pub materials: Vec<MaterialDef>,
     pub palette: Vec<u8>,
@@ -136,6 +139,10 @@ impl Catalog {
         ensure!(o.fire_glow.valid(), "invalid fire glow");
         ensure!(o.kikimora.valid(), "invalid kikimora settings");
         ensure!(o.leshy.valid(), "invalid leshy settings");
+        ensure!(
+            o.poludnitsa.valid() && o.poludnitsa.lunge_speed > 0.0,
+            "invalid poludnitsa settings"
+        );
         ensure!(
             o.fox.valid() && o.fox.damage == 0.0,
             "invalid peaceful fox settings"
@@ -346,6 +353,7 @@ impl Catalog {
             kikimora: o.kikimora,
             leshy: o.leshy,
             fox: o.fox,
+            poludnitsa: o.poludnitsa,
         })
     }
     pub fn load(dir: &Path) -> Result<Self> {

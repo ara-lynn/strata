@@ -10,6 +10,7 @@ pub fn settings() -> crate::kikimora::Settings {
         damage: 14.0,
         attack_cooldown: 1.4,
         jump_speed: 205.0,
+        lunge_speed: 0.0,
         attack_range: 24.0,
     }
 }

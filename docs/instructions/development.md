@@ -121,3 +121,8 @@ git merge --ff-only origin/main
 ### Лиса
 
 `./native/run.sh run --locked --offline -- --fox-test`: кадры 22×14, свет, отражение, передний план, мирное бегство, части от взрыва. Изображения `/tmp/strata-fox.ppm`, `/tmp/strata-fox-pieces.ppm`. CPU: `./native/run.sh test --locked --offline --test fox`.
+
+
+### Полудница
+
+`./native/run.sh run --locked --offline -- --poludnitsa-test`: атлас, свет/план, прыжок с серпом и горящие физические части. Кадры: `/tmp/strata-poludnitsa.ppm`, `/tmp/strata-poludnitsa-lunge.ppm`, `/tmp/strata-poludnitsa-burning-pieces.ppm`. CPU: `./native/run.sh test --locked --offline --test poludnitsa`.
