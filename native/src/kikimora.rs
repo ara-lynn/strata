@@ -87,6 +87,9 @@ impl Kind {
     fn definition(self) -> &'static crate::game_data::ActorDef {
         &crate::game_data::initial().actors[self as usize + 1]
     }
+    pub fn physics(self) -> &'static crate::game_data::ActorPhysics {
+        self.definition().physics()
+    }
     pub fn foot_adjust(self, frame: u32) -> u8 {
         self.definition().foot_adjust[frame as usize]
     }
@@ -154,6 +157,11 @@ pub struct Enemy {
     #[serde(default)]
     pub last_sickle: Option<[f32; 2]>,
     pub knockback: [f32; 2],
+    #[serde(
+        default,
+        skip_serializing_if = "crate::engine::drive::DrivenAxis::is_zero"
+    )]
+    pub field_drive: crate::engine::drive::DrivenAxis,
     #[serde(default)]
     pub thread: Option<crate::red_thread::RedThread>,
     #[serde(default)]
@@ -233,6 +241,7 @@ impl Enemy {
     }
     fn die(&mut self) {
         self.health = 0.0;
+        self.field_drive = Default::default();
         self.mode(Mode::Dead);
         self.cooldown = 0.0;
         self.thread = None;
@@ -243,6 +252,7 @@ struct Active {
     id: u32,
     body: RigidBodyHandle,
     corpse: bool,
+    field_step: Option<(f32, f32)>,
 }
 #[derive(Clone, Copy)]
 struct Exposure {
@@ -319,6 +329,7 @@ impl Kikimoras {
             lunge_launched: false,
             last_sickle: None,
             knockback: [0.0; 2],
+            field_drive: Default::default(),
             thread: None,
             burning: 0.0,
             burn_fuel: burn_fuel(),
@@ -349,6 +360,7 @@ impl Kikimoras {
                         .chain(e.home)
                         .chain(e.last_seen)
                         .chain(e.knockback)
+                        .chain([e.field_drive.0])
                         .chain([e.health, e.mode_age, e.age, e.cooldown, e.hurt, e.alert])
                         .all(f32::is_finite)
                     && e.burning.is_finite()
@@ -691,6 +703,9 @@ impl Kikimoras {
         tick: u64,
         dt: f32,
     ) {
+        for active in &mut self.active {
+            active.field_step = None;
+        }
         self.exposure
             .retain(|_, s| tick.saturating_sub(s.tick) <= 8);
         self.entities
@@ -747,7 +762,7 @@ impl Kikimoras {
                     .linvel(Vector::new(e.velocity[0] / PX, e.velocity[1] / PX))
                     .locked_axes(LockedAxes::ROTATION_LOCKED)
                     .ccd_enabled(true)
-                    .gravity_scale(650.0 / 1200.0)
+                    .gravity_scale(e.kind.physics().gravity_scale)
                     .user_data(TAG | e.id as u128);
                 let collider = if corpse {
                     ColliderBuilder::cuboid(e.kind.half() * 1.4 / PX, e.kind.corpse_half() / PX)
@@ -762,15 +777,7 @@ impl Kikimoras {
                         e.kind.half() / PX,
                     )
                 }
-                .mass(match e.kind {
-                    Kind::Leshy => 110.0,
-                    Kind::Fox => 18.0,
-                    Kind::Poludnitsa => 50.0,
-                    Kind::Hare => 4.0,
-                    Kind::Wolf => 42.0,
-                    Kind::Raven | Kind::Magpie => 1.0,
-                    Kind::Kikimora => 55.0,
-                })
+                .mass(e.kind.physics().mass)
                 .friction(0.0)
                 .restitution(0.0)
                 .collision_groups(InteractionGroups::new(
@@ -787,10 +794,13 @@ impl Kikimoras {
                     InteractionTestMode::And,
                 ));
                 let (body, _) = physics.scene.insert(builder, collider);
+                physics.scene.bodies[body]
+                    .recompute_mass_properties_from_colliders(&physics.scene.colliders);
                 self.active.push(Active {
                     id: e.id,
                     body,
                     corpse,
+                    field_step: None,
                 });
                 body
             };
@@ -840,8 +850,27 @@ impl Kikimoras {
                     continue;
                 }
             }
+            let field_acceleration =
+                if !physics.fields.is_empty() && !e.flight.as_ref().is_some_and(|f| f.landed) {
+                    let t = physics.scene.bodies[handle].center_of_mass() * PX;
+                    physics
+                        .fields
+                        .acceleration([t.x, t.y], e.kind.physics().field_response, None)
+                } else {
+                    [0.0; 2]
+                };
             if e.kind.bird() {
+                e.field_drive = Default::default();
                 crate::raven::step(e, world, physics, handle, player, dt);
+                // Flying steering already retains velocity. Add only this step's impulse,
+                // rather than accumulating it again through persistent hit knockback.
+                if field_acceleration != [0.0; 2] {
+                    let b = &mut physics.scene.bodies[handle];
+                    b.apply_impulse(
+                        Vector::from(field_acceleration) * (b.mass() * dt / PX),
+                        true,
+                    );
+                }
                 continue;
             }
             let was_alert = e.alert > 0.0;
@@ -1034,11 +1063,32 @@ impl Kikimoras {
             if water > 0.4 {
                 v.y *= (-5.0 * water * dt).exp();
             }
-            body.set_gravity_scale((650.0 / 1200.0) * (1.0 - water * 0.8), false);
+            body.set_gravity_scale(e.kind.physics().gravity_scale * (1.0 - water * 0.8), false);
+            let driven = field_acceleration != [0.0; 2] || !e.field_drive.is_zero();
+            if driven {
+                let old = e.field_drive.0;
+                let retained = e.kind == Kind::Hare && !e.grounded && direction == 0.0;
+                let command = v.x - if retained { old } else { 0.0 };
+                let carry = e
+                    .field_drive
+                    .begin((-e.kind.physics().field_decay * dt).exp());
+                v.x = command + carry;
+                self.active
+                    .iter_mut()
+                    .find(|a| a.id == e.id)
+                    .unwrap()
+                    .field_step = Some((command, field_acceleration[0] * dt));
+            }
             body.set_linvel(
                 v / PX,
-                direction != 0.0 || !e.grounded || e.knockback[0].abs() > 0.1,
+                direction != 0.0 || !e.grounded || e.knockback[0].abs() > 0.1 || driven,
             );
+            if field_acceleration != [0.0; 2] {
+                body.apply_impulse(
+                    Vector::from(field_acceleration) * (body.mass() * dt / PX),
+                    true,
+                );
+            }
         }
     }
     pub fn emit_effects(
@@ -1142,7 +1192,7 @@ impl Kikimoras {
             if !e.visible(camera, 48.0) {
                 continue;
             }
-            if let Some(a) = self.active.iter().find(|a| a.id == e.id)
+            if let Some(a) = self.active.iter_mut().find(|a| a.id == e.id)
                 && let Some(body) = physics.scene.bodies.get(a.body)
             {
                 let t = body.translation() * PX;
@@ -1155,6 +1205,12 @@ impl Kikimoras {
                         e.kind.height() * 0.5
                     },
                 ];
+                if let Some((command, delta)) = a.field_step.take() {
+                    e.field_drive.finish(v.x, command, delta);
+                    if e.field_drive.0.abs() < 0.01 {
+                        e.field_drive.0 = 0.0;
+                    }
+                }
                 e.velocity = [v.x, v.y];
             }
             if e.mode == Mode::Dead {

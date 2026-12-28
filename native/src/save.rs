@@ -142,6 +142,8 @@ pub struct Snapshot {
     tick: u64,
     player: [f32; 4],
     #[serde(default)]
+    player_field_drive: crate::engine::drive::DrivenAxis,
+    #[serde(default)]
     facing: crate::actor::Facing,
     camera: [f32; 2],
     hp: f32,
@@ -239,6 +241,7 @@ impl Snapshot {
             seed: s.world.terrain.seed,
             tick: s.tick,
             player: [s.player.x, s.player.y, s.player.vx, s.player.vy],
+            player_field_drive: s.physics.player_field_drive,
             facing: s.facing,
             camera: s.camera,
             hp: s.hp,
@@ -497,7 +500,12 @@ impl Snapshot {
         s.hp = self.hp;
         s.breath = self.breath;
         s.night = self.night;
+        ensure!(
+            self.player_field_drive.0.is_finite(),
+            "invalid player field momentum"
+        );
         s.physics.restore_field_sources(self.field_sources)?;
+        s.physics.player_field_drive = self.player_field_drive;
         s.wind = self.wind;
         s.weapon = self.weapon;
         s.grains = self.grains;

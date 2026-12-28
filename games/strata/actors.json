@@ -47,7 +47,15 @@
         10,
         5
       ],
-      "horizontal": false
+      "horizontal": false,
+      "physics": {
+        "mass": 70,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     },
     {
       "id": "kikimora",
@@ -97,7 +105,15 @@
         10,
         7
       ],
-      "horizontal": false
+      "horizontal": false,
+      "physics": {
+        "mass": 55,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     },
     {
       "id": "leshy",
@@ -147,7 +163,15 @@
         14,
         8
       ],
-      "horizontal": false
+      "horizontal": false,
+      "physics": {
+        "mass": 110,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     },
     {
       "id": "fox",
@@ -197,7 +221,15 @@
         11,
         6
       ],
-      "horizontal": true
+      "horizontal": true,
+      "physics": {
+        "mass": 18,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     },
     {
       "id": "poludnitsa",
@@ -247,7 +279,15 @@
         14,
         10
       ],
-      "horizontal": false
+      "horizontal": false,
+      "physics": {
+        "mass": 50,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     },
     {
       "id": "hare",
@@ -297,7 +337,15 @@
         8,
         7
       ],
-      "horizontal": false
+      "horizontal": false,
+      "physics": {
+        "mass": 4,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     },
     {
       "id": "wolf",
@@ -347,7 +395,15 @@
         16,
         8
       ],
-      "horizontal": true
+      "horizontal": true,
+      "physics": {
+        "mass": 42,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     },
     {
       "id": "raven",
@@ -397,7 +453,15 @@
         9,
         12
       ],
-      "horizontal": true
+      "horizontal": true,
+      "physics": {
+        "mass": 1,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     },
     {
       "id": "magpie",
@@ -447,7 +511,15 @@
         12,
         12
       ],
-      "horizontal": true
+      "horizontal": true,
+      "physics": {
+        "mass": 1,
+        "gravity_scale": 0.5416666666666666,
+        "field_response": {
+          "magnetic": 0.0
+        },
+        "field_decay": 8.0
+      }
     }
   ]
 }

@@ -1,0 +1,74 @@
+[
+  {
+    "mass": 70,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  },
+  {
+    "mass": 55,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  },
+  {
+    "mass": 110,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  },
+  {
+    "mass": 18,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  },
+  {
+    "mass": 50,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  },
+  {
+    "mass": 4,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  },
+  {
+    "mass": 42,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  },
+  {
+    "mass": 1,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  },
+  {
+    "mass": 1,
+    "gravity_scale": 0.5416666666666666,
+    "field_response": {
+      "magnetic": 0.0
+    },
+    "field_decay": 8.0
+  }
+]

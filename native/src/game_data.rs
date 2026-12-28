@@ -39,6 +39,8 @@ pub struct Manifest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ActorDef {
+    #[serde(default)]
+    pub physics: Option<ActorPhysics>,
     pub id: String,
     pub path: String,
     pub frame: [usize; 2],
@@ -49,6 +51,40 @@ pub struct ActorDef {
     pub draw_offset: [f32; 2],
     pub corpse_half: f32,
     pub foot_adjust: Vec<u8>,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ActorPhysics {
+    pub mass: f32,
+    pub gravity_scale: f32,
+    pub field_response: crate::engine::material::FieldResponse,
+    pub field_decay: f32,
+}
+impl ActorPhysics {
+    fn valid(self) -> bool {
+        self.mass.is_finite()
+            && (0.01..=10000.0).contains(&self.mass)
+            && self.gravity_scale.is_finite()
+            && (0.0..=8.0).contains(&self.gravity_scale)
+            && self.field_response.valid()
+            && self.field_decay.is_finite()
+            && (0.0..=60.0).contains(&self.field_decay)
+    }
+}
+impl ActorDef {
+    #[inline]
+    pub fn physics(&self) -> &ActorPhysics {
+        self.physics.as_ref().expect("validated actor physics")
+    }
+}
+fn legacy_actor_physics() -> &'static [ActorPhysics; 9] {
+    static DEFAULTS: OnceLock<[ActorPhysics; 9]> = OnceLock::new();
+    DEFAULTS.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../games/strata/compat/actor-physics-v1.json"
+        ))
+        .expect("legacy actor physics")
+    })
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -295,7 +331,9 @@ impl GamePack {
             .actors
             .sort_by_key(|a| SPRITES.iter().position(|id| *id == a.id).unwrap());
         let mut atlases = Vec::new();
-        for (index, a) in actor_file.actors.iter().enumerate() {
+        for (index, a) in actor_file.actors.iter_mut().enumerate() {
+            let physics = a.physics.get_or_insert(legacy_actor_physics()[index]);
+            ensure!(physics.valid(), "invalid actor physics: {}", a.id);
             ensure!(
                 a.frame.iter().all(|v| (1..=128).contains(v))
                     && a.frames == if index == 0 { 26 } else { 28 }

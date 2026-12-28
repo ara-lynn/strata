@@ -195,6 +195,7 @@ struct SnowBody {
     colliders: Vec<ColliderHandle>,
 }
 pub struct Physics {
+    pub player_field_drive: crate::engine::drive::DrivenAxis,
     pub fields: crate::engine::fields::Fields,
     fields_applied_revision: u64,
     pub scene: PhysicsWorld,
@@ -2001,6 +2002,7 @@ impl Physics {
         debris_out
     }
     pub fn new(x: f32, y: f32) -> Self {
+        let player_profile = crate::game_data::initial().actors[0].physics();
         let mut scene = PhysicsWorld::new();
         scene.gravity = Vector::new(0.0, GRAVITY);
         let (player, _) = scene.insert(
@@ -2009,20 +2011,21 @@ impl Physics {
                 .locked_axes(LockedAxes::ROTATION_LOCKED)
                 .ccd_enabled(true)
                 .can_sleep(false)
-                .gravity_scale(650.0 / 1200.0),
+                .gravity_scale(player_profile.gravity_scale),
             ColliderBuilder::capsule_y(5.5 / PX, 4.0 / PX)
                 .collision_groups(InteractionGroups::new(
                     Group::GROUP_2,
                     Group::ALL,
                     InteractionTestMode::And,
                 ))
-                .mass(70.0)
+                .mass(player_profile.mass)
                 .friction(0.0)
                 .friction_combine_rule(CoefficientCombineRule::Min)
                 .restitution(0.0),
         );
         scene.bodies[player].recompute_mass_properties_from_colliders(&scene.colliders);
         Self {
+            player_field_drive: Default::default(),
             fields: Default::default(),
             fields_applied_revision: 0,
             scene,
@@ -2170,6 +2173,7 @@ impl Physics {
         self.scene.bodies[self.player].set_linvel(Vector::new(x / PX, y / PX), true);
     }
     pub fn teleport_player(&mut self, x: f32, y: f32) {
+        self.player_field_drive = Default::default();
         let b = &mut self.scene.bodies[self.player];
         b.set_translation(Vector::new(x / PX, (y + 9.5) / PX), true);
         b.set_linvel(Vector::ZERO, true);
@@ -2492,7 +2496,13 @@ impl Physics {
     pub fn swim(&mut self, immersion: f32, jump: bool, down: bool) {
         let b = &mut self.scene.bodies[self.player];
         let amount = immersion.clamp(0.0, 1.0);
-        b.set_gravity_scale((650.0 / 1200.0) * (1.0 - amount * 0.88), true);
+        b.set_gravity_scale(
+            crate::game_data::initial().actors[0]
+                .physics()
+                .gravity_scale
+                * (1.0 - amount * 0.88),
+            true,
+        );
         if amount > 0.15 {
             let mut v = b.linvel();
             v.y = (v.y * (1.0 - amount * 0.075)).min(45.0 / PX);
@@ -2557,6 +2567,17 @@ impl Physics {
         } else {
             0.0
         };
+        let profile = crate::game_data::initial().actors[0].physics();
+        let field_acceleration = if !free_camera && !self.fields.is_empty() {
+            let t = self.scene.bodies[self.player].center_of_mass() * PX;
+            self.fields
+                .acceleration([t.x, t.y], profile.field_response, None)
+        } else {
+            [0.0; 2]
+        };
+        let driven =
+            !free_camera && (field_acceleration != [0.0; 2] || self.player_field_drive.0 != 0.0);
+        let mut field_command = 0.0;
         {
             let b = &mut self.scene.bodies[self.player];
             if !free_camera {
@@ -2574,12 +2595,22 @@ impl Physics {
                 } else {
                     direction * 76.0 / PX * (1.0 + (lava_motion.actor_speed - 1.0) * actor_lava)
                 };
+                if driven {
+                    field_command = v.x * PX;
+                    let carry = self
+                        .player_field_drive
+                        .begin((-profile.field_decay * dt).exp());
+                    v.x += carry / PX;
+                }
                 if jump && grounded {
                     v.y = -205.0 / PX * (1.0 - actor_lava * 0.7);
                 }
                 b.set_linvel(v, true);
                 b.reset_forces(false);
                 lava_motion.apply(b, actor_lava, dt);
+                if field_acceleration != [0.0; 2] {
+                    b.add_force(Vector::from(field_acceleration) * (b.mass() / PX), false);
+                }
                 if grounded && direction != 0.0 {
                     let nx = player.x + direction * 1.5;
                     let blocked = |y: f32| {
@@ -2682,6 +2713,13 @@ impl Physics {
             let b = &self.scene.bodies[self.player];
             let t = b.translation() * PX;
             let v = b.linvel() * PX;
+            if driven {
+                self.player_field_drive
+                    .finish(v.x, field_command, field_acceleration[0] * dt);
+                if self.player_field_drive.0.abs() < 0.01 {
+                    self.player_field_drive.0 = 0.0;
+                }
+            }
             player.x = t.x;
             player.y = t.y - 9.5;
             player.vx = v.x;

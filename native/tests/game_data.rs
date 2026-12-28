@@ -269,3 +269,36 @@ fn field_sources_are_validated_before_start_and_require_restart() {
     assert!(matches!(wait(&watcher), Event::Failed(_)));
     assert!(GamePack::load(Some(dir.path()), None).is_err());
 }
+
+#[test]
+fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
+    let dir = fixture();
+    let current = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(current.actors[0].physics().mass, 70.0);
+    assert_eq!(current.actors[0].physics().gravity_scale, 650.0 / 1200.0);
+    edit(dir.path(), "actors.json", |v| {
+        for a in v["actors"].as_array_mut().unwrap() {
+            a.as_object_mut().unwrap().remove("physics");
+        }
+    });
+    let old = GamePack::load(Some(dir.path()), None).unwrap();
+    for (a, b) in old.actors.iter().zip(&current.actors) {
+        assert_eq!(a.physics(), b.physics());
+    }
+    edit(
+        dir.path(),
+        "actors.json",
+        |v| v["actors"][0]["physics"] = serde_json::json!({"mass":0,"gravity_scale":0.5,"field_response":{"magnetic":0},"field_decay":8}),
+    );
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    edit(dir.path(), "actors.json", |v| {
+        v["actors"][0]["physics"]["mass"] = 123.into();
+        v["actors"][0]["physics"]["field_response"]["magnetic"] = (-1).into();
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    edit(dir.path(), "actors.json", |v| {
+        v["actors"][0]["physics"]["field_response"]["magnetic"] = 0.5.into();
+        v["actors"][0]["physics"]["field_decay"] = (-1).into();
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}
