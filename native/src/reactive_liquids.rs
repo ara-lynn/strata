@@ -54,6 +54,8 @@ struct ReactionSite {
 }
 #[derive(Default)]
 pub struct ReactiveLiquids {
+    pub flow_samples: usize,
+    pub flow_moves: usize,
     reactions: BTreeMap<(i32, i32), ReactionSite>,
     pub bubbling: Vec<[f32; 2]>,
     pub mixed: u64,
@@ -61,6 +63,7 @@ pub struct ReactiveLiquids {
     cells: BTreeSet<(i32, i32)>,
     known: HashSet<Key>,
     work: Vec<(i32, i32)>,
+    flow_moved: HashSet<(i32, i32)>,
     water: HashMap<(i32, i32), WaterContact>,
     pub probes: Vec<[i32; 4]>,
     pub sources: Vec<crate::fire::FireSource>,
@@ -233,6 +236,23 @@ impl ReactiveLiquids {
         tick: u64,
     ) {
         self.discover(world, camera);
+        self.flow_samples = 0;
+        self.flow_moves = 0;
+        if !self.flow_moved.is_empty() {
+            self.flow_moved.clear();
+        }
+        let flow_enabled = !self.cells.is_empty()
+            && !physics.flows.is_empty()
+            && [LAVA, ACID].iter().any(|&m| {
+                crate::catalog::get()
+                    .material_profile(m)
+                    .flow_response
+                    .linear_drag
+                    > 0.0
+            })
+            && physics
+                .flows
+                .intersects_circle([camera[0] + 200.0, camera[1] + 150.0], 480.0, None);
         self.probes.clear();
         self.sources.clear();
         self.bubbling.clear();
@@ -296,18 +316,19 @@ impl ReactiveLiquids {
         // A separate snapshot prevents moving the same cell twice when its origin is revisited.
         for n in 0..self.work.len() {
             let (mut x, mut y) = self.work[n];
-            let Some(m) = world.get(x, y).filter(|&m| is_liquid(m)) else {
+            let Some((m, interior)) = world.material_cross(x, y).filter(|&(m, _)| is_liquid(m))
+            else {
                 continue;
             };
-            let cfg = crate::catalog::get().material(m).liquid.unwrap();
             // Filled interiors cannot flow until a boundary changes. Avoid wide
             // pressure searches and object queries for every cell of a deep pool.
-            let interior = [(-1, 0), (1, 0), (0, -1), (0, 1)]
-                .iter()
-                .all(|&(dx, dy)| world.get(x + dx, y + dy) == Some(m));
             if interior {
                 continue;
             }
+            if flow_enabled && self.flow_moved.contains(&(x, y)) {
+                continue;
+            }
+            let cfg = crate::catalog::get().material(m).liquid.unwrap();
 
             if m == LAVA && ignition < 128 {
                 for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
@@ -420,7 +441,58 @@ impl ReactiveLiquids {
                     continue;
                 }
             }
-            let fall_due = tick.is_multiple_of(cfg.fall_interval as u64);
+            let mut forced_side = 0;
+            let mut forced = false;
+            if flow_enabled {
+                let rate = crate::catalog::get()
+                    .material_profile(m)
+                    .flow_response
+                    .linear_drag;
+                let medium = if rate > 0.0 {
+                    self.flow_samples += 1;
+                    physics.flows.sample([x as f32 + 0.5, y as f32 + 0.5], None)
+                } else {
+                    Default::default()
+                };
+                if medium.coverage > 0.0 {
+                    forced = true;
+                    let velocity = crate::engine::cell_transport::velocity(
+                        [
+                            0.0,
+                            f32::from(cfg.fall_steps) * 60.0 / f32::from(cfg.fall_interval),
+                        ],
+                        medium,
+                        rate / 60.0,
+                        240.0,
+                    );
+                    forced_side = if velocity[0] > 0.0 {
+                        1
+                    } else if velocity[0] < 0.0 {
+                        -1
+                    } else {
+                        0
+                    };
+                    let entropy = (x as u32).wrapping_mul(73856093)
+                        ^ (y as u32).wrapping_mul(19349663)
+                        ^ (tick as u32).wrapping_mul(0x9e3779b9);
+                    let offset =
+                        crate::engine::cell_transport::quantize(velocity, 1.0 / 60.0, entropy, 4);
+                    let reached = crate::engine::cell_transport::advance(offset, |d| {
+                        y + d[1] >= 0
+                            && world.get(x + d[0], y + d[1]) == Some(0)
+                            && !contacts
+                                .point_solid((x + d[0]) as f32 + 0.5, (y + d[1]) as f32 + 0.5)
+                    });
+                    if reached != [0; 2] {
+                        let to = (x + reached[0], y + reached[1]);
+                        self.move_cell(world, (x, y), to, m);
+                        self.flow_moves += 1;
+                        self.flow_moved.insert(to);
+                        continue;
+                    }
+                }
+            }
+            let fall_due = !forced && tick.is_multiple_of(cfg.fall_interval as u64);
             let spread_due = tick.is_multiple_of(cfg.spread_interval as u64);
             if fall_due || spread_due {
                 for _ in 0..cfg.fall_steps {
@@ -428,14 +500,16 @@ impl ReactiveLiquids {
                         world.get(xx, yy) == Some(0)
                             && !contacts.point_solid(xx as f32 + 0.5, yy as f32 + 0.5)
                     };
-                    let side =
-                        if (x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ tick as i32) & 1
-                            == 0
-                        {
-                            -1
-                        } else {
-                            1
-                        };
+                    let side = if forced_side != 0 {
+                        forced_side
+                    } else if (x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ tick as i32)
+                        & 1
+                        == 0
+                    {
+                        -1
+                    } else {
+                        1
+                    };
                     let mut dest = None;
                     if open(x, y + 1) {
                         if !fall_due {
@@ -477,6 +551,9 @@ impl ReactiveLiquids {
                         break;
                     }
                 }
+            }
+            if flow_enabled && (x, y) != self.work[n] {
+                self.flow_moved.insert((x, y));
             }
         }
         self.body_index = index;

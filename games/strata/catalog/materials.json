@@ -1038,7 +1038,7 @@
         "magnetic": 0.0
       },
       "flow_response": {
-        "linear_drag": 0
+        "linear_drag": 2.0
       }
     },
     {
@@ -1095,7 +1095,7 @@
         "magnetic": 0.0
       },
       "flow_response": {
-        "linear_drag": 0
+        "linear_drag": 10.0
       }
     },
     {

@@ -18,3 +18,7 @@ pub mod flows;
 pub mod gpu_flows;
 pub mod joint_loads;
 pub mod medium_drag;
+
+pub mod cell_neighborhood;
+pub mod cell_transport;
+pub mod grid_traversal;

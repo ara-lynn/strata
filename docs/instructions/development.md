@@ -201,3 +201,10 @@ Release `--water-flow-test`: один шаг по CPU-эталону, правы
 - `./native/run.sh test --locked --offline --test actor_currents --test actor_flows --test game_data`: масса/погружение/управление, отсутствие двойной нагрузки, стена, устаревшие пробы/телепорт, наземные виды, старые пакеты.
 - `./native/run.sh test --locked --offline --bin strata-native feedback_tests -- --nocapture`: протокол всех категорий и размер компактного CPU-ответа.
 - `./native/run.sh run --release --locked --offline -- --actor-current-test`: фактическая GPU-скорость для игрока/AI, течение в обе стороны, движение против него, дополнительные кадры, точный объём. Профиль water_resistance находится в `games/strata/actors.json`, требует перезапуска.
+
+
+### Лава/кислота и локальный поток
+
+- `./native/run.sh test --locked --offline --test cell_neighborhood --test cell_transport --test reactive_flows --test reactive_liquids --test raycast`: дробный перенос, стены/углы/предметы, направления, разная подвижность, большие объёмы, активные края, удалённые источники и сохранение/продолжение.
+- `./native/run.sh run --release --locked --offline -- --reactive-flow-test`: перенос кислотной/лавовой клеток полем, точное количество и неподвижность на дополнительных кадрах; `/tmp/strata-reactive-flow.ppm`.
+- `--reactive-flow-bench`: CPU-решатель, 32000 клеток, 0/128 источников, 20 прогрева +120 измеряемых тиков. Рендер/GPU не включены. Для контроля старого пути тот же binary можно запустить с замороженным пакетом, где отклик обеих жидкостей равен 0, через STRATA_GAME_DIR. Это сравнение режимов текущего адаптера, не старого исполняемого файла.

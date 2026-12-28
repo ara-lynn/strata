@@ -168,3 +168,154 @@ pub fn run() -> Result<()> {
     );
     Ok(())
 }
+
+fn flow_fixture() -> Simulation {
+    let mut s = Simulation::new(137);
+    s.physics = Physics::new(20.0, 20.0);
+    s.teleport(20.0, 20.0);
+    s.camera = [0.0; 2];
+    s.free_camera = true;
+    s.weather.enabled = false;
+    s.world.chunks.clear();
+    for y in 0..3 {
+        for x in 0..4 {
+            let mut c = s.world.terrain.generate(x, y);
+            c.cells.fill(0);
+            c.water.fill(0.0);
+            c.anchors.fill(0);
+            s.world.chunks.insert((x, y), c);
+        }
+    }
+    for x in 0..512 {
+        s.world.set(x, 260, 2);
+    }
+    s
+}
+fn material_positions(s: &Simulation, m: u8) -> Vec<[i32; 2]> {
+    let mut out = Vec::new();
+    for (&(x, y), c) in &s.world.chunks {
+        for (i, &v) in c.cells.iter().enumerate() {
+            if v == m {
+                out.push([x * 128 + (i % 128) as i32, y * 128 + (i / 128) as i32]);
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+pub fn flow_test() -> Result<()> {
+    let mut s = flow_fixture();
+    s.world.set(100, 259, ACID);
+    s.world.set(300, 259, LAVA);
+    s.physics
+        .flows
+        .replace(vec![strata_native::engine::flows::FlowSource {
+            id: 1,
+            position: [200.0, 259.0],
+            radius: 1024.0,
+            velocity: [120.0, 0.0],
+            influence: 1.0,
+            owner: None,
+        }])?;
+    for tick in 1..=180 {
+        s.tick = tick;
+        s.reactive_liquids.step(
+            &mut s.world,
+            &mut s.physics,
+            &mut s.fire,
+            &mut s.water_pours,
+            s.camera,
+            tick,
+        );
+    }
+    let a = material_positions(&s, ACID);
+    let l = material_positions(&s, LAVA);
+    ensure!(a.len() == 1 && l.len() == 1, "flow changed amount");
+    ensure!(
+        a[0][0] - 100 > (l[0][0] - 300) * 2 && l[0][0] > 303,
+        "liquid response mobility lost: acid={a:?}, lava={l:?}"
+    );
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let tick = s.tick;
+    let image = capture::read_frame(&mut gpu, &mut s, [200.0, 259.0])?;
+    capture::write_ppm("/tmp/strata-reactive-flow.ppm", 800, 600, &image)?;
+    for _ in 0..3 {
+        gpu.prepare_with_environment(&mut s, [200.0, 259.0], 0.0)?;
+    }
+    ensure!(
+        s.tick == tick && a == material_positions(&s, ACID) && l == material_positions(&s, LAVA),
+        "render-only frames moved reactive cells"
+    );
+    println!(
+        "REACTIVE FLOW PASS: acid shift {}px / lava {}px · one cell each · paused presentation · /tmp/strata-reactive-flow.ppm",
+        a[0][0] - 100,
+        l[0][0] - 300
+    );
+    Ok(())
+}
+pub fn flow_bench() -> Result<()> {
+    println!(
+        "REACTIVE FLOW CPU: seed 137 · 32000 cells · 20 warmup + 120 measured fixed ticks · no renderer/GPU"
+    );
+    for m in [LAVA, ACID] {
+        for count in [0, 128] {
+            let mut s = flow_fixture();
+            for x in 40..440 {
+                for y in 180..260 {
+                    s.world.set(x, y, m);
+                }
+            }
+            s.physics.flows.replace(
+                (0..count)
+                    .map(|i| strata_native::engine::flows::FlowSource {
+                        id: i + 1,
+                        position: [
+                            40.0 + (i % 16) as f32 * 25.0,
+                            180.0 + (i / 16) as f32 * 10.0,
+                        ],
+                        radius: 128.0,
+                        velocity: [120.0, 0.0],
+                        influence: 1.0,
+                        owner: None,
+                    })
+                    .collect(),
+            )?;
+            let mut times = Vec::new();
+            let mut samples = 0;
+            let mut moves = 0;
+            for tick in 1..=140 {
+                let start = std::time::Instant::now();
+                s.reactive_liquids.step(
+                    &mut s.world,
+                    &mut s.physics,
+                    &mut s.fire,
+                    &mut s.water_pours,
+                    s.camera,
+                    tick,
+                );
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                if tick > 20 {
+                    times.push(elapsed);
+                    samples = samples.max(s.reactive_liquids.flow_samples);
+                    moves = moves.max(s.reactive_liquids.flow_moves);
+                }
+            }
+            ensure!(
+                material_positions(&s, m).len() == 32000,
+                "benchmark lost cells"
+            );
+            times.sort_by(f64::total_cmp);
+            println!(
+                "material {m}, drag {}, {count} sources: p50 {:.3} p95 {:.3} max {:.3} ms; max field samples {samples}, forced moves {moves}; exactly 32000 cells",
+                strata_native::catalog::get()
+                    .material_profile(m)
+                    .flow_response
+                    .linear_drag,
+                times[60],
+                times[113],
+                times[119]
+            );
+        }
+    }
+    Ok(())
+}

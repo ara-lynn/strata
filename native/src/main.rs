@@ -1398,6 +1398,12 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--reactive-test") {
         return reactive_checks::run();
     }
+    if std::env::args().any(|a| a == "--reactive-flow-test") {
+        return reactive_checks::flow_test();
+    }
+    if std::env::args().any(|a| a == "--reactive-flow-bench") {
+        return reactive_checks::flow_bench();
+    }
     if std::env::args().any(|a| a == "--spark-test") {
         return spark_checks::run();
     }

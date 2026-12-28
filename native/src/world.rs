@@ -231,6 +231,24 @@ impl World {
         let (key, i) = Self::location(x, y);
         self.chunks.get(&key).map(|c| c.cells[i])
     }
+    /// Material and four-neighbour equality in one chunk lookup for interior
+    /// cells. The halo uses ordinary world reads, including unloaded boundaries.
+    pub fn material_cross(&self, x: i32, y: i32) -> Option<(u8, bool)> {
+        if !(0..WIDTH).contains(&x) || !(0..HEIGHT).contains(&y) {
+            return None;
+        }
+        let (key, i) = Self::location(x, y);
+        let chunk = self.chunks.get(&key)?;
+        let value = chunk.cells[i];
+        let uniform =
+            crate::engine::cell_neighborhood::uniform_cross(&chunk.cells, i, CHUNK as usize)
+                .unwrap_or_else(|| {
+                    [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                        .into_iter()
+                        .all(|(dx, dy)| self.get(x + dx, y + dy) == Some(value))
+                });
+        Some((value, uniform))
+    }
     /// Read contiguous cells with one chunk lookup per span. `missing` lets
     /// collision treat unloaded terrain as solid and settling ignore it.
     pub fn material_row(&self, x: i32, y: i32, out: &mut [u8], missing: u8) {
