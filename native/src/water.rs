@@ -47,6 +47,7 @@ pub struct WaterForcing {
     pub radial: Option<f32>,
 }
 pub struct GpuWater {
+    contact_water_possible: bool,
     flow_pipeline: wgpu::ComputePipeline,
     flow_enabled: bool,
     pub(crate) flow_steps: u64,
@@ -98,6 +99,10 @@ pub struct GpuWater {
     last_hydro_tick: u64,
 }
 impl GpuWater {
+    pub fn possible_contact_water(&self) -> bool {
+        self.contact_water_possible
+    }
+
     pub fn new(
         device: &wgpu::Device,
         atlas: &wgpu::Texture,
@@ -323,6 +328,7 @@ impl GpuWater {
         let (tx, rx) = mpsc::channel();
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
+            contact_water_possible: false,
             flow_pipeline,
             flow_enabled: false,
             flow_steps: 0,
@@ -507,6 +513,7 @@ impl GpuWater {
             .iter()
             .map(|v| (v.clamp(0.0, 8.0) * UNIT as f32).round() as u32)
             .collect();
+        self.contact_water_possible |= units.iter().any(|&v| v > 0);
         queue.write_buffer(
             &self.buffer,
             slot as u64 * TILE_BYTES,
@@ -573,6 +580,7 @@ impl GpuWater {
                 bytemuck::cast_slice(&self.tiles.words),
             );
         }
+        self.contact_water_possible |= pours.iter().any(|p| p[3] > 0);
         self.queued_pours.append(pours);
         self.queued_pours.truncate(64);
         self.pour_count = self.queued_pours.len() as u32;
@@ -854,6 +862,7 @@ impl GpuWater {
         Ok(out)
     }
     pub fn editor_upload(&mut self, queue: &wgpu::Queue, world: &World, cells: &[(i32, i32)]) {
+        self.contact_water_possible |= !cells.is_empty();
         for &(x, y) in cells {
             let (key, i) = World::location(x, y);
             if self.readbacks.contains_key(&key)
@@ -916,6 +925,7 @@ impl GpuWater {
         self.readbacks.is_empty()
     }
     pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
+        self.contact_water_possible = false;
         self.slots.clear();
         self.pending.clear();
         self.readbacks.clear();

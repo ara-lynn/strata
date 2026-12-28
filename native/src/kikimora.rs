@@ -718,6 +718,28 @@ impl Kikimoras {
         tick: u64,
         dt: f32,
     ) {
+        self.before_physics_with_water(
+            world,
+            physics,
+            player,
+            camera,
+            tick,
+            dt,
+            &mut Default::default(),
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn before_physics_with_water(
+        &mut self,
+        world: &World,
+        physics: &mut Physics,
+        player: Option<&Player>,
+        camera: [f32; 2],
+        tick: u64,
+        dt: f32,
+        water_contacts: &mut crate::water_contacts::WaterContacts,
+    ) {
+        let water_possible = water_contacts.region_possible(world, camera);
         for active in &mut self.active {
             active.field_step = None;
         }
@@ -1032,6 +1054,33 @@ impl Kikimoras {
                 ) || physics
                     .point_actor_solid(e.position[0] + dx, e.position[1] + e.kind.height() + 0.7)
             });
+            let avoid_water = water_possible && e.kind.definition().avoid_water && !e.kind.bird();
+            if avoid_water
+                && direction != 0.0
+                && !water_contacts.safe_step(
+                    world,
+                    physics,
+                    e.position,
+                    [e.kind.half(), e.kind.height()],
+                    direction * (config.speed * dt + 3.0),
+                    tick,
+                )
+            {
+                direction = 0.0;
+                e.mode(Mode::Idle);
+            }
+            let lunge_safe = !avoid_water
+                || !e.kind.leaps()
+                || e.mode != Mode::Attack
+                || e.lunge_launched
+                || water_contacts.safe_step(
+                    world,
+                    physics,
+                    e.position,
+                    [e.kind.half(), e.kind.height()],
+                    if e.facing_right { 1.0 } else { -1.0 } * config.lunge_speed * 0.5,
+                    tick,
+                );
             let front = e.position[0] + direction * (e.kind.half() + 1.0);
             let obstacle = direction != 0.0
                 && [0.14, 0.48, 0.81]
@@ -1041,6 +1090,24 @@ impl Kikimoras {
                         world.solid(front as i32, (e.position[1] + dy) as i32)
                             || physics.point_actor_solid(front, e.position[1] + dy)
                     });
+            let jump_safe = !avoid_water
+                || !e.grounded
+                || direction == 0.0
+                || !(obstacle || e.kind == Kind::Hare && e.cooldown == 0.0)
+                || water_contacts.safe_step(
+                    world,
+                    physics,
+                    e.position,
+                    [e.kind.half(), e.kind.height()],
+                    direction
+                        * config.speed
+                        * (2.0 * config.jump_speed
+                            / (1200.0 * e.kind.physics().gravity_scale).max(1.0)),
+                    tick,
+                );
+            if e.kind == Kind::Hare && !jump_safe {
+                direction = 0.0;
+            }
             let body = &mut physics.scene.bodies[handle];
             let mut v = body.linvel() * PX;
             v.x = direction
@@ -1058,7 +1125,7 @@ impl Kikimoras {
                     }
             {
                 let side = if e.facing_right { 1.0 } else { -1.0 };
-                if !e.lunge_launched && e.grounded {
+                if !e.lunge_launched && e.grounded && lunge_safe {
                     v.y = -config.jump_speed;
                     e.lunge_launched = true;
                 }
@@ -1082,7 +1149,7 @@ impl Kikimoras {
                     v.x = body.linvel().x * PX + e.knockback[0];
                 }
             }
-            if obstacle && e.grounded && e.cooldown < 0.8 && e.kind != Kind::Hare {
+            if obstacle && jump_safe && e.grounded && e.cooldown < 0.8 && e.kind != Kind::Hare {
                 v.y = -config.jump_speed;
                 e.cooldown = e.cooldown.max(0.6);
             }

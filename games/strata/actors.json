@@ -3,6 +3,7 @@
   "actors": [
     {
       "id": "guide",
+      "avoid_water": false,
       "path": "assets/guide.rgba",
       "frame": [
         20,
@@ -61,6 +62,7 @@
     },
     {
       "id": "kikimora",
+      "avoid_water": true,
       "path": "assets/kikimora.rgba",
       "frame": [
         20,
@@ -121,6 +123,7 @@
     },
     {
       "id": "leshy",
+      "avoid_water": true,
       "path": "assets/leshy.rgba",
       "frame": [
         28,
@@ -181,6 +184,7 @@
     },
     {
       "id": "fox",
+      "avoid_water": true,
       "path": "assets/fox.rgba",
       "frame": [
         22,
@@ -241,6 +245,7 @@
     },
     {
       "id": "poludnitsa",
+      "avoid_water": true,
       "path": "assets/poludnitsa.rgba",
       "frame": [
         28,
@@ -301,6 +306,7 @@
     },
     {
       "id": "hare",
+      "avoid_water": true,
       "path": "assets/hare.rgba",
       "frame": [
         16,
@@ -361,6 +367,7 @@
     },
     {
       "id": "wolf",
+      "avoid_water": true,
       "path": "assets/wolf.rgba",
       "frame": [
         32,
@@ -421,6 +428,7 @@
     },
     {
       "id": "raven",
+      "avoid_water": false,
       "path": "assets/raven.rgba",
       "frame": [
         18,
@@ -481,6 +489,7 @@
     },
     {
       "id": "magpie",
+      "avoid_water": false,
       "path": "assets/magpie.rgba",
       "frame": [
         24,

@@ -39,6 +39,9 @@ pub struct Manifest {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ActorDef {
+    /// Voluntary ground navigation avoids deep water; impulses remain physical.
+    #[serde(default)]
+    pub avoid_water: bool,
     #[serde(default)]
     pub physics: Option<ActorPhysics>,
     pub id: String,

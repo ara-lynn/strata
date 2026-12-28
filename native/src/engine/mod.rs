@@ -38,3 +38,5 @@ pub mod restore_contacts;
 pub mod cell_memo;
 
 pub mod grid_connectivity;
+
+pub mod contact_patch;

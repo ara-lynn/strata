@@ -369,3 +369,161 @@ pub fn rain_lighting() -> Result<()> {
     );
     Ok(())
 }
+
+/// Shared sparse patches must use GPU water even when the CPU checkpoint is stale.
+pub fn snow_navigation() -> Result<()> {
+    use strata_native::{snow::Flake, water_contacts::WaterContacts};
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = scene();
+    s.snow.enabled = false;
+    s.wind = 0.0;
+    for x in 100..260 {
+        s.world.set(x, 220, 2);
+        for y in 160..220 {
+            let (key, i) = World::location(x, y);
+            s.world.chunks.get_mut(&key).unwrap().water[i] = 1.0;
+        }
+    }
+    for y in 160..221 {
+        s.world.set(99, y, 2);
+        s.world.set(260, y, 2);
+    }
+    s.snow.flakes.push(Flake {
+        x: 180.5,
+        y: 159.7,
+        vx: 0.0,
+        vy: 36.0,
+        seed: 1,
+        life: 12.0,
+        heat_grace: 0.0,
+    });
+    gpu.synchronize_environment(&mut s)?;
+    let initial = capture::read_storage(
+        &gpu.device,
+        &gpu.queue,
+        &gpu.environment.water.buffer,
+        1048576 * 4,
+    )?;
+    let before = total_water(&initial);
+    for c in s.world.chunks.values_mut() {
+        c.water.fill(0.0);
+    }
+    let mut shore_stopped = false;
+    for tick in 1..=16 {
+        s.tick = tick;
+        while !gpu.environment_ready(&mut s)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        s.water_contacts.begin(tick);
+        if tick > 3 {
+            shore_stopped |= !s.water_contacts.safe_step(
+                &s.world,
+                &s.physics,
+                [90.0, 139.0],
+                [5.0, 21.0],
+                20.0,
+                tick,
+            );
+        }
+        s.snow.step_with_water(
+            &mut s.world,
+            &s.physics,
+            s.camera,
+            tick,
+            0.0,
+            &[],
+            &mut s.water_pours,
+            &mut s.water_contacts,
+        );
+        // Check the decoded levels themselves, not just conservative unknown-water avoidance.
+        if tick >= 6 {
+            ensure!(
+                s.water_contacts
+                    .sample(&s.world, [180, 160], tick)
+                    .is_some_and(|v| v > 0.5),
+                "GPU patch absent at {tick}"
+            );
+        }
+        gpu.advance_environment(&mut s)?;
+    }
+    ensure!(shore_stopped, "shore guard ignored GPU water");
+    ensure!(
+        s.snow.flakes.is_empty(),
+        "snow did not melt in GPU-owned water"
+    );
+    let after = capture::read_storage(
+        &gpu.device,
+        &gpu.queue,
+        &gpu.environment.water.buffer,
+        1048576 * 4,
+    )?;
+    ensure!(
+        total_water(&after) == before + 256,
+        "melt volume changed: {} -> {}",
+        before,
+        total_water(&after)
+    );
+    // Conversely a wet CPU checkpoint must not create fictitious water on a dry GPU.
+    let mut dry = scene();
+    gpu.reset_world(0);
+    gpu.synchronize_environment(&mut dry)?;
+    for c in dry.world.chunks.values_mut() {
+        c.water.fill(1.0);
+    }
+    ensure!(
+        dry.water_contacts.sample(&dry.world, [180, 160], 0) == Some(0.0),
+        "read stale wet checkpoint"
+    );
+    let mut contacts = WaterContacts::default();
+    contacts.set_gpu_possible(false);
+    for n in 0..12000 {
+        ensure!(contacts.sample(&dry.world, [100 + n % 100, 160], 1) == Some(0.0));
+    }
+    ensure!(contacts.probes.is_empty(), "dry snow created GPU queries");
+    // Water arrives only after the material region has gone to sleep. The sparse
+    // paired audit must consume a fresh GPU answer instead of polling expired data forever.
+    let mut settled = scene();
+    settled.snow.enabled = false;
+    settled.wind = 0.0;
+    gpu.reset_world(0);
+    for x in 160..200 {
+        settled.world.set(x, 220, 2);
+    }
+    for y in 210..220 {
+        settled.world.set(170, y, 2);
+        settled.world.set(190, y, 2);
+    }
+    settled.world.set(180, 219, 21);
+    for n in 1..=178 {
+        while !gpu.environment_ready(&mut settled)? {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(20)),
+            })?;
+        }
+        if n == 71 {
+            for x in 171..190 {
+                settled.water_pours.push([x, 214, 0, 4096]);
+            }
+        }
+        settled.step(&Default::default(), [0.0; 2], 1.0 / 60.0);
+        gpu.advance_environment(&mut settled)?;
+        if n == 70 {
+            ensure!(
+                settled.world.get(180, 219) == Some(21),
+                "dry sleeping snow changed"
+            );
+        }
+    }
+    ensure!(
+        settled.world.get(180, 219) == Some(0),
+        "sleeping snow did not react to newly arrived GPU water"
+    );
+    println!(
+        "GPU SNOW/NAVIGATION PASS: authoritative water patches, poisoned CPU mirrors, snow melt +256 units, shoreline guard, zero dry probes, sleeping snow recheck"
+    );
+    Ok(())
+}

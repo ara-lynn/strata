@@ -1494,6 +1494,9 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--water-edge-test") {
         return water_edge_checks::run();
     }
+    if std::env::args().any(|a| a == "--snow-water-test") {
+        return water_contact_checks::snow_navigation();
+    }
     if std::env::args().any(|a| a == "--leaf-water-test") {
         return leaf_water_checks::run();
     }

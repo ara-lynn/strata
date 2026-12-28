@@ -6,6 +6,34 @@ use strata_native::{
     simulation::Simulation,
     snow::{Flake, SNOW},
 };
+fn snow_step(
+    gpu: &mut Renderer,
+    s: &mut Simulation,
+    wind: f32,
+    sources: &[FireSource],
+) -> Result<u64> {
+    while !gpu.environment_ready(s)? {
+        gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(20)),
+        })?;
+    }
+    s.tick += 1;
+    s.water_contacts.begin(s.tick);
+    s.snow.step_with_water(
+        &mut s.world,
+        &s.physics,
+        s.camera,
+        s.tick,
+        wind,
+        sources,
+        &mut s.water_pours,
+        &mut s.water_contacts,
+    );
+    let melt_units = s.water_pours.iter().map(|p| p[3].max(0) as u64).sum();
+    gpu.advance_environment(s)?;
+    Ok(melt_units)
+}
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     let mut s = Simulation::new(137);
@@ -61,17 +89,8 @@ pub fn run() -> Result<()> {
             dt: 1.0 / 60.0,
         },
     );
-    for tick in 1..=720 {
-        s.tick = tick;
-        s.snow.step(
-            &mut s.world,
-            &s.physics,
-            s.camera,
-            tick,
-            12.0,
-            &[],
-            &mut s.water_pours,
-        );
+    for _ in 1..=720 {
+        snow_step(&mut gpu, &mut s, 12.0, &[])?;
     }
     ensure!(!s.snow.flakes.is_empty(), "no falling snow in test area");
     ensure!(
@@ -96,22 +115,15 @@ pub fn run() -> Result<()> {
         position: [point[0], point[1], 12.0, 1.0],
         flow: [0.0; 4],
     };
-    for tick in 721..=780 {
-        s.snow.step(
-            &mut s.world,
-            &s.physics,
-            s.camera,
-            tick,
-            0.0,
-            &[flame],
-            &mut s.water_pours,
-        );
+    let mut melt_units = 0;
+    for _ in 721..=780 {
+        melt_units += snow_step(&mut gpu, &mut s, 0.0, &[flame])?;
     }
     ensure!(
         s.snow.caps.iter().map(|c| c.units as usize).sum::<usize>() < caps_before,
         "fire does not melt caps"
     );
-    ensure!(!s.water_pours.is_empty(), "no meltwater commands");
+    ensure!(melt_units > 0, "no meltwater commands");
     let thaw = capture::read_frame(&mut gpu, &mut s, [point[0], point[1]])?;
     capture::write_ppm("/tmp/strata-snow-thaw.ppm", 800, 600, &thaw)?;
     // Snow uses world lighting, including darkness underground.
@@ -187,15 +199,7 @@ pub fn run() -> Result<()> {
             });
         }
         s.snow.set_player(Some(&s.player), s.facing.right);
-        s.snow.step(
-            &mut s.world,
-            &s.physics,
-            s.camera,
-            tick,
-            0.0,
-            &[],
-            &mut s.water_pours,
-        );
+        snow_step(&mut gpu, &mut s, 0.0, &[])?;
     }
     ensure!(
         !s.snow.player_coat.is_empty(),
@@ -216,16 +220,8 @@ pub fn run() -> Result<()> {
             "blast failed to eject tree snow"
         );
         s.snow.set_player(None, s.facing.right);
-        for tick in 101..=112 {
-            s.snow.step(
-                &mut s.world,
-                &s.physics,
-                s.camera,
-                tick,
-                0.0,
-                &[],
-                &mut s.water_pours,
-            );
+        for _ in 101..=112 {
+            snow_step(&mut gpu, &mut s, 0.0, &[])?;
         }
         let burst = capture::read_frame(&mut gpu, &mut s, [1100.0, y as f32 - 60.0])?;
         capture::write_ppm("/tmp/strata-snow-blast.ppm", 800, 600, &burst)?;

@@ -12,6 +12,7 @@ pub struct GpuEnvironment {
     pub water: GpuWater,
     pub gas: GpuGas,
     pub warning: Option<String>,
+    reset_contacts: bool,
     pending_heat: BTreeMap<u64, Vec<HeatFeedback>>,
     pending_hydro: BTreeMap<u64, Vec<strata_native::physics::FluidSample>>,
 }
@@ -39,11 +40,13 @@ impl GpuEnvironment {
             water,
             gas,
             warning: None,
+            reset_contacts: true,
             pending_heat: Default::default(),
             pending_hydro: Default::default(),
         }
     }
     pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
+        self.reset_contacts = true;
         self.warning = None;
         self.pending_heat.clear();
         self.pending_hydro.clear();
@@ -54,6 +57,9 @@ impl GpuEnvironment {
     }
     /// Explicit fixed-tick environment update, independent of presentation.
     pub fn collect(&mut self, device: &wgpu::Device, sim: &mut Simulation) -> Result<()> {
+        if std::mem::take(&mut self.reset_contacts) {
+            sim.water_contacts = Default::default();
+        }
         if let Err(error) = self.water.collect(device, &mut sim.world) {
             if error
                 .downcast_ref::<crate::water::CheckpointReadError>()
@@ -85,6 +91,9 @@ impl GpuEnvironment {
         {
             for sample in self.pending_heat.pop_first().unwrap().1 {
                 match sample.payload {
+                    Feedback::WaterPatch { origin, words } => {
+                        sim.water_contacts.accept(origin, sample.tick, words)
+                    }
                     Feedback::Spark(id, hit) => sim.spark_water.accept(id, hit),
                     Feedback::Enemy {
                         id,
@@ -218,6 +227,8 @@ impl GpuEnvironment {
                     .then_some(water_profile.field_response.magnetic),
             },
         );
+        sim.water_contacts
+            .set_gpu_possible(self.water.possible_contact_water());
         self.gas.prepare(
             queue,
             sim.camera,
@@ -232,6 +243,7 @@ impl GpuEnvironment {
                 &sim.insects.probes,
                 &sim.enemies.probes,
                 &sim.spark_water.probes,
+                &sim.water_contacts.probes,
             ],
             crate::gas::GasForcing {
                 wind: if self.flows.active {

@@ -3,11 +3,16 @@ use std::{num::NonZeroU64, sync::mpsc};
 
 use crate::water::GpuWater;
 pub const GAS_SIDE: u32 = 512;
-const MAX_PROBES: usize = 4001 + strata_native::spark_water::MAX_PROBES;
+const MAX_PROBES: usize =
+    4001 + strata_native::spark_water::MAX_PROBES + strata_native::water_contacts::MAX_PROBES;
 const BYTES: u64 = GAS_SIDE as u64 * GAS_SIDE as u64 * 16;
 pub use strata_native::fire::FireSource as GasSource;
 #[derive(Clone, Copy)]
 pub enum Feedback {
+    WaterPatch {
+        origin: [i32; 2],
+        words: [u32; 4],
+    },
     Fire {
         id: u32,
         heat: f32,
@@ -45,6 +50,10 @@ impl HeatFeedback {
         let id = meta[2] as u32;
         let position = [meta[0] as f32, meta[1] as f32];
         let payload = match meta[3] & 255 {
+            10 => Feedback::WaterPatch {
+                origin: [meta[0], meta[1]],
+                words: [a as u32, c as u32, d as u32, e as u32],
+            },
             9 => Feedback::RainSweep(meta, a > 0.5, [c, d], e as u32),
             7 => Feedback::Spark(id, a > 0.5),
             6 => Feedback::Enemy {
@@ -393,7 +402,7 @@ impl GpuGas {
         camera: [f32; 2],
         tick: u64,
         sources: &[GasSource],
-        probe_sets: [&[[i32; 4]]; 8],
+        probe_sets: [&[[i32; 4]]; 9],
         transport: impl Into<GasForcing>,
     ) {
         let GasForcing {
@@ -459,6 +468,7 @@ impl GpuGas {
             insects,
             enemies,
             sparks,
+            water_patches,
         ] = probe_sets;
         self.probe_ids.clear();
         self.probe_ids
@@ -485,6 +495,11 @@ impl GpuGas {
             .extend_from_slice(&enemies[..enemies.len().min(32)]);
         self.probe_ids
             .extend_from_slice(&sparks[..sparks.len().min(strata_native::spark_water::MAX_PROBES)]);
+        self.probe_ids.extend_from_slice(
+            &water_patches[..water_patches
+                .len()
+                .min(strata_native::water_contacts::MAX_PROBES)],
+        );
         let probes = &self.probe_ids;
         if !probes.is_empty() {
             queue.write_buffer(&self.probes, 0, bytemuck::cast_slice(probes));

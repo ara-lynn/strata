@@ -123,3 +123,5 @@ pub mod appearance;
 pub mod spark_water;
 
 pub mod water_bodies;
+
+pub mod water_contacts;

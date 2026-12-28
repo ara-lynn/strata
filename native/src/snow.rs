@@ -630,7 +630,50 @@ impl Snow {
         sources: &[FireSource],
         pours: &mut Vec<[i32; 4]>,
     ) {
+        self.step_with_water(
+            world,
+            physics,
+            camera,
+            tick,
+            wind,
+            sources,
+            pours,
+            &mut Default::default(),
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_water(
+        &mut self,
+        world: &mut World,
+        physics: &Physics,
+        camera: [f32; 2],
+        tick: u64,
+        wind: f32,
+        sources: &[FireSource],
+        pours: &mut Vec<[i32; 4]>,
+        water: &mut crate::water_contacts::WaterContacts,
+    ) {
+        let water_possible = water.region_possible(world, camera);
         self.prepare_heat(sources);
+        if water_possible
+            && tick.is_multiple_of(6)
+            && let Some(p) = self.player
+        {
+            let mut i = 0;
+            while i < self.player_coat.len() {
+                let q = self.player_coat[i];
+                let cell = [
+                    (p.position[0] - 10.0 + q[0] as f32).floor() as i32,
+                    (p.position[1] - 5.0 + q[1] as f32).floor() as i32,
+                ];
+                if water.melt_surface(world, cell, tick, pours) {
+                    self.player_coat.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        }
+
         if tick.is_multiple_of(6)
             && pours.len() < 64
             && let Some(p) = self.player
@@ -778,6 +821,18 @@ impl Snow {
                     continue;
                 }
             }
+            if water_possible
+                && tick.is_multiple_of(6)
+                && water.melt_surface(world, point.map(|v| v.floor() as i32), tick, pours)
+            {
+                self.caps[i].units -= 1;
+                if self.caps[i].units == 0 {
+                    self.caps.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
             let hot = self.hot(point[0], point[1]);
             self.caps[i].last = point;
             if tick.is_multiple_of(6) && hot && pours.len() < 64 {
@@ -855,12 +910,22 @@ impl Snow {
             f.vx += (wind * 0.65 + ((tick as f32 * 0.045) + (f.seed % 97) as f32).sin() * 9.0
                 - f.vx)
                 * 0.04;
+            if water_possible {
+                water.prefetch_motion(world, [f.x, f.y], [f.vx, f.vy], tick);
+            }
             let steps = ((f.vx.abs() + f.vy) / 60.0).ceil().max(1.0) as usize;
             for _ in 0..steps {
                 let x = f.x + f.vx / (60.0 * steps as f32);
                 let y = f.y + f.vy / (60.0 * steps as f32);
                 if world.get(x.floor() as i32, y.floor() as i32).is_none() {
                     return true;
+                }
+                if water_possible {
+                    match water.melt_point(world, [x, y], tick, pours) {
+                        crate::water_contacts::Melt::Melted => return false,
+                        crate::water_contacts::Melt::Pending => return true,
+                        crate::water_contacts::Melt::Dry => (),
+                    }
                 }
                 if self.collect_player([f.x, f.y], [x, y]) {
                     return false;

@@ -469,3 +469,31 @@ fn exploding_sprite_preserves_every_source_pixel_in_physical_pieces() {
     trails.step(&physics, &mut blood, [0.0; 2], 4, 2.0);
     assert!(trails.is_empty());
 }
+
+#[test]
+fn ground_enemy_stops_at_water_but_can_be_knocked_into_it() {
+    let (mut w, mut physics, mut p) = arena();
+    for x in 150..190 {
+        w.set(x, 180, 0);
+        for y in 171..200 {
+            let (key, i) = World::location(x, y);
+            w.chunks.get_mut(&key).unwrap().water[i] = 1.0;
+        }
+        w.set(x, 200, 2);
+    }
+    let mut k = Kikimoras::default();
+    let id = k.spawn([220.0, 159.0]).unwrap();
+    for n in 1..=240 {
+        tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    let before = k.entities[0].position[0];
+    assert!(before >= 190.0, "enemy walked into water: {before}");
+    k.damage(id, 1.0, [-240.0, 0.0]);
+    for n in 241..=260 {
+        tick(&mut k, &w, &mut physics, &mut p, n);
+    }
+    assert!(
+        k.entities[0].position[0] < before - 5.0,
+        "water acted as a collision wall"
+    );
+}

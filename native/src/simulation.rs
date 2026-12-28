@@ -90,6 +90,7 @@ pub struct Simulation {
     pub charges: Vec<Charge>,
     pub sparks: Vec<Spark>,
     pub leaf_water: crate::leaf_water::LeafWater,
+    pub water_contacts: crate::water_contacts::WaterContacts,
     pub reactive_liquids: crate::reactive_liquids::ReactiveLiquids,
     pub effects: crate::effects::Effects,
     pub hp: f32,
@@ -548,6 +549,7 @@ impl Simulation {
             sparks: Vec::new(),
             bubbles: Default::default(),
             leaf_water: Default::default(),
+            water_contacts: Default::default(),
             reactive_liquids: Default::default(),
             effects: crate::effects::Effects::default(),
             hp: 100.0,
@@ -954,6 +956,7 @@ impl Simulation {
         self.scenery
             .step(&mut self.world, &mut self.physics, self.camera);
         self.tick += 1;
+        self.water_contacts.begin(self.tick);
         self.bubbles
             .begin_tick(&self.world, self.camera, self.tick, dt);
         self.vegetation.step_with_forces(
@@ -997,13 +1000,14 @@ impl Simulation {
         self.enemies
             .populate(&self.world, &self.physics, self.camera);
         self.snow.sync_physics(&mut self.physics);
-        self.enemies.before_physics(
+        self.enemies.before_physics_with_water(
             &self.world,
             &mut self.physics,
             (!self.free_camera).then_some(&self.player),
             self.camera,
             self.tick,
             dt,
+            &mut self.water_contacts,
         );
         let impact = self.player.vy;
         self.physics.step(
@@ -1317,7 +1321,7 @@ impl Simulation {
             (!self.free_camera).then_some(&self.player),
             self.facing.right,
         );
-        self.snow.step(
+        self.snow.step_with_water(
             &mut self.world,
             &self.physics,
             self.camera,
@@ -1325,7 +1329,11 @@ impl Simulation {
             self.wind,
             &self.fire.sources,
             &mut self.water_pours,
+            &mut self.water_contacts,
         );
+        let water_possible = self
+            .water_contacts
+            .region_possible(&self.world, self.camera);
         // Only the viewport plus one chunk is active. Offscreen grains retain state.
         let cam = self.camera;
         #[cfg(test)]
@@ -1370,6 +1378,30 @@ impl Simulation {
             {
                 i += 1;
                 continue;
+            }
+            if water_possible && g.mat == crate::snow::SNOW {
+                self.water_contacts.prefetch_motion(
+                    &self.world,
+                    [g.x, g.y],
+                    [g.vx, g.vy],
+                    self.tick,
+                );
+                match self.water_contacts.melt_point(
+                    &self.world,
+                    [g.x, g.y],
+                    self.tick,
+                    &mut self.water_pours,
+                ) {
+                    crate::water_contacts::Melt::Melted => {
+                        self.grains.swap_remove(i);
+                        continue;
+                    }
+                    crate::water_contacts::Melt::Pending => {
+                        i += 1;
+                        continue;
+                    }
+                    crate::water_contacts::Melt::Dry => (),
+                }
             }
             if g.seed == 0 {
                 g.seed = Noise(self.world.terrain.seed ^ self.tick as u32)
@@ -1524,9 +1556,29 @@ impl Simulation {
                 self.world.solid(x.floor() as i32, y.floor() as i32) || contacts.point_solid(x, y)
             };
             let mut rest = false;
+            let mut melted = false;
+            let mut melt_pending = false;
             for _ in 0..steps {
                 let nx = (g.x + g.vx * dt / steps as f32).clamp(0.0, (WIDTH - 1) as f32);
                 let ny = (g.y + g.vy * dt / steps as f32).clamp(0.0, (HEIGHT - 1) as f32);
+                if water_possible && g.mat == crate::snow::SNOW {
+                    match self.water_contacts.melt_point(
+                        &self.world,
+                        [nx, ny],
+                        self.tick,
+                        &mut self.water_pours,
+                    ) {
+                        crate::water_contacts::Melt::Melted => {
+                            melted = true;
+                            break;
+                        }
+                        crate::water_contacts::Melt::Pending => {
+                            melt_pending = true;
+                            break;
+                        }
+                        crate::water_contacts::Melt::Dry => (),
+                    }
+                }
                 if !blocked(nx, ny) {
                     g.x = nx;
                     g.y = ny;
@@ -1547,6 +1599,14 @@ impl Simulation {
                 } else {
                     g.vy = 0.0;
                 }
+            }
+            if melted {
+                self.grains.swap_remove(i);
+                continue;
+            }
+            if melt_pending {
+                i += 1;
+                continue;
             }
             let mut deposited = false;
             if rest {
@@ -1637,9 +1697,14 @@ impl Simulation {
                         && (self.player.y + 19.0 - ty as f32 * 32.0 - 16.0).abs() < 32.0;
                     let hot =
                         !self.fire.sources.is_empty() || !self.reactive_liquids.sources.is_empty();
+                    // Audit one sleeping region at a time without renewing its 30-tick activity window.
+                    let water_audit = water_possible
+                        && self.tick.is_multiple_of(6)
+                        && (self.tick / 6).wrapping_add((tx + ty * 17) as u64) % 16 < 2;
                     active[(ry * nx + rx) as usize] =
                         self.tile_rest
-                            .active((tx, ty), stamp, self.tick, near || hot);
+                            .active((tx, ty), stamp, self.tick, near || hot)
+                            || water_audit;
                 }
             }
             let mut materials = [0; 416];
@@ -1666,6 +1731,20 @@ impl Simulation {
                     }
                     k += 1;
                     let mat = materials[(x - x0) as usize];
+                    if mat == crate::snow::SNOW
+                        && water_possible
+                        && self.tick.is_multiple_of(6)
+                        && self.water_contacts.melt_surface(
+                            &self.world,
+                            [x, y],
+                            self.tick,
+                            &mut self.water_pours,
+                        )
+                    {
+                        self.world.set(x, y, 0);
+                        materials[(x - x0) as usize] = 0;
+                        continue;
+                    }
                     if mat == crate::snow::SNOW
                         && self.tick.is_multiple_of(6)
                         && self.snow.melt_cell(
