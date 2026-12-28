@@ -216,7 +216,8 @@ fn large_pool_remains_conservative_under_a_changing_field() {
 }
 #[test]
 fn saved_tick_and_geometry_reproduce_transport_without_hidden_motion_state() {
-    let (w, p, _, _) = scene(ACID, 120.0);
+    let (w, mut p, _, _) = scene(ACID, 120.0);
+    radial(&mut p, 6000.0, [350.0, 199.5], false);
     let mut sim = Simulation::new(137);
     sim.world = w;
     sim.physics = p;
@@ -240,4 +241,108 @@ fn saved_tick_and_geometry_reproduce_transport_without_hidden_motion_state() {
         positions(&sim.world, ACID),
         positions(&restored.world, ACID)
     );
+}
+
+fn radial(p: &mut Physics, strength: f32, position: [f32; 2], magnetic: bool) {
+    use strata_native::engine::fields::{Channel, RadialSource};
+    p.fields
+        .replace(vec![RadialSource {
+            id: 1,
+            position,
+            radius: 1024.0,
+            core_radius: 4.0,
+            strength,
+            channel: if magnetic {
+                Channel::Magnetic
+            } else {
+                Channel::Acceleration
+            },
+            owner: None,
+        }])
+        .unwrap();
+}
+
+#[test]
+fn radial_attraction_and_repulsion_move_both_liquids_without_creating_cells() {
+    for m in [LAVA, ACID] {
+        for strength in [-6000.0, 6000.0] {
+            let (mut w, mut p, mut f, mut l) = scene(m, 0.0);
+            radial(&mut p, strength, [350.0, 199.5], false);
+            for tick in 1..=90 {
+                l.step(&mut w, &mut p, &mut f, &mut vec![], [0.0; 2], tick);
+                assert_eq!(positions(&w, m).len(), 1);
+                assert_eq!(l.flow_samples, 0);
+            }
+            let x = positions(&w, m)[0].0;
+            assert!(
+                (x - 200) as f32 * strength > 0.0,
+                "material={m} strength={strength} x={x}"
+            );
+            assert!(l.field_samples > 0);
+        }
+    }
+}
+
+#[test]
+fn radial_lift_respects_barriers_and_returns_to_legacy_gravity_when_removed() {
+    let (mut w, mut p, mut f, mut l) = scene(LAVA, 0.0);
+    radial(&mut p, 6000.0, [200.5, 50.0], false);
+    for tick in 1..=60 {
+        l.step(&mut w, &mut p, &mut f, &mut vec![], [0.0; 2], tick);
+    }
+    assert!(positions(&w, LAVA)[0].1 < 190);
+    p.fields.replace(vec![]).unwrap();
+    for tick in 61..=240 {
+        l.step(&mut w, &mut p, &mut f, &mut vec![], [0.0; 2], tick);
+    }
+    assert_eq!(positions(&w, LAVA)[0].1, 199);
+    assert_eq!(l.field_samples, 0);
+    for y in 0..200 {
+        w.set(220, y, 2);
+    }
+    radial(&mut p, 6000.0, [350.0, 199.5], false);
+    for tick in 241..=480 {
+        l.step(&mut w, &mut p, &mut f, &mut vec![], [0.0; 2], tick);
+    }
+    assert_eq!(positions(&w, LAVA).len(), 1);
+    assert!(positions(&w, LAVA)[0].0 < 220);
+}
+
+#[test]
+fn irrelevant_radial_sources_preserve_legacy_results_without_cell_queries() {
+    for m in [LAVA, ACID] {
+        for (magnetic, position) in [(true, [250.0, 199.5]), (false, [5000.0, 199.5])] {
+            let (mut w, mut p, mut f, mut l) = scene(m, 0.0);
+            let (mut reference, mut rp, mut rf, mut rl) = scene(m, 0.0);
+            radial(&mut p, 6000.0, position, magnetic);
+            w.set(200, 199, 0);
+            reference.set(200, 199, 0);
+            w.set(200, 100, m);
+            reference.set(200, 100, m);
+            for tick in 1..=120 {
+                l.step(&mut w, &mut p, &mut f, &mut vec![], [0.0; 2], tick);
+                rl.step(
+                    &mut reference,
+                    &mut rp,
+                    &mut rf,
+                    &mut vec![],
+                    [0.0; 2],
+                    tick,
+                );
+                assert_eq!(positions(&w, m), positions(&reference, m));
+                assert_eq!(l.field_samples, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn distant_camera_freezes_radially_driven_liquid() {
+    let (mut w, mut p, mut f, mut l) = scene(ACID, 0.0);
+    radial(&mut p, 6000.0, [350.0, 199.5], false);
+    for tick in 1..=30 {
+        l.step(&mut w, &mut p, &mut f, &mut vec![], [4000.0, 0.0], tick);
+        assert_eq!(positions(&w, ACID), vec![(200, 199)]);
+        assert_eq!(l.field_samples, 0);
+    }
 }

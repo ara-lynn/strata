@@ -7,6 +7,23 @@ pub fn velocity(base: [f32; 2], medium: FlowSample, rate_dt: f32, limit: f32) ->
     let delta = medium.delta_velocity(base, rate_dt);
     std::array::from_fn(|i| (base[i] + delta[i]).clamp(-limit, limit))
 }
+/// Integrate an external acceleration once before medium relaxation. The
+/// caller supplies a fixed timestep; the result still has no retained momentum.
+pub fn accelerated_velocity(
+    base: [f32; 2],
+    acceleration: [f32; 2],
+    dt: f32,
+    medium: FlowSample,
+    rate_dt: f32,
+    limit: f32,
+) -> [f32; 2] {
+    velocity(
+        std::array::from_fn(|i| base[i] + acceleration[i] * dt),
+        medium,
+        rate_dt,
+        limit,
+    )
+}
 fn mix(mut n: u32) -> u32 {
     n ^= n >> 16;
     n = n.wrapping_mul(0x7feb352d);

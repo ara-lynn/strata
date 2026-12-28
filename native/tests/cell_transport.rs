@@ -45,3 +45,26 @@ fn traversal_cannot_tunnel_through_a_thin_wall_or_closed_corner() {
     assert_eq!(q, [4, -4]);
     assert!(calls <= 16);
 }
+
+#[test]
+fn acceleration_is_applied_once_before_medium_resistance() {
+    use strata_native::engine::cell_transport::accelerated_velocity;
+    let medium = FlowSample {
+        velocity: [120.0, -80.0],
+        coverage: 0.5,
+    };
+    let a = [6000.0, -3000.0];
+    let base = [0.0, 60.0];
+    let actual = accelerated_velocity(base, a, 1.0 / 60.0, medium, 0.5, 240.0);
+    let expected = velocity([100.0, 10.0], medium, 0.5, 240.0);
+    assert!(
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(a, e)| (a - e).abs() < 0.0001)
+    );
+    assert_eq!(
+        accelerated_velocity(base, [0.0; 2], 1.0 / 60.0, medium, 0.5, 240.0),
+        velocity(base, medium, 0.5, 240.0)
+    );
+}

@@ -85,6 +85,27 @@ impl Fields {
     pub fn may_affect(&self, response: FieldResponse) -> bool {
         self.acceleration_channel || (self.magnetic_channel && response.magnetic != 0.0)
     }
+    /// Conservative broad phase for an active solver region; no bin lookup per cell
+    /// when every source is distant, cancelled, excluded, or of an unrelated channel.
+    pub fn intersects_circle(
+        &self,
+        center: [f32; 2],
+        radius: f32,
+        response: FieldResponse,
+        target: Option<u32>,
+    ) -> bool {
+        self.may_affect(response)
+            && self.compiled.iter().any(|s| {
+                if (s.owner.is_some() && s.owner == target)
+                    || (s.channel == Channel::Magnetic && response.magnetic == 0.0)
+                {
+                    return false;
+                }
+                let d = [s.position[0] - center[0], s.position[1] - center[1]];
+                let reach = s.radius + radius;
+                d[0] * d[0] + d[1] * d[1] <= reach * reach
+            })
+    }
     pub fn compiled_count(&self) -> usize {
         self.compiled.len()
     }

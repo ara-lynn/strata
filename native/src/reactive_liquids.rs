@@ -55,6 +55,7 @@ struct ReactionSite {
 #[derive(Default)]
 pub struct ReactiveLiquids {
     pub flow_samples: usize,
+    pub field_samples: usize,
     pub flow_moves: usize,
     reactions: BTreeMap<(i32, i32), ReactionSite>,
     pub bubbling: Vec<[f32; 2]>,
@@ -237,6 +238,7 @@ impl ReactiveLiquids {
     ) {
         self.discover(world, camera);
         self.flow_samples = 0;
+        self.field_samples = 0;
         self.flow_moves = 0;
         if !self.flow_moved.is_empty() {
             self.flow_moved.clear();
@@ -253,6 +255,16 @@ impl ReactiveLiquids {
             && physics
                 .flows
                 .intersects_circle([camera[0] + 200.0, camera[1] + 150.0], 480.0, None);
+        let field_enabled = !self.cells.is_empty()
+            && [LAVA, ACID].iter().any(|&m| {
+                physics.fields.intersects_circle(
+                    [camera[0] + 200.0, camera[1] + 150.0],
+                    480.0,
+                    crate::catalog::get().material_profile(m).field_response,
+                    None,
+                )
+            });
+        let forcing_enabled = flow_enabled || field_enabled;
         self.probes.clear();
         self.sources.clear();
         self.bubbling.clear();
@@ -325,7 +337,7 @@ impl ReactiveLiquids {
             if interior {
                 continue;
             }
-            if flow_enabled && self.flow_moved.contains(&(x, y)) {
+            if forcing_enabled && self.flow_moved.contains(&(x, y)) {
                 continue;
             }
             let cfg = crate::catalog::get().material(m).liquid.unwrap();
@@ -443,24 +455,35 @@ impl ReactiveLiquids {
             }
             let mut forced_side = 0;
             let mut forced = false;
-            if flow_enabled {
-                let rate = crate::catalog::get()
-                    .material_profile(m)
-                    .flow_response
-                    .linear_drag;
-                let medium = if rate > 0.0 {
+            if forcing_enabled {
+                let profile = crate::catalog::get().material_profile(m);
+                let rate = profile.flow_response.linear_drag;
+                let acceleration =
+                    if field_enabled && physics.fields.may_affect(profile.field_response) {
+                        self.field_samples += 1;
+                        physics.fields.acceleration(
+                            [x as f32 + 0.5, y as f32 + 0.5],
+                            profile.field_response,
+                            None,
+                        )
+                    } else {
+                        [0.0; 2]
+                    };
+                let medium = if flow_enabled && rate > 0.0 {
                     self.flow_samples += 1;
                     physics.flows.sample([x as f32 + 0.5, y as f32 + 0.5], None)
                 } else {
                     Default::default()
                 };
-                if medium.coverage > 0.0 {
+                if medium.coverage > 0.0 || acceleration != [0.0; 2] {
                     forced = true;
-                    let velocity = crate::engine::cell_transport::velocity(
+                    let velocity = crate::engine::cell_transport::accelerated_velocity(
                         [
                             0.0,
                             f32::from(cfg.fall_steps) * 60.0 / f32::from(cfg.fall_interval),
                         ],
+                        acceleration,
+                        1.0 / 60.0,
                         medium,
                         rate / 60.0,
                         240.0,
@@ -552,7 +575,7 @@ impl ReactiveLiquids {
                     }
                 }
             }
-            if flow_enabled && (x, y) != self.work[n] {
+            if forcing_enabled && (x, y) != self.work[n] {
                 self.flow_moved.insert((x, y));
             }
         }

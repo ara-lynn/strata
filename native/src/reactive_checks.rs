@@ -258,7 +258,7 @@ pub fn flow_bench() -> Result<()> {
         "REACTIVE FLOW CPU: seed 137 · 32000 cells · 20 warmup + 120 measured fixed ticks · no renderer/GPU"
     );
     for m in [LAVA, ACID] {
-        for count in [0, 128] {
+        for (count, radial) in [(0, false), (128, false), (128, true)] {
             let mut s = flow_fixture();
             for x in 40..440 {
                 for y in 180..260 {
@@ -280,6 +280,25 @@ pub fn flow_bench() -> Result<()> {
                     })
                     .collect(),
             )?;
+            if radial {
+                let sources = s
+                    .physics
+                    .flows
+                    .sources()
+                    .iter()
+                    .map(|s| strata_native::engine::fields::RadialSource {
+                        id: s.id,
+                        position: s.position,
+                        radius: s.radius,
+                        core_radius: 4.0,
+                        strength: 6000.0,
+                        channel: strata_native::engine::fields::Channel::Acceleration,
+                        owner: None,
+                    })
+                    .collect();
+                s.physics.fields.replace(sources)?;
+                s.physics.flows.replace(vec![])?;
+            }
             let mut times = Vec::new();
             let mut samples = 0;
             let mut moves = 0;
@@ -296,7 +315,8 @@ pub fn flow_bench() -> Result<()> {
                 let elapsed = start.elapsed().as_secs_f64() * 1000.0;
                 if tick > 20 {
                     times.push(elapsed);
-                    samples = samples.max(s.reactive_liquids.flow_samples);
+                    samples = samples
+                        .max(s.reactive_liquids.flow_samples + s.reactive_liquids.field_samples);
                     moves = moves.max(s.reactive_liquids.flow_moves);
                 }
             }
@@ -306,7 +326,7 @@ pub fn flow_bench() -> Result<()> {
             );
             times.sort_by(f64::total_cmp);
             println!(
-                "material {m}, drag {}, {count} sources: p50 {:.3} p95 {:.3} max {:.3} ms; max field samples {samples}, forced moves {moves}; exactly 32000 cells",
+                "material {m}, drag {}, {count} sources, radial={radial}: p50 {:.3} p95 {:.3} max {:.3} ms; max field samples {samples}, forced moves {moves}; exactly 32000 cells",
                 strata_native::catalog::get()
                     .material_profile(m)
                     .flow_response

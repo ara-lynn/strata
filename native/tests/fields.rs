@@ -214,3 +214,29 @@ fn coincident_sources_share_kernel_but_keep_channel_and_owner_semantics() {
     let b = fields.acceleration([8.0, 0.0], yes, None);
     assert!(a[0].abs() < b[0].abs());
 }
+
+#[test]
+fn region_rejection_respects_channel_owner_distance_and_cancellation() {
+    let mut f = Fields::default();
+    let s = source(1, 0.0, Channel::Magnetic);
+    let response = FieldResponse { magnetic: 1.0 };
+    f.replace(vec![RadialSource {
+        owner: Some(7),
+        ..s
+    }])
+    .unwrap();
+    assert!(!f.intersects_circle([0.0; 2], 1.0, FieldResponse::default(), None));
+    assert!(!f.intersects_circle([0.0; 2], 1.0, response, Some(7)));
+    assert!(!f.intersects_circle([100.0, 0.0], 1.0, response, None));
+    assert!(f.intersects_circle([65.0, 0.0], 1.0, response, None));
+    f.replace(vec![
+        s,
+        RadialSource {
+            id: 2,
+            strength: -s.strength,
+            ..s
+        },
+    ])
+    .unwrap();
+    assert!(!f.intersects_circle([0.0; 2], 100.0, response, None));
+}
