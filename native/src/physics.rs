@@ -194,7 +194,17 @@ struct SnowBody {
     rects: Vec<[f32; 4]>,
     colliders: Vec<ColliderHandle>,
 }
+struct FlowLoad {
+    revision: u64,
+    position: [f32; 2],
+    sample: crate::engine::flows::FlowSample,
+    acceleration: [f32; 2],
+}
 pub struct Physics {
+    pub flows: crate::engine::flows::Flows,
+    flow_loads: HashMap<u32, FlowLoad>,
+    flow_generation: u32,
+    restored_flow_revision: Option<u64>,
     pub player_field_drive: crate::engine::drive::DrivenAxis,
     pub fields: crate::engine::fields::Fields,
     fields_applied_revision: u64,
@@ -496,9 +506,9 @@ impl Physics {
             for &mat in &r.cells {
                 if mat != 0 {
                     let m = crate::catalog::get().material(mat);
-                    prop.field_composition.add(
+                    prop.field_composition.add_profile(
                         f64::from(m.density),
-                        crate::catalog::get().material_profile(mat).field_response,
+                        crate::catalog::get().material_profile(mat),
                     );
                 }
             }
@@ -756,20 +766,16 @@ impl Physics {
                     let leaf_color = r.colors.get(i).copied().unwrap_or(0);
                     let covered = r.cells[i] == 15;
                     let old = crate::catalog::get().material(r.cells[i]);
-                    p.field_composition.add(
+                    p.field_composition.add_profile(
                         -f64::from(old.density),
-                        crate::catalog::get()
-                            .material_profile(r.cells[i])
-                            .field_response,
+                        crate::catalog::get().material_profile(r.cells[i]),
                     );
                     r.cells[i] = if r.cells[i] == 15 { 8 } else { 0 };
                     if r.cells[i] != 0 {
                         let new = crate::catalog::get().material(r.cells[i]);
-                        p.field_composition.add(
+                        p.field_composition.add_profile(
                             f64::from(new.density),
-                            crate::catalog::get()
-                                .material_profile(r.cells[i])
-                                .field_response,
+                            crate::catalog::get().material_profile(r.cells[i]),
                         );
                     }
                     p.last_field_revision = u64::MAX;
@@ -1078,9 +1084,9 @@ impl Physics {
                         let i = y as usize * r.width + x as usize;
                         if r.cells[i] == 14 {
                             let m = crate::catalog::get().material(14);
-                            p.field_composition.add(
+                            p.field_composition.add_profile(
                                 -f64::from(m.density),
-                                crate::catalog::get().material_profile(14).field_response,
+                                crate::catalog::get().material_profile(14),
                             );
                             p.last_field_revision = u64::MAX;
                             r.cells[i] = 0;
@@ -1832,9 +1838,9 @@ impl Physics {
         let profiles = crate::catalog::get().material_profiles();
         for (x, y, w, h, mat, actor) in rects {
             let m = materials[mat as usize];
-            field_composition.add(
+            field_composition.add_profile(
                 (w * h) as f64 * f64::from(m.density),
-                profiles[mat as usize].field_response,
+                &profiles[mat as usize],
             );
             self.scene.insert_collider(
                 ColliderBuilder::cuboid(w as f32 * 0.5 / PX, h as f32 * 0.5 / PX)
@@ -2025,6 +2031,10 @@ impl Physics {
         );
         scene.bodies[player].recompute_mass_properties_from_colliders(&scene.colliders);
         Self {
+            flows: Default::default(),
+            flow_loads: Default::default(),
+            flow_generation: 0,
+            restored_flow_revision: None,
             player_field_drive: Default::default(),
             fields: Default::default(),
             fields_applied_revision: 0,
@@ -2112,14 +2122,15 @@ impl Physics {
         } else {
             None
         };
+        let raster_mass = raster.as_ref().map(|r| r.mass());
         let mut collider = shape
             .density(kind.density())
             .friction(0.85)
             .restitution(0.0);
         if let Some(mass) = mass {
             collider = collider.mass(mass);
-        } else if let Some(r) = &raster {
-            collider = collider.mass(r.mass());
+        } else if let Some(value) = raster_mass {
+            collider = collider.mass(value);
         }
         let (handle, _) = self.scene.insert(
             RigidBodyBuilder::dynamic()
@@ -2133,16 +2144,21 @@ impl Physics {
         self.scene.bodies[handle].recompute_mass_properties_from_colliders(&self.scene.colliders);
         let id = self.next_id;
         self.next_id += 1;
-        let m = crate::catalog::get().material_profile(if raster.is_some() {
+        let material_id = if raster.is_some() {
             2
         } else {
             crate::catalog::get()
                 .body(kind)
                 .material
                 .expect("validated body material")
-        });
+        };
+        let m = crate::catalog::get().material_profile(material_id);
+        let reference_mass = raster_mass.map_or_else(
+            || size[0] * size[1] * crate::catalog::get().material(material_id).density,
+            |m| m * PX * PX,
+        );
         let mut field_composition = crate::engine::material::ResponseMass::default();
-        field_composition.add(1.0, m.field_response);
+        field_composition.add_profile(f64::from(reference_mass), m);
         self.props.push(Prop {
             field_composition,
             last_field_acceleration: [0.0; 2],
@@ -2708,6 +2724,7 @@ impl Physics {
             }
         }
         self.apply_fields();
+        self.apply_flows(dt);
         self.scene.step();
         if !free_camera {
             let b = &self.scene.bodies[self.player];
@@ -2743,6 +2760,91 @@ impl Physics {
             p.last_field_revision = self.fields.revision();
         }
         Ok(())
+    }
+    pub fn restore_flow_sources(
+        &mut self,
+        sources: Vec<crate::engine::flows::FlowSource>,
+    ) -> anyhow::Result<()> {
+        self.flows.replace(sources)?;
+        self.flow_loads.clear();
+        self.restored_flow_revision = Some(self.flows.revision());
+        Ok(())
+    }
+    fn apply_flows(&mut self, dt: f32) {
+        if self.flows.is_empty() {
+            if !self.flow_loads.is_empty() {
+                for p in &self.props {
+                    if let Some(old) = self.flow_loads.get(&p.id) {
+                        let b = &mut self.scene.bodies[p.handle];
+                        if b.is_enabled()
+                            && b.is_dynamic()
+                            && old.acceleration[0].abs() + old.acceleration[1].abs() > 0.01
+                        {
+                            b.wake_up(true);
+                        }
+                    }
+                }
+                self.flow_loads.clear();
+            }
+            self.restored_flow_revision = None;
+            return;
+        }
+        if dt <= 0.0 {
+            return;
+        }
+        if self.flow_generation != self.next_id || self.flow_loads.len() > self.props.len() {
+            self.flow_loads
+                .retain(|id, _| self.props.iter().any(|p| p.id == *id));
+            self.flow_generation = self.next_id;
+        }
+        for p in &self.props {
+            let b = &mut self.scene.bodies[p.handle];
+            if !p.physics_enabled || p.passable || !b.is_enabled() || !b.is_dynamic() {
+                continue;
+            }
+            // Isotropic perimeter/area approximation, normalized to a one-pixel grain.
+            let rate = p.field_composition.flow_response().linear_drag
+                * (p.field_composition.reference_mass() as f32 / (PX * PX * b.mass().max(0.0001)))
+                * 0.5
+                * (p.size[0].recip() + p.size[1].recip());
+            let t = b.center_of_mass() * PX;
+            let pos = [t.x, t.y];
+            let old = self.flow_loads.get(&p.id);
+            let sample = if let Some(c) = old.filter(|c| {
+                b.is_sleeping() && c.revision == self.flows.revision() && c.position == pos
+            }) {
+                c.sample
+            } else if rate > 0.0 {
+                self.flows.sample(pos, Some(p.id))
+            } else {
+                Default::default()
+            };
+            let v = b.linvel() * PX;
+            let delta = sample.delta_velocity([v.x, v.y], rate * dt);
+            let a = delta.map(|x| x / dt);
+            let previous = old.map_or([0.0; 2], |x| x.acceleration);
+            let changed = (a[0] - previous[0]).abs() + (a[1] - previous[1]).abs() > 0.01;
+            let restoring =
+                old.is_none() && self.restored_flow_revision == Some(self.flows.revision());
+            if b.is_sleeping() && changed && !restoring {
+                b.wake_up(true);
+            }
+            if a != [0.0; 2] {
+                b.add_force(Vector::from(a) * (b.mass() / PX), false);
+            }
+            if old.is_some() || sample.coverage > 0.0 {
+                self.flow_loads.insert(
+                    p.id,
+                    FlowLoad {
+                        revision: self.flows.revision(),
+                        position: pos,
+                        sample,
+                        acceleration: a,
+                    },
+                );
+            }
+        }
+        self.restored_flow_revision = None;
     }
     /// Initial centre-of-mass field adapter. No raster scan or game identity in the field solver.
     /// Legacy body density/mass is retained; material selects only field coupling.

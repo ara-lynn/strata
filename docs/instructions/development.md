@@ -169,3 +169,7 @@ CPU: `./native/run.sh test --locked --offline --test snow`. GPU: `./native/run.s
 Рабочая папка контента — [games/strata](../../games/strata/README.md), общий UI-шрифт — [engine-data](../../engine-data/README.md). Старые пути остаются ссылками. Пакет выбирается `--game-dir` или `STRATA_GAME_DIR`; проверить без окна: `./native/run.sh run --locked --offline -- --game-check --game-dir "$PWD/games/strata"`.
 
 Оружие и пиксели нормализованных атласов обновляются автоматически в фоне; F10 запрашивает проверку. Физические таблицы, геометрия и мир требуют перезапуска, но не пересборки Rust. Повреждённый набор не заменяет рабочий. GPU-проверка живого обновления: `./native/run.sh run --locked --offline -- --content-test`.
+
+## Локальные потоки и тушение искр
+
+`./native/run.sh test --test flows --test spark_water --test fields --test catalog` проверяет отклик/сон/сохранение и контакты CPU-воды. Release `--field-bench` теперь также сравнивает поток + сопротивление с полным перебором. Metal `--spark-test` проверяет тушение при быстром пересечении тонкого слоя GPU-воды и отсутствие подводного свечения, помимо прежних отскоков. Все режимы конечные, без запуска игрового окна. Пределы/настройка источников — [игровой пакет](../../games/strata/README.md#локальные-потоки-среды).

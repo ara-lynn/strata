@@ -27,6 +27,7 @@ pub fn explosion(out: &mut Vec<Spark>, position: [f32; 2], radius: f32, seed: u3
         let speed =
             (105.0 + random(n, 29).powf(0.65) * 280.0) * (radius / 22.0).sqrt().clamp(0.8, 1.5);
         out.push(Spark {
+            water_id: 0,
             x: position[0],
             y: position[1],
             vx: angle.cos() * speed,
@@ -67,6 +68,29 @@ impl SparkContact {
 }
 /// Life is decremented by the owning fixed-tick particle phase.
 pub fn step(s: &mut Spark, world: &World, objects: &ParticleContacts<'_>, wind: f32, dt: f32) {
+    advance(s, world, objects, wind, dt, |_, _| false);
+}
+pub fn step_with_water(
+    s: &mut Spark,
+    world: &World,
+    objects: &ParticleContacts<'_>,
+    wind: f32,
+    dt: f32,
+    water: &mut crate::spark_water::SparkWater,
+) {
+    let id = s.water_id;
+    advance(s, world, objects, wind, dt, |from, to| {
+        water.segment(world, id, from, to)
+    });
+}
+fn advance(
+    s: &mut Spark,
+    world: &World,
+    objects: &ParticleContacts<'_>,
+    wind: f32,
+    dt: f32,
+    mut contact: impl FnMut([f32; 2], [f32; 2]) -> bool,
+) {
     if dt <= 0.0 {
         return;
     }
@@ -92,10 +116,17 @@ pub fn step(s: &mut Spark, world: &World, objects: &ParticleContacts<'_>, wind: 
         let Some(hit) = raycast::trace(from, to, blocked) else {
             s.x = to[0];
             s.y = to[1];
+            if contact(from, to) {
+                s.life = 0.0;
+            }
             return;
         };
         let length = (to[0] - from[0]).hypot(to[1] - from[1]);
         if length < 1e-5 || hit.normal == [0.0; 2] {
+            if contact(from, from) {
+                s.life = 0.0;
+                return;
+            }
             s.vx = 0.0;
             s.vy = 0.0;
             s.life = s.life.min(0.12);
@@ -106,6 +137,10 @@ pub fn step(s: &mut Spark, world: &World, objects: &ParticleContacts<'_>, wind: 
         let speed = s.vx.hypot(s.vy).max(0.001);
         s.x = hit.point[0] - s.vx / speed * 0.045;
         s.y = hit.point[1] - s.vy / speed * 0.045;
+        if contact(from, [s.x, s.y]) {
+            s.life = 0.0;
+            return;
+        }
         let sample = [hit.cell[0] as f32 + 0.5, hit.cell[1] as f32 + 0.5];
         let (material, surface) = match world.get(hit.cell[0], hit.cell[1]) {
             Some(m) if m != 0 => (m, [0.0; 2]),
@@ -159,6 +194,11 @@ pub fn step(s: &mut Spark, world: &World, objects: &ParticleContacts<'_>, wind: 
         }
         s.vx = v[0] + surface[0];
         s.vy = v[1] + surface[1];
+        let inherited_speed = s.vx.hypot(s.vy);
+        if inherited_speed > 1400.0 {
+            s.vx *= 1400.0 / inherited_speed;
+            s.vy *= 1400.0 / inherited_speed;
+        }
         s.life *= 0.93;
         if remaining <= 1e-5 {
             return;

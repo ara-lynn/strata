@@ -118,6 +118,8 @@ pub(crate) struct SavedChunk {
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
+    flow_sources: Vec<crate::engine::flows::FlowSource>,
+    #[serde(default)]
     field_sources: Vec<crate::engine::fields::RadialSource>,
     #[serde(default = "legacy_game_id")]
     game_id: String,
@@ -248,6 +250,7 @@ impl Snapshot {
             breath: s.breath,
             night: s.night,
             field_sources: s.physics.fields.sources().to_vec(),
+            flow_sources: s.physics.flows.sources().to_vec(),
             wind: s.wind,
             weapon: s.weapon,
             chunks: Vec::new(),
@@ -505,6 +508,7 @@ impl Snapshot {
             "invalid player field momentum"
         );
         s.physics.restore_field_sources(self.field_sources)?;
+        s.physics.restore_flow_sources(self.flow_sources)?;
         s.physics.player_field_drive = self.player_field_drive;
         s.wind = self.wind;
         s.weapon = self.weapon;

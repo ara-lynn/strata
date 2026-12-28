@@ -16,6 +16,8 @@ static CATALOG: OnceLock<Catalog> = OnceLock::new();
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
     #[serde(default)]
+    pub flow_response: crate::engine::flows::FlowResponse,
+    #[serde(default)]
     pub phase: Option<crate::engine::material::Phase>,
     #[serde(default)]
     pub field_response: crate::engine::material::FieldResponse,
@@ -249,6 +251,11 @@ impl Catalog {
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
             ensure!(
+                d.flow_response.valid(),
+                "invalid flow response for {}",
+                d.key
+            );
+            ensure!(
                 d.field_response.valid(),
                 "invalid field response for {}",
                 d.key
@@ -319,6 +326,7 @@ impl Catalog {
                 d.key
             );
             profiles[d.id as usize] = crate::engine::material::MaterialProfile {
+                flow_response: d.flow_response,
                 phase,
                 field_response: d.field_response,
             };

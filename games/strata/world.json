@@ -47,5 +47,6 @@
       "amplitude": 3.0
     }
   },
-  "field_sources": []
+  "field_sources": [],
+  "flow_sources": []
 }

@@ -69,7 +69,9 @@ impl GpuEnvironment {
             .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
         {
             for sample in self.pending_heat.pop_first().unwrap().1 {
-                if let Some((id, position, heat, water)) = sample.enemy {
+                if let Some((id, hit)) = sample.spark {
+                    sim.spark_water.accept(id, hit);
+                } else if let Some((id, position, heat, water)) = sample.enemy {
                     sim.enemies.feedback(id, position, heat, water, sample.tick);
                 } else if let Some((id, position, heat, water)) = sample.insect {
                     sim.insects.feedback(id, position, heat, water, sample.tick);
@@ -151,6 +153,7 @@ impl GpuEnvironment {
                 &sim.weather.surface.probes,
                 &sim.insects.probes,
                 &sim.enemies.probes,
+                &sim.spark_water.probes,
             ],
             [sim.wind, 0.0],
         );

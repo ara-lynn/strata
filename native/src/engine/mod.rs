@@ -9,3 +9,8 @@ pub mod fields;
 pub mod material;
 
 pub mod drive;
+
+pub mod liquid_contact;
+
+pub(crate) mod field_index;
+pub mod flows;

@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_SOURCES: usize = 128;
-const BIN: f32 = 128.0;
 const MAX_ENTRIES: usize = 16_384;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,16 +69,10 @@ impl RadialSource {
 pub struct Fields {
     sources: Vec<RadialSource>,
     compiled: Vec<RadialSource>,
-    bins: HashMap<(i32, i32), Vec<usize>>,
+    index: super::field_index::FieldIndex,
     revision: u64,
     acceleration_channel: bool,
     magnetic_channel: bool,
-}
-fn bin(point: [f32; 2]) -> (i32, i32) {
-    (
-        (point[0] / BIN).floor() as i32,
-        (point[1] / BIN).floor() as i32,
-    )
 }
 impl Fields {
     pub fn sources(&self) -> &[RadialSource] {
@@ -96,13 +89,13 @@ impl Fields {
         self.compiled.len()
     }
     pub fn index_size(&self) -> (usize, usize) {
-        (self.bins.len(), self.bins.values().map(Vec::len).sum())
+        self.index.size()
     }
     pub fn candidate_count(&self, point: [f32; 2], response: FieldResponse) -> usize {
         if !self.may_affect(response) {
             return 0;
         }
-        self.bins.get(&bin(point)).map_or(0, Vec::len)
+        self.index.at(point).len()
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -138,22 +131,10 @@ impl Fields {
             compiled[index].strength += source.strength;
         }
         compiled.retain(|s| s.strength != 0.0);
-        let mut bins: HashMap<_, Vec<usize>> = HashMap::new();
-        let mut entries = 0;
-        for (index, source) in compiled.iter().enumerate() {
-            let lo = bin(source.position.map(|p| p - source.radius));
-            let hi = bin(source.position.map(|p| p + source.radius));
-            entries += ((hi.0 - lo.0 + 1) * (hi.1 - lo.1 + 1)) as usize;
-            ensure!(
-                entries <= MAX_ENTRIES,
-                "field spatial index budget exceeded"
-            );
-            for y in lo.1..=hi.1 {
-                for x in lo.0..=hi.0 {
-                    bins.entry((x, y)).or_default().push(index);
-                }
-            }
-        }
+        let index = super::field_index::FieldIndex::build(
+            compiled.iter().map(|s| (s.position, s.radius)),
+            MAX_ENTRIES,
+        )?;
         if self.sources != sources {
             self.acceleration_channel = sources
                 .iter()
@@ -163,7 +144,7 @@ impl Fields {
                 .any(|s| s.channel == Channel::Magnetic && s.strength != 0.0);
             self.sources = sources;
             self.compiled = compiled;
-            self.bins = bins;
+            self.index = index;
             self.revision = self.revision.wrapping_add(1);
         }
         Ok(())
@@ -179,8 +160,8 @@ impl Fields {
         if !self.may_affect(response) || !point.iter().all(|v| v.is_finite()) {
             return sum;
         }
-        if let Some(candidates) = self.bins.get(&bin(point)) {
-            for &i in candidates {
+        {
+            for &i in self.index.at(point) {
                 let a = self.compiled[i].sample(point, response, target);
                 sum[0] += a[0];
                 sum[1] += a[1];

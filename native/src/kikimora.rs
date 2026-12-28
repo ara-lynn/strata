@@ -1132,6 +1132,7 @@ impl Kikimoras {
                 let h = noise.hash(n, p[0] as i32);
                 if sparks.len() < 2048 {
                     sparks.push(crate::weapons::Spark {
+                        water_id: 0,
                         x: p[0],
                         y: p[1],
                         vx: push[0] * 0.25 + (h % 61) as f32 - 30.0,
@@ -1164,6 +1165,7 @@ impl Kikimoras {
             if (tick + e.id as u64).is_multiple_of(4) && sparks.len() < 2048 {
                 let h = noise.hash(e.id as i32, 3);
                 sparks.push(crate::weapons::Spark {
+                    water_id: 0,
                     x: e.position[0] + (h % 9) as f32 - 4.0,
                     y: e.position[1] + ((h >> 8) % 19) as f32,
                     vx: e.velocity[0] * 0.4 + ((h >> 16) % 71) as f32 - 35.0,

@@ -180,6 +180,8 @@ pub fn default_surface() -> SurfaceDef {
 #[serde(deny_unknown_fields)]
 pub struct WorldDef {
     #[serde(default)]
+    pub flow_sources: Vec<crate::engine::flows::FlowSource>,
+    #[serde(default)]
     pub field_sources: Vec<crate::engine::fields::RadialSource>,
     pub version: u32,
     pub generator: String,
@@ -439,6 +441,7 @@ impl GamePack {
         );
         ensure!(world.surface.valid(), "invalid biome surface profile");
         crate::engine::fields::Fields::default().replace(world.field_sources.clone())?;
+        crate::engine::flows::Flows::default().replace(world.flow_sources.clone())?;
         ensure!(
             world.snow_region[0] >= 0
                 && world.snow_region[0] < world.snow_region[1]

@@ -325,6 +325,7 @@ impl Forest {
                     ) / PX;
                     let point = b.position().transform_point(local) * PX;
                     sparks.push(Spark {
+                        water_id: 0,
                         x: point.x,
                         y: point.y,
                         vx: wind,

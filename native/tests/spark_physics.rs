@@ -18,6 +18,7 @@ fn world() -> World {
 }
 fn spark(x: f32, y: f32, vx: f32, vy: f32) -> Spark {
     Spark {
+        water_id: 0,
         x,
         y,
         vx,

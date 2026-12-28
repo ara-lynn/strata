@@ -81,8 +81,74 @@ pub fn run() -> Result<()> {
     }
     ensure!(bounces > 8, "not enough real impacts: {bounces}");
     ensure!(s.sparks.is_empty(), "sparks did not expire");
+    // A one-cell water film is crossed and exited during one bounced step.
+    // CPU water is deliberately erased after upload: only GPU contact can quench it.
+    let mut wet = Simulation::new(137);
+    wet.physics = Physics::new(20.0, 20.0);
+    wet.world = World::new(137);
+    wet.camera = [0.0; 2];
+    wet.free_camera = true;
+    wet.weather.enabled = false;
+    wet.map_metadata.far_plan.generated = true;
+    wet.map_metadata.far_plan.ground = Some(Default::default());
+    for y in 0..3 {
+        for x in 0..4 {
+            let mut c = wet.world.terrain.generate(x, y);
+            c.cells.fill(0);
+            c.background.fill(0);
+            c.water.fill(0.0);
+            for xx in 0..128 {
+                if y == 1 {
+                    c.cells[23 * 128 + xx] = 2;
+                    c.water[22 * 128 + xx] = 1.0;
+                }
+            }
+            wet.world.chunks.insert((x, y), c);
+        }
+    }
+    gpu.reset_world(0);
+    let base = capture::read_frame(&mut gpu, &mut wet, [100.0, 130.0])?;
+    wet.sparks.push(strata_native::weapons::Spark {
+        water_id: 0,
+        x: 90.5,
+        y: 150.5,
+        vx: 0.0,
+        vy: 0.0,
+        life: 1.0,
+        kind: 49,
+    });
+    let submerged = capture::read_frame(&mut gpu, &mut wet, [100.0, 130.0])?;
+    ensure!(
+        base == submerged,
+        "submerged spark still rendered its core/trail or bloom"
+    );
+    wet.sparks.clear();
+    for c in wet.world.chunks.values_mut() {
+        if c.water_on_gpu {
+            c.water.fill(0.0);
+        }
+    }
+    wet.sparks.push(strata_native::weapons::Spark {
+        water_id: 0,
+        x: 80.5,
+        y: 147.25,
+        vx: 0.0,
+        vy: 700.0,
+        life: 1.0,
+        kind: 49,
+    });
+    for _ in 0..5 {
+        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+        gpu.collect_environment(&mut wet)?;
+        wet.step(&Default::default(), [100.0, 130.0], 1.0 / 60.0);
+        gpu.advance_environment(&mut wet)?;
+    }
+    ensure!(
+        wet.sparks.iter().all(|s| s.kind != 49),
+        "GPU-owned thin water did not extinguish a swept spark"
+    );
     println!(
-        "GPU SPARK PASS: {} contacts · ballistic flight · rigid beam and terrain · glowing trails · finite settling/expiry",
+        "GPU SPARK PASS: {} contacts · ballistic flight · rigid beam and terrain · glowing trails · finite settling/expiry · GPU water quenching · submerged emission hidden",
         bounces
     );
     Ok(())

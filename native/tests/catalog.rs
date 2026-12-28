@@ -13,6 +13,25 @@ fn files() -> (MaterialFile, ObjectFile) {
     )
 }
 #[test]
+fn flow_response_is_validated_and_old_catalogs_default_to_no_coupling() {
+    let (mut m, o) = files();
+    m.materials[2].flow_response.linear_drag = 60.1;
+    assert!(parse(&m, &o).is_err());
+    m.materials[2].flow_response.linear_drag = -0.1;
+    assert!(parse(&m, &o).is_err());
+    let (m, o) = files();
+    let mut old = serde_json::to_value(m).unwrap();
+    for material in old["materials"].as_array_mut().unwrap() {
+        material.as_object_mut().unwrap().remove("flow_response");
+    }
+    let c = Catalog::parse(&old.to_string(), &serde_json::to_string(&o).unwrap()).unwrap();
+    assert!(
+        c.material_profiles()
+            .iter()
+            .all(|p| p.flow_response.linear_drag == 0.0)
+    );
+}
+#[test]
 fn glow_catalog_validates_bounds_and_preserves_old_files() {
     let (m, mut o) = files();
     o.presets[0].glow.radius = 17.0;

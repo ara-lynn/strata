@@ -55,6 +55,7 @@ pub struct Charge {
     pub y: f32,
 }
 pub struct Spark {
+    pub water_id: u32,
     pub x: f32,
     pub y: f32,
     pub vx: f32,

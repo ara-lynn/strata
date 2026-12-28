@@ -29,11 +29,28 @@ impl FieldResponse {
 pub struct ResponseMass {
     mass: f64,
     magnetic_mass: f64,
+    flow_mass: f64,
 }
 impl ResponseMass {
     pub fn add(&mut self, mass: f64, response: FieldResponse) {
         self.mass += mass;
         self.magnetic_mass += mass * f64::from(response.magnetic);
+    }
+    pub fn add_profile(&mut self, mass: f64, profile: &MaterialProfile) {
+        self.add(mass, profile.field_response);
+        self.flow_mass += mass * f64::from(profile.flow_response.linear_drag);
+    }
+    pub fn reference_mass(self) -> f64 {
+        self.mass
+    }
+    pub fn flow_response(self) -> super::flows::FlowResponse {
+        super::flows::FlowResponse {
+            linear_drag: if self.mass > 0.0 {
+                (self.flow_mass / self.mass).clamp(0.0, 60.0) as f32
+            } else {
+                0.0
+            },
+        }
     }
     pub fn response(self) -> FieldResponse {
         FieldResponse {
@@ -49,6 +66,7 @@ impl ResponseMass {
 /// Separate dense metadata table: do not widen legacy hot-loop material parameters.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MaterialProfile {
+    pub flow_response: super::flows::FlowResponse,
     pub phase: Phase,
     pub field_response: FieldResponse,
 }

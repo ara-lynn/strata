@@ -716,6 +716,9 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         let rgb=u32(grains[ii].data.w);let tint=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0;
         glow=vec4<f32>(display_to_linear(tint)*grains[ii].motion.z,grains[ii].motion.w%32.0);
     }
+    // Authoritative GPU water hides the hot core and emission in the current frame;
+    // asynchronous swept feedback removes its CPU state on a fixed simulation tick.
+    if material==49u {let at=vec2<i32>(floor(world));let fill=liquid(at);if fill>0.04&&world.y>=f32(at.y)+1.0-min(1.0,fill){glow=vec4<f32>(0,0,0,-1);leaf=255u;}}
     return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow,local,trail,select(1.0,0.32*smoothstep(0.0,0.15,grains[ii].data.w),is_bubble),size,select(0.0,grains[ii].data.w,material==21u));
 }
 // Actor-plane particles are hidden by actual opaque texels, not by the
@@ -762,6 +765,7 @@ fn facade_covers(world:vec2<i32>)->bool {
     return false;
 }
 @fragment fn particle_fragment(in:ParticleOut)->ScenePixel {
+    if in.leaf==255u {discard;}
     var color=in.color;var alpha=in.opacity;var emission=in.emission;
     let size=in.footprint;
     var local=in.local;

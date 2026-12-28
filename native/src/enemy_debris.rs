@@ -196,6 +196,7 @@ impl BloodTrails {
             }
             if (tick + t.id as u64).is_multiple_of(3) && sparks.len() < 2048 {
                 sparks.push(Spark {
+                    water_id: 0,
                     x: pos.x,
                     y: pos.y,
                     vx: v.x * 0.12 + (tick % 7) as f32 - 3.0,

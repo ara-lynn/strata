@@ -54,6 +54,7 @@ pub struct Grain {
     pub mat: u8,
 }
 pub struct Simulation {
+    pub spark_water: crate::spark_water::SparkWater,
     pub enemies: crate::kikimora::Kikimoras,
     pub blood_trails: crate::enemy_debris::BloodTrails,
     pub insects: crate::insects::Insects,
@@ -135,6 +136,7 @@ impl Simulation {
                 );
                 for n in 0..2 {
                     self.sparks.push(Spark {
+                        water_id: 0,
                         x: muzzle[0],
                         y: muzzle[1],
                         vx: dir[0] * (105.0 + n as f32 * 14.0),
@@ -487,6 +489,10 @@ impl Simulation {
             .fields
             .replace(crate::game_data::initial().world.field_sources.clone())
             .expect("validated initial field sources");
+        physics
+            .flows
+            .replace(crate::game_data::initial().world.flow_sources.clone())
+            .expect("validated initial flow sources");
         for object in &crate::game_data::initial().world.starter_objects {
             let (kind, x) = (object.kind, object.x);
             let size = kind.size();
@@ -497,6 +503,7 @@ impl Simulation {
             physics.spawn(kind, x as f32, floor - size[1] * 0.5 - 1.0);
         }
         Self {
+            spark_water: Default::default(),
             enemies: Default::default(),
             blood_trails: Default::default(),
             insects: Default::default(),
@@ -854,6 +861,7 @@ impl Simulation {
                 });
                 if mat == 11 {
                     self.sparks.push(Spark {
+                        water_id: 0,
                         x: x as f32,
                         y: y as f32 - 1.0,
                         vx: -direction * 8.0,
@@ -1218,6 +1226,7 @@ impl Simulation {
         );
         self.leaf_water
             .prepare(&self.grains, &self.sparks, self.camera, self.tick);
+        self.spark_water.begin(&mut self.sparks);
         for spark in &mut self.sparks {
             spark.life -= dt;
             if spark.kind == 14 {
@@ -1245,6 +1254,9 @@ impl Simulation {
                 spark.vx += (self.wind + curl * 14.0 - spark.vx) * dt * 2.0;
                 spark.vy += (10.0 + curl * 8.0 - spark.vy) * dt * 1.3;
             } else if spark.kind == 49 {
+                if spark.life <= 0.0 {
+                    continue;
+                }
                 if spark.x < self.camera[0] - 64.0
                     || spark.x > self.camera[0] + 464.0
                     || spark.y < self.camera[1] - 64.0
@@ -1253,7 +1265,14 @@ impl Simulation {
                     spark.life = 0.0;
                     continue;
                 }
-                crate::spark_physics::step(spark, &self.world, &contacts, self.wind, dt);
+                crate::spark_physics::step_with_water(
+                    spark,
+                    &self.world,
+                    &contacts,
+                    self.wind,
+                    dt,
+                    &mut self.spark_water,
+                );
                 continue;
             } else {
                 spark.vx += self.wind * dt * 0.7;
@@ -1317,6 +1336,14 @@ impl Simulation {
         let profiles = crate::catalog::get().material_profiles();
         let fields = &self.physics.fields;
         let has_fields = !fields.is_empty();
+        let flows = &self.physics.flows;
+        let flow_rates = if flows.is_empty() {
+            None
+        } else {
+            Some(std::array::from_fn::<_, 256, _>(|i| {
+                profiles[i].flow_response.linear_drag * dt
+            }))
+        };
         let mut i = 0;
         while i < self.grains.len() {
             let g = &mut self.grains[i];
@@ -1338,7 +1365,18 @@ impl Simulation {
             } else {
                 [0.0; 2]
             };
-            let field_active = field_acceleration[0].abs() + field_acceleration[1].abs() > 0.01;
+            let flow = if flow_rates.as_ref().is_some_and(|r| r[g.mat as usize] > 0.0) {
+                flows.sample([g.x, g.y], None)
+            } else {
+                Default::default()
+            };
+            let flow_delta = flow.delta_velocity(
+                [g.vx, g.vy],
+                flow_rates.as_ref().map_or(0.0, |r| r[g.mat as usize]),
+            );
+            let flow_active = flow_delta[0].abs() + flow_delta[1].abs() > 0.01;
+            let field_active =
+                field_acceleration[0].abs() + field_acceleration[1].abs() > 0.01 || flow_active;
             let random = |salt: i32| Noise(g.seed).hash(salt, 71) as f32 / u32::MAX as f32;
             if g.mat == 14
                 && !field_active
@@ -1404,6 +1442,13 @@ impl Simulation {
                     stamp
                         ^ u64::from(field_acceleration[0].to_bits()).rotate_left(17)
                         ^ u64::from(field_acceleration[1].to_bits()).rotate_left(39)
+                        ^ if flow_active {
+                            u64::from(flow.velocity[0].to_bits()).rotate_left(9)
+                                ^ u64::from(flow.velocity[1].to_bits()).rotate_left(31)
+                                ^ u64::from(flow.coverage.to_bits()).rotate_left(51)
+                        } else {
+                            0
+                        }
                 } else {
                     stamp
                 }
@@ -1448,6 +1493,11 @@ impl Simulation {
             if field_active {
                 g.vx += field_acceleration[0] * dt;
                 g.vy += field_acceleration[1] * dt;
+            }
+            if let Some(rates) = &flow_rates {
+                let delta = flow.delta_velocity([g.vx, g.vy], rates[g.mat as usize]);
+                g.vx += delta[0];
+                g.vy += delta[1];
             }
             if g.mat == 14 {
                 self.leaf_water

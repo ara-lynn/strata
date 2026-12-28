@@ -46,6 +46,9 @@
       "phase": "gas",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 0
       }
     },
     {
@@ -102,6 +105,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 1
       }
     },
     {
@@ -158,6 +164,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 1
       }
     },
     {
@@ -209,6 +218,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 10
       }
     },
     {
@@ -260,6 +272,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 3
       }
     },
     {
@@ -311,6 +326,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 6
       }
     },
     {
@@ -369,6 +387,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 3
       }
     },
     {
@@ -420,6 +441,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 3
       }
     },
     {
@@ -471,6 +495,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 12
       }
     },
     {
@@ -522,6 +549,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 1
       }
     },
     {
@@ -573,6 +603,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 6
       }
     },
     {
@@ -624,6 +657,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 50
       }
     },
     {
@@ -675,6 +711,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 6
       }
     },
     {
@@ -726,6 +765,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 2
       }
     },
     {
@@ -773,6 +815,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 50
       }
     },
     {
@@ -824,6 +869,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 12
       }
     },
     {
@@ -871,6 +919,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 0
       }
     },
     {
@@ -922,6 +973,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 10
       }
     },
     {
@@ -982,6 +1036,9 @@
       "phase": "liquid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 0
       }
     },
     {
@@ -1036,6 +1093,9 @@
       "phase": "liquid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 0
       }
     },
     {
@@ -1087,6 +1147,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 1.0
+      },
+      "flow_response": {
+        "linear_drag": 0.4
       }
     },
     {
@@ -1138,6 +1201,9 @@
       "phase": "solid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 12
       }
     },
     {
@@ -1185,6 +1251,9 @@
       "phase": "liquid",
       "field_response": {
         "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 0
       }
     }
   ],

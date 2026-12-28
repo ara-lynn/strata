@@ -129,5 +129,111 @@ pub fn run() -> Result<()> {
             checksum
         );
     }
+    flow_bench(&points)
+}
+
+fn flow_bench(points: &[[f32; 2]]) -> Result<()> {
+    use strata_native::engine::flows::{FlowSample, FlowSource, Flows};
+    for (name, sources) in [
+        ("empty", vec![]),
+        (
+            "128 distributed",
+            (0..128)
+                .map(|i| FlowSource {
+                    id: i + 1,
+                    position: [(i % 16) as f32 * 64.0, (i / 16) as f32 * 64.0],
+                    radius: 70.0,
+                    velocity: [120.0, -30.0],
+                    influence: 1.0,
+                    owner: None,
+                })
+                .collect(),
+        ),
+        (
+            "128 coincident",
+            (0..128)
+                .map(|i| FlowSource {
+                    id: i + 1,
+                    position: [500.0, 250.0],
+                    radius: 256.0,
+                    velocity: [120.0, (i % 3) as f32 * 20.0],
+                    influence: 1.0,
+                    owner: None,
+                })
+                .collect(),
+        ),
+    ] {
+        let mut flows = Flows::default();
+        flows.replace(sources)?;
+        let reference = |p: [f32; 2]| {
+            let mut sum = [0.0; 2];
+            let mut weight = 0.0;
+            for s in black_box(flows.sources()) {
+                let dx = p[0] - s.position[0];
+                let dy = p[1] - s.position[1];
+                let edge = 1.0 - (dx * dx + dy * dy) / (s.radius * s.radius);
+                if edge > 0.0 {
+                    let w = edge * edge * s.influence;
+                    weight += w;
+                    sum[0] += w * s.velocity[0];
+                    sum[1] += w * s.velocity[1];
+                }
+            }
+            if weight > 0.0 {
+                FlowSample {
+                    velocity: [sum[0] / weight, sum[1] / weight],
+                    coverage: weight.min(1.0),
+                }
+            } else {
+                FlowSample::default()
+            }
+        };
+        let mut max_error = 0.0f32;
+        for &p in points {
+            let a = flows.sample(p, None);
+            let b = reference(p);
+            for (x, y) in a
+                .velocity
+                .into_iter()
+                .chain([a.coverage])
+                .zip(b.velocity.into_iter().chain([b.coverage]))
+            {
+                let error = (x - y).abs();
+                max_error = max_error.max(error);
+                anyhow::ensure!(
+                    error <= 0.001 + y.abs() * 0.00001,
+                    "flow compilation differs from reference"
+                );
+            }
+        }
+        let mut indexed = Vec::new();
+        let mut full = Vec::new();
+        for _ in 0..9 {
+            let start = Instant::now();
+            for &p in points {
+                black_box(
+                    black_box(&flows)
+                        .sample(black_box(p), None)
+                        .delta_velocity([20.0, 0.0], 10.0 / 60.0),
+                );
+            }
+            indexed.push(start.elapsed().as_secs_f64() * 1000.0);
+            let start = Instant::now();
+            for &p in points {
+                black_box(reference(black_box(p)).delta_velocity([20.0, 0.0], 10.0 / 60.0));
+            }
+            full.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        indexed.sort_by(f64::total_cmp);
+        full.sort_by(f64::total_cmp);
+        println!(
+            "FLOW {name}: {} queries + drag; median {:.3} ms / full scan {:.3} ms; kernels {}; max error {:.6}",
+            points.len(),
+            indexed[4],
+            full[4],
+            flows.compiled_count(),
+            max_error
+        );
+    }
     Ok(())
 }

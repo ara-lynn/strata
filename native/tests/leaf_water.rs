@@ -133,6 +133,7 @@ fn short_lived_wind_leaf_becomes_a_persistent_leaf_when_it_reaches_water() {
     s.free_camera = true;
     s.weather.enabled = false;
     s.sparks.push(Spark {
+        water_id: 0,
         x: 150.5,
         y: 149.2,
         vx: 0.0,
