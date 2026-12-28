@@ -235,3 +235,33 @@ fn lava_motion_profile_rejects_invalid_support_and_accepts_legacy_profiles() {
         .motion = None;
     assert!(parse(&m, &o).is_ok());
 }
+
+#[test]
+fn phases_and_field_response_are_compiled_and_old_catalogs_remain_valid() {
+    use strata_native::engine::material::Phase;
+    let (mut m, mut o) = files();
+    let c = parse(&m, &o).unwrap();
+    assert_eq!(c.material_profile(0).phase, Phase::Gas);
+    assert_eq!(c.material_profile(18).phase, Phase::Liquid);
+    assert_eq!(c.material_profile(2).phase, Phase::Solid);
+    assert_eq!(c.material_profile(255).phase, Phase::Liquid);
+    assert_eq!(c.material_profile(20).field_response.magnetic, 1.0);
+    for d in &mut m.materials {
+        d.phase = None;
+        d.field_response = Default::default();
+    }
+    for b in &mut o.bodies {
+        b.material = None;
+    }
+    let c = parse(&m, &o).unwrap();
+    assert_eq!(c.material_profile(18).phase, Phase::Liquid);
+    assert_eq!(
+        c.body(strata_native::physics::BodyKind::Crate).material,
+        Some(8)
+    );
+    m.materials[2].field_response.magnetic = -1.0;
+    assert!(parse(&m, &o).is_err());
+    m.materials[2].field_response.magnetic = 0.0;
+    o.bodies[0].material = Some(222);
+    assert!(parse(&m, &o).is_err());
+}

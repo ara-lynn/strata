@@ -483,6 +483,10 @@ impl Simulation {
             - 19.0;
         world.bootstrap(start, y as i32);
         let mut physics = Physics::new(start as f32, y);
+        physics
+            .fields
+            .replace(crate::game_data::initial().world.field_sources.clone())
+            .expect("validated initial field sources");
         for object in &crate::game_data::initial().world.starter_objects {
             let (kind, x) = (object.kind, object.x);
             let size = kind.size();
@@ -1310,6 +1314,9 @@ impl Simulation {
         );
         let rates = crate::particle_rates::ParticleRates::new(dt);
         let material_table = crate::catalog::get().material_table();
+        let profiles = crate::catalog::get().material_profiles();
+        let fields = &self.physics.fields;
+        let has_fields = !fields.is_empty();
         let mut i = 0;
         while i < self.grains.len() {
             let g = &mut self.grains[i];
@@ -1326,8 +1333,15 @@ impl Simulation {
                     .hash((g.x * 17.0) as i32 ^ i as i32, (g.y * 31.0) as i32)
                     .max(1);
             }
+            let field_acceleration = if has_fields {
+                fields.acceleration([g.x, g.y], profiles[g.mat as usize].field_response, None)
+            } else {
+                [0.0; 2]
+            };
+            let field_active = field_acceleration[0].abs() + field_acceleration[1].abs() > 0.01;
             let random = |salt: i32| Noise(g.seed).hash(salt, 71) as f32 / u32::MAX as f32;
             if g.mat == 14
+                && !field_active
                 && !self.leaf_water.is_wet(g, &self.world, self.tick)
                 && g.vx.abs() < 0.2
                 && g.vy.abs() < 0.2
@@ -1385,9 +1399,18 @@ impl Simulation {
                 } else {
                     0
                 };
+            let load_stamp = |stamp: u64| {
+                if field_active {
+                    stamp
+                        ^ u64::from(field_acceleration[0].to_bits()).rotate_left(17)
+                        ^ u64::from(field_acceleration[1].to_bits()).rotate_left(39)
+                } else {
+                    stamp
+                }
+            };
             if self.grain_rest.resting(
                 g,
-                stamp,
+                load_stamp(stamp),
                 (!self.free_camera).then_some(&self.player),
                 self.wind,
                 self.tick,
@@ -1422,6 +1445,10 @@ impl Simulation {
             }
             g.vx += (air - g.vx) * rates.air(g.mat, leaf_drag);
             g.vy = (g.vy + acceleration * dt).min(terminal);
+            if field_active {
+                g.vx += field_acceleration[0] * dt;
+                g.vy += field_acceleration[1] * dt;
+            }
             if g.mat == 14 {
                 self.leaf_water
                     .apply(g, &self.world, self.wind, self.tick, dt);
@@ -1510,7 +1537,7 @@ impl Simulation {
                 } else {
                     stamp
                 };
-                self.grain_rest.observe(g, stamp, self.tick);
+                self.grain_rest.observe(g, load_stamp(stamp), self.tick);
             }
             if deposited {
                 // Deposition reaches at most five cells from this particle. Include

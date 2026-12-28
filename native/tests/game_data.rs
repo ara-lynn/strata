@@ -243,3 +243,29 @@ fn appearance_updates_are_validated_and_require_a_restart() {
     watcher.request();
     assert!(matches!(wait(&watcher), Event::Failed(_)));
 }
+
+#[test]
+fn field_sources_are_validated_before_start_and_require_restart() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "world.json", |v| {
+        v["field_sources"] = serde_json::json!([{
+            "id":1,"position":[200.0,120.0],"radius":90.0,"core_radius":5.0,"strength":1200.0,"channel":"magnetic"
+        }])
+    });
+    assert!(matches!(wait(&watcher), Event::RestartRequired));
+    assert_eq!(
+        GamePack::load(Some(dir.path()), None)
+            .unwrap()
+            .world
+            .field_sources
+            .len(),
+        1
+    );
+    edit(dir.path(), "world.json", |v| {
+        v["field_sources"][0]["radius"] = (-1).into()
+    });
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}

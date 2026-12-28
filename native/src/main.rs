@@ -16,6 +16,7 @@ mod environment;
 mod fallen_checks;
 mod far_checks;
 mod far_layer;
+mod field_bench;
 mod flora_checks;
 mod fracture_checks;
 mod frame_bench;
@@ -1284,6 +1285,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--snow-load-bench") {
         return snow_load_checks::run();
+    }
+    if std::env::args().any(|a| a == "--field-bench") {
+        return field_bench::run();
     }
     if std::env::args().any(|a| a == "--frame-bench") {
         return frame_bench::run();

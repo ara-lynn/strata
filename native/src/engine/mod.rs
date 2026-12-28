@@ -4,3 +4,6 @@ pub mod region_cache;
 pub mod terrain_mesh;
 
 pub mod fs_events;
+
+pub mod fields;
+pub mod material;

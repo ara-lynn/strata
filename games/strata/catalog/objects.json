@@ -7,7 +7,8 @@
         16,
         16
       ],
-      "density": 18
+      "density": 18,
+      "material": 8
     },
     {
       "kind": "Rock",
@@ -15,7 +16,8 @@
         13,
         13
       ],
-      "density": 81
+      "density": 81,
+      "material": 2
     },
     {
       "kind": "Beam",
@@ -23,7 +25,8 @@
         48,
         6
       ],
-      "density": 18
+      "density": 18,
+      "material": 8
     },
     {
       "kind": "WoodFragment",
@@ -31,7 +34,8 @@
         8,
         8
       ],
-      "density": 18
+      "density": 18,
+      "material": 8
     },
     {
       "kind": "TerrainChunk",
@@ -39,7 +43,8 @@
         16,
         16
       ],
-      "density": 81
+      "density": 81,
+      "material": 2
     },
     {
       "kind": "Tree",
@@ -47,7 +52,8 @@
         32,
         128
       ],
-      "density": 18
+      "density": 18,
+      "material": 8
     },
     {
       "kind": "Stalactite",
@@ -55,7 +61,8 @@
         10,
         24
       ],
-      "density": 81
+      "density": 81,
+      "material": 2
     },
     {
       "kind": "Outcrop",
@@ -63,7 +70,8 @@
         40,
         28
       ],
-      "density": 81
+      "density": 81,
+      "material": 2
     },
     {
       "kind": "StoneFragment",
@@ -71,7 +79,8 @@
         12,
         12
       ],
-      "density": 81
+      "density": 81,
+      "material": 2
     }
   ],
   "presets": [

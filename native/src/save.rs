@@ -117,6 +117,8 @@ pub(crate) struct SavedChunk {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    field_sources: Vec<crate::engine::fields::RadialSource>,
     #[serde(default = "legacy_game_id")]
     game_id: String,
     #[serde(default = "crate::game_data::default_surface")]
@@ -242,6 +244,7 @@ impl Snapshot {
             hp: s.hp,
             breath: s.breath,
             night: s.night,
+            field_sources: s.physics.fields.sources().to_vec(),
             wind: s.wind,
             weapon: s.weapon,
             chunks: Vec::new(),
@@ -494,6 +497,7 @@ impl Snapshot {
         s.hp = self.hp;
         s.breath = self.breath;
         s.night = self.night;
+        s.physics.restore_field_sources(self.field_sources)?;
         s.wind = self.wind;
         s.weapon = self.weapon;
         s.grains = self.grains;

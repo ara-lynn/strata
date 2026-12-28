@@ -121,6 +121,10 @@ pub struct SavedProp {
     pub fracture_cooldown: f32,
 }
 pub struct Prop {
+    field_composition: crate::engine::material::ResponseMass,
+    last_field_acceleration: [f32; 2],
+    last_field_revision: u64,
+    last_field_position: [f32; 2],
     pub glow: crate::glow::Glow,
     pub wood_damage: Vec<[u16; 2]>,
     pub physics_enabled: bool,
@@ -191,6 +195,8 @@ struct SnowBody {
     colliders: Vec<ColliderHandle>,
 }
 pub struct Physics {
+    pub fields: crate::engine::fields::Fields,
+    fields_applied_revision: u64,
     pub scene: PhysicsWorld,
     pub props: Vec<Prop>,
     dormant: crate::shared_map::SharedMap<crate::world::Key, Vec<SavedProp>>,
@@ -485,6 +491,16 @@ impl Physics {
         prop.flex = p.flex;
         prop.foliage = p.foliage;
         if let Some(r) = circle_mask {
+            prop.field_composition = Default::default();
+            for &mat in &r.cells {
+                if mat != 0 {
+                    let m = crate::catalog::get().material(mat);
+                    prop.field_composition.add(
+                        f64::from(m.density),
+                        crate::catalog::get().material_profile(mat).field_response,
+                    );
+                }
+            }
             prop.raster = Some(r);
         }
         let b = &mut self.scene.bodies[prop.handle];
@@ -738,7 +754,24 @@ impl Physics {
                     budget -= 1;
                     let leaf_color = r.colors.get(i).copied().unwrap_or(0);
                     let covered = r.cells[i] == 15;
+                    let old = crate::catalog::get().material(r.cells[i]);
+                    p.field_composition.add(
+                        -f64::from(old.density),
+                        crate::catalog::get()
+                            .material_profile(r.cells[i])
+                            .field_response,
+                    );
                     r.cells[i] = if r.cells[i] == 15 { 8 } else { 0 };
+                    if r.cells[i] != 0 {
+                        let new = crate::catalog::get().material(r.cells[i]);
+                        p.field_composition.add(
+                            f64::from(new.density),
+                            crate::catalog::get()
+                                .material_profile(r.cells[i])
+                                .field_response,
+                        );
+                    }
+                    p.last_field_revision = u64::MAX;
                     if covered && !r.colors.is_empty() {
                         r.colors[i] = crate::tree_art::inferred_bark_palette(r, xx, yy, id, bark);
                     }
@@ -1043,6 +1076,12 @@ impl Physics {
                     if x >= 0 && y >= 0 && (x as usize) < r.width && (y as usize) < r.height {
                         let i = y as usize * r.width + x as usize;
                         if r.cells[i] == 14 {
+                            let m = crate::catalog::get().material(14);
+                            p.field_composition.add(
+                                -f64::from(m.density),
+                                crate::catalog::get().material_profile(14).field_response,
+                            );
+                            p.last_field_revision = u64::MAX;
                             r.cells[i] = 0;
                             leaves += 1;
                         } else if matches!(r.cells[i], 8 | 15 | 20) {
@@ -1787,7 +1826,15 @@ impl Physics {
             }
             previous = current;
         }
+        let mut field_composition = crate::engine::material::ResponseMass::default();
+        let materials = crate::catalog::get().material_table();
+        let profiles = crate::catalog::get().material_profiles();
         for (x, y, w, h, mat, actor) in rects {
+            let m = materials[mat as usize];
+            field_composition.add(
+                (w * h) as f64 * f64::from(m.density),
+                profiles[mat as usize].field_response,
+            );
             self.scene.insert_collider(
                 ColliderBuilder::cuboid(w as f32 * 0.5 / PX, h as f32 * 0.5 / PX)
                     .translation(Vector::new(
@@ -1814,6 +1861,10 @@ impl Physics {
         let id = self.next_id;
         self.next_id += 1;
         self.props.push(Prop {
+            field_composition,
+            last_field_acceleration: [0.0; 2],
+            last_field_revision: u64::MAX,
+            last_field_position: [0.0; 2],
             glow: Default::default(),
             wood_damage: Vec::new(),
             physics_enabled: true,
@@ -1972,6 +2023,8 @@ impl Physics {
         );
         scene.bodies[player].recompute_mass_properties_from_colliders(&scene.colliders);
         Self {
+            fields: Default::default(),
+            fields_applied_revision: 0,
             scene,
             props: Vec::new(),
             dormant: Default::default(),
@@ -2077,7 +2130,21 @@ impl Physics {
         self.scene.bodies[handle].recompute_mass_properties_from_colliders(&self.scene.colliders);
         let id = self.next_id;
         self.next_id += 1;
+        let m = crate::catalog::get().material_profile(if raster.is_some() {
+            2
+        } else {
+            crate::catalog::get()
+                .body(kind)
+                .material
+                .expect("validated body material")
+        });
+        let mut field_composition = crate::engine::material::ResponseMass::default();
+        field_composition.add(1.0, m.field_response);
         self.props.push(Prop {
+            field_composition,
+            last_field_acceleration: [0.0; 2],
+            last_field_revision: u64::MAX,
+            last_field_position: [0.0; 2],
             glow: Default::default(),
             wood_damage: Vec::new(),
             physics_enabled: true,
@@ -2609,6 +2676,7 @@ impl Physics {
                 b.add_torque(torque, wake);
             }
         }
+        self.apply_fields();
         self.scene.step();
         if !free_camera {
             let b = &self.scene.bodies[self.player];
@@ -2620,6 +2688,60 @@ impl Physics {
             player.vy = v.y;
             player.grounded = grounded && v.y >= -5.0;
         }
+    }
+    /// Restore derived load caches without replaying a source change on saved sleeping bodies.
+    pub fn restore_field_sources(
+        &mut self,
+        sources: Vec<crate::engine::fields::RadialSource>,
+    ) -> anyhow::Result<()> {
+        self.fields.replace(sources)?;
+        for p in &mut self.props {
+            let b = &self.scene.bodies[p.handle];
+            let t = b.center_of_mass() * PX;
+            p.last_field_acceleration =
+                self.fields
+                    .acceleration([t.x, t.y], p.field_composition.response(), Some(p.id));
+            p.last_field_position = [t.x, t.y];
+            p.last_field_revision = self.fields.revision();
+        }
+        Ok(())
+    }
+    /// Initial centre-of-mass field adapter. No raster scan or game identity in the field solver.
+    /// Legacy body density/mass is retained; material selects only field coupling.
+    fn apply_fields(&mut self) {
+        if self.fields.is_empty() && self.fields_applied_revision == self.fields.revision() {
+            return;
+        }
+        for p in &mut self.props {
+            let b = &mut self.scene.bodies[p.handle];
+            if !p.physics_enabled || p.passable || !b.is_enabled() || !b.is_dynamic() {
+                continue;
+            }
+            let t = b.center_of_mass() * PX;
+            let a = if b.is_sleeping()
+                && p.last_field_revision == self.fields.revision()
+                && p.last_field_position == [t.x, t.y]
+            {
+                p.last_field_acceleration
+            } else {
+                self.fields
+                    .acceleration([t.x, t.y], p.field_composition.response(), Some(p.id))
+            };
+            let changed = (a[0] - p.last_field_acceleration[0]).abs()
+                + (a[1] - p.last_field_acceleration[1]).abs()
+                > 0.01;
+            // An unchanging supported load may sleep; adding/removing/changing a load wakes it.
+            if changed && b.is_sleeping() {
+                b.wake_up(true);
+            }
+            if a != [0.0; 2] {
+                b.add_force(Vector::new(a[0], a[1]) * (b.mass() / PX), false);
+            }
+            p.last_field_acceleration = a;
+            p.last_field_revision = self.fields.revision();
+            p.last_field_position = [t.x, t.y];
+        }
+        self.fields_applied_revision = self.fields.revision();
     }
     pub fn instances(&self, camera: [f32; 2]) -> Vec<BodyInstance> {
         self.render_data(camera).0

@@ -42,6 +42,10 @@
       "spark_contact": {
         "restitution": 0.48,
         "tangent_retention": 0.82
+      },
+      "phase": "gas",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -94,6 +98,10 @@
         "contrast": 0.42,
         "scale": 0.125,
         "coverage": 0.62
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -146,6 +154,10 @@
         "contrast": 0.42,
         "scale": 0.125,
         "coverage": 0.62
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -193,6 +205,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -240,6 +256,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -287,6 +307,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -341,6 +365,10 @@
         "coverage": 0.72,
         "max_size": 3,
         "cluster_threshold": 0.2
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -388,6 +416,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -435,6 +467,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -482,6 +518,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -529,6 +569,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -576,6 +620,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -623,6 +671,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -670,6 +722,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -713,6 +769,10 @@
       "spark_contact": {
         "restitution": 0.18,
         "tangent_retention": 0.65
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -760,6 +820,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -803,6 +867,10 @@
       "spark_contact": {
         "restitution": 0.48,
         "tangent_retention": 0.82
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -850,6 +918,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -906,6 +978,10 @@
           "support": 0.9,
           "actor_speed": 0.25
         }
+      },
+      "phase": "liquid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -956,6 +1032,10 @@
         "spread_interval": 1,
         "spread_distance": 128,
         "reaction_interval": 8
+      },
+      "phase": "liquid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -1003,6 +1083,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 1.0
       }
     },
     {
@@ -1050,6 +1134,10 @@
       "blast_residue": {
         "numerator": 2,
         "denominator": 3
+      },
+      "phase": "solid",
+      "field_response": {
+        "magnetic": 0.0
       }
     },
     {
@@ -1093,6 +1181,10 @@
       "spark_contact": {
         "restitution": 0.48,
         "tangent_retention": 0.82
+      },
+      "phase": "liquid",
+      "field_response": {
+        "magnetic": 0.0
       }
     }
   ],

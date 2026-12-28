@@ -16,6 +16,10 @@ static CATALOG: OnceLock<Catalog> = OnceLock::new();
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
     #[serde(default)]
+    pub phase: Option<crate::engine::material::Phase>,
+    #[serde(default)]
+    pub field_response: crate::engine::material::FieldResponse,
+    #[serde(default)]
     pub cut_texture: crate::cut_texture::CutTexture,
     #[serde(default)]
     pub liquid: Option<crate::reactive_liquids::LiquidParams>,
@@ -63,6 +67,8 @@ pub struct MaterialParams {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BodyDef {
+    #[serde(default)]
+    pub material: Option<u8>,
     pub kind: BodyKind,
     pub size: [f32; 2],
     pub density: f32,
@@ -135,6 +141,7 @@ pub struct Catalog {
     pub palette: Vec<u8>,
     pub presets: Vec<ObjectPreset>,
     params: [MaterialParams; 256],
+    profiles: [crate::engine::material::MaterialProfile; 256],
     bodies: Vec<BodyDef>,
     pub fire_glow: crate::glow::Glow,
 }
@@ -151,6 +158,22 @@ impl Catalog {
     pub fn parse(materials: &str, objects: &str) -> Result<Self> {
         let mut m: MaterialFile = serde_json::from_str(materials).context("materials.json")?;
         let mut o: ObjectFile = serde_json::from_str(objects).context("objects.json")?;
+        let shipped: ObjectFile = serde_json::from_str(OBJECTS_JSON)?;
+        for body in &mut o.bodies {
+            if body.material.is_none() {
+                body.material = shipped
+                    .bodies
+                    .iter()
+                    .find(|b| b.kind == body.kind)
+                    .and_then(|b| b.material);
+            }
+            ensure!(
+                body.material.is_some_and(|id| id != 0
+                    && id != 255
+                    && m.materials.iter().any(|v| v.id == id)),
+                "invalid body material"
+            );
+        }
         ensure!(
             m.version == 1 && o.version == 1,
             "unsupported catalog version"
@@ -221,9 +244,20 @@ impl Catalog {
             acceleration: [1150.0, 0.0],
             terminal_speed: [600.0, 0.0],
         });
+        let mut profiles = [crate::engine::material::MaterialProfile::default(); 256];
         // Keys also form part of the save-format contract; reordering JSON is safe.
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
+            ensure!(
+                d.field_response.valid(),
+                "invalid field response for {}",
+                d.key
+            );
+            let fallback = original.materials.iter().find(|v| v.id == d.id);
+            let phase = d
+                .phase
+                .or_else(|| fallback.and_then(|v| v.phase))
+                .unwrap_or_default();
             ensure!(d.cut_texture.valid(), "invalid cut texture for {}", d.key);
             ensure!(
                 d.blast_residue.valid(),
@@ -284,6 +318,10 @@ impl Catalog {
                 "invalid liquid parameters for {}",
                 d.key
             );
+            profiles[d.id as usize] = crate::engine::material::MaterialProfile {
+                phase,
+                field_response: d.field_response,
+            };
             params[d.id as usize] = MaterialParams {
                 liquid: d.liquid,
                 spark_contact: d
@@ -390,6 +428,7 @@ impl Catalog {
             palette: m.editor_palette,
             presets: o.presets,
             params,
+            profiles,
             bodies: o.bodies,
             fire_glow: o.fire_glow,
             insects: o.insects,
@@ -409,6 +448,14 @@ impl Catalog {
             &std::fs::read_to_string(dir.join("objects.json")).context("read objects.json")?,
         )
         .with_context(|| format!("catalog {}", dir.display()))
+    }
+    #[inline]
+    pub fn material_profile(&self, id: u8) -> &crate::engine::material::MaterialProfile {
+        &self.profiles[id as usize]
+    }
+    #[inline]
+    pub fn material_profiles(&self) -> &[crate::engine::material::MaterialProfile; 256] {
+        &self.profiles
     }
     #[inline]
     pub fn material(&self, id: u8) -> &MaterialParams {
