@@ -11,8 +11,9 @@ fn validate(source: String) {
 #[test]
 fn water_shader_is_valid() {
     validate(format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         include_str!("../src/body-common.wgsl"),
+        include_str!("../src/engine/flow-response.wgsl"),
         include_str!("../src/water.wgsl")
     ));
 }
@@ -34,7 +35,11 @@ fn presentation_shader_is_valid() {
 }
 #[test]
 fn gas_shader_is_valid() {
-    validate(include_str!("../src/gas.wgsl").into());
+    validate(format!(
+        "{}\n{}",
+        include_str!("../src/engine/flow-response.wgsl"),
+        include_str!("../src/gas.wgsl")
+    ));
 }
 #[test]
 fn flow_shader_is_valid() {

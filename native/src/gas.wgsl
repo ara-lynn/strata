@@ -1,4 +1,4 @@
-struct Params {origins:vec4<i32>, time:vec4<f32>, wind:vec4<f32>};
+struct Params {origins:vec4<i32>, time:vec4<f32>, wind:vec4<f32>,flow:vec4<i32>};
 struct Source {position:vec4<f32>,flow:vec4<f32>};
 @group(0) @binding(0) var<storage,read> previous:array<vec4<f32>>;
 @group(0) @binding(1) var<storage,read_write> next:array<vec4<f32>>;
@@ -31,12 +31,10 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
     var velocity=current.zw+vec2<f32>(p.wind.x,-12.0-max(0.0,current.y)*24.0)+curl*7.0;
     velocity=clamp(velocity,vec2<f32>(-240),vec2<f32>(240));
     var flow_delta=vec2<f32>(0);
-    if dt>0.0 && (p.wind.z>0.0||p.wind.w>0.0) {
+    if dt>0.0 && (p.wind.z>0.0||p.wind.w>0.0) && all(world>=p.flow.xy)&&all(world<p.flow.xy+vec2<i32>(512)) {
         let field=textureLoad(local_flow,world&vec2<i32>(511),0);
         let rate=mix(p.wind.z,p.wind.w,smoothstep(0.05,0.5,current.y));
-        let strength=rate*dt*field.z;let blend=strength/(1.0+strength);
-        let moved=clamp(velocity+(field.xy-velocity)*blend,vec2<f32>(-240),vec2<f32>(240));
-        flow_delta=moved-velocity;velocity=moved;
+        flow_delta=flow_delta_velocity(velocity,field.xyz,rate*dt,240.0);velocity+=flow_delta;
     }
     var origin=old-velocity*dt;
     for(var n=1;n<=4;n++){let point=vec2<i32>(vec2<f32>(world)-velocity*dt*f32(n)/4.0);if blocked(point){origin=old;break;}}

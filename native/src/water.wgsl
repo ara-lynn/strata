@@ -1,7 +1,7 @@
 // Integer volume: exactly 4096 units per cell. Every exchange is a subtraction
 // from one cell and the identical addition to its partner. Disjoint pairs and
 // separate passes avoid atomics, races and the checkerboard update artefact.
-struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32>, actor:vec4<f32> };
+struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32>, actor:vec4<f32>,flow:vec4<f32> };
 @group(0) @binding(0) var<storage,read_write> water:array<u32>;
 @group(0) @binding(1) var materials:texture_2d<u32>;
 @group(0) @binding(2) var<uniform> p:Params;
@@ -11,6 +11,7 @@ struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32>, actor:vec4<f32>
 @group(0) @binding(6) var<storage,read_write> dynamic_mask:array<u32>;
 @group(0) @binding(7) var<storage,read> rigids:array<Rigid>;
 @group(0) @binding(8) var<storage,read_write> hydro:array<vec4<f32>>;
+@group(0) @binding(10) var local_flow:texture_2d<f32>;
 const UNIT:u32=4096u;
 const MAX_PRESSURE:u32=UNIT*8u;
 fn slot(pos:vec2<i32>)->u32 {let c=(pos/128)%8;return u32(c.y*8+c.x);}
@@ -27,6 +28,19 @@ fn old_velocity(pos:vec2<i32>)->vec2<f32>{if !valid(pos){return vec2<f32>(0);}le
 fn transport_momentum(ia:u32,ib:u32,va:u32,vb:u32,transfer:i32){
  if transfer>0{let amount=f32(transfer);let v=(velocity(ib)*f32(vb)+velocity(ia)*amount)/max(1.0,f32(vb)+amount);water[FIELD+ib]=bitcast<u32>(v.x);water[FIELD*2u+ib]=bitcast<u32>(v.y);}
  else if transfer<0{let amount=f32(-transfer);let v=(velocity(ia)*f32(va)+velocity(ib)*amount)/max(1.0,f32(va)+amount);water[FIELD+ia]=bitcast<u32>(v.x);water[FIELD*2u+ia]=bitcast<u32>(v.y);}
+}
+// One invocation owns one velocity pair. Integer volume and wave fields are untouched.
+@compute @workgroup_size(8,8)
+fn flow_drive(@builtin(global_invocation_id) id:vec3<u32>) {
+    let pos=p.rect.xy+vec2<i32>(id.xy);
+    if any(pos>=p.rect.zw)||!valid(pos){return;}
+    let ii=index(pos);if water[ii]==0u||solid(pos){return;}
+    let origin=vec2<i32>(p.flow.xy);
+    if any(pos<origin)||any(pos>=origin+vec2<i32>(512)){return;}
+    let field=textureLoad(local_flow,pos&vec2<i32>(511),0);
+    let v=velocity(ii);
+    let dv=flow_delta_velocity(v,field.xyz,p.flow.z/60.0,240.0);
+    if any(dv!=vec2<f32>(0)) {let next=v+dv;water[FIELD+ii]=bitcast<u32>(next.x);water[FIELD*2u+ii]=bitcast<u32>(next.y);}
 }
 @compute @workgroup_size(8,8)
 fn stamp(@builtin(global_invocation_id) id:vec3<u32>) {

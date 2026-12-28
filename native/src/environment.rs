@@ -21,8 +21,8 @@ impl GpuEnvironment {
         bodies: &wgpu::Buffer,
         pixels: &wgpu::Buffer,
     ) -> Self {
-        let water = GpuWater::new(device, atlas, bodies, pixels);
         let flows = strata_native::engine::gpu_flows::GpuFlows::new(device);
+        let water = GpuWater::new(device, atlas, bodies, pixels, &flows.texture);
         let gas = GpuGas::new(device, atlas, &water, &flows.texture);
         Self {
             flows,
@@ -131,26 +131,36 @@ impl GpuEnvironment {
                 self.water.sync_slot(device, queue, &mut sim.world, (x, y));
             }
         }
+        let response = &strata_native::game_data::initial().world.gas_flow;
+        let water_drag = strata_native::catalog::get()
+            .material_profile(255)
+            .flow_response
+            .linear_drag;
+        // Cover the complete water rectangle and visible scene with the shared atlas.
+        let origin = sim.camera.map(|v| (v as i32 - 16).div_euclid(64) * 64);
+        if response.smoke.linear_drag > 0.0 || response.flame.linear_drag > 0.0 || water_drag > 0.0
+        {
+            self.flows.prepare(queue, &sim.physics.flows, origin);
+        } else {
+            self.flows.reset();
+        }
         self.water.prepare(
             queue,
             sim.camera,
             sim.tick,
             &mut sim.water_pours,
             bodies,
-            (!sim.free_camera).then_some([
-                sim.player.x,
-                sim.player.y + 9.5,
-                sim.player.vx,
-                sim.player.vy,
-            ]),
+            crate::water::WaterForcing {
+                player: (!sim.free_camera).then_some([
+                    sim.player.x,
+                    sim.player.y + 9.5,
+                    sim.player.vx,
+                    sim.player.vy,
+                ]),
+                flow_origin: origin,
+                flow_drag: if self.flows.active { water_drag } else { 0.0 },
+            },
         );
-        let response = &strata_native::game_data::initial().world.gas_flow;
-        if response.smoke.linear_drag > 0.0 || response.flame.linear_drag > 0.0 {
-            let origin = sim.camera.map(|v| (v as i32 - 56).div_euclid(64) * 64);
-            self.flows.prepare(queue, &sim.physics.flows, origin);
-        } else {
-            self.flows.reset();
-        }
         self.gas.prepare(
             queue,
             sim.camera,
@@ -166,22 +176,25 @@ impl GpuEnvironment {
                 &sim.enemies.probes,
                 &sim.spark_water.probes,
             ],
-            if self.flows.active {
-                [
-                    sim.wind,
-                    0.0,
-                    response.smoke.linear_drag,
-                    response.flame.linear_drag,
-                ]
-            } else {
-                [sim.wind, 0.0, 0.0, 0.0]
-            },
+            (
+                if self.flows.active {
+                    [
+                        sim.wind,
+                        0.0,
+                        response.smoke.linear_drag,
+                        response.flame.linear_drag,
+                    ]
+                } else {
+                    [sim.wind, 0.0, 0.0, 0.0]
+                },
+                origin,
+            ),
         );
     }
     pub fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.water.encode(&mut encoder);
         self.flows.encode(&mut encoder);
+        self.water.encode(&mut encoder);
         self.gas.encode(&mut encoder);
         queue.submit([encoder.finish()]);
         self.water.request_feedback(device, queue);

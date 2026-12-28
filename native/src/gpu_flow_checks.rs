@@ -147,13 +147,30 @@ fn transport(
     repeats: bool,
     seed: bool,
 ) -> Result<(Vec<u8>, f32)> {
+    transport_domain(gpu, active, heat, repeats, seed, false)
+}
+fn transport_domain(
+    gpu: &mut Renderer,
+    active: bool,
+    heat: f32,
+    repeats: bool,
+    seed: bool,
+    domain: bool,
+) -> Result<(Vec<u8>, f32)> {
     let mut s = scene();
+    if domain {
+        s.camera = [104.0, 64.0];
+    }
     gpu.reset_world(0);
     if active {
         s.physics.flows.replace(vec![FlowSource {
             id: 1,
-            position: [200.0, 180.0],
-            radius: 160.0,
+            position: if domain {
+                [556.0, 180.0]
+            } else {
+                [200.0, 180.0]
+            },
+            radius: if domain { 24.0 } else { 160.0 },
             velocity: [140.0, 0.0],
             influence: 1.0,
             owner: None,
@@ -161,9 +178,10 @@ fn transport(
     }
     let mut field = vec![[0.0f32; 4]; 512 * 512];
     if seed {
+        let centre = if domain { 40 } else { 200 };
         for y in 170..190 {
-            for x in 190..210 {
-                let r = ((x as f32 - 200.0).hypot(y as f32 - 180.0) / 10.0).min(1.0);
+            for x in centre - 10..centre + 10 {
+                let r = ((x as f32 - centre as f32).hypot(y as f32 - 180.0) / 10.0).min(1.0);
                 field[y * 512 + x] = [(1.0 - r) * 0.8, heat * (1.0 - r), 0.0, 0.0];
             }
         }
@@ -230,8 +248,14 @@ pub fn run() -> Result<()> {
         }),
         "flow created smoke/heat from empty space"
     );
+    let domain_base = transport_domain(&mut gpu, false, 0.0, false, true, true)?;
+    let domain_field = transport_domain(&mut gpu, true, 0.0, false, true, true)?;
+    ensure!(
+        domain_base.0 == domain_field.0,
+        "gas read an aliased texel outside the shared flow window"
+    );
     println!(
-        "GPU GAS FLOW PASS: analytical field max error {error:.6} · signed rebases and cached overlap · smoke shift {:.2}px · hot-gas shift {:.2}px · fixed-tick/presentation parity · no emission from flow",
+        "GPU GAS FLOW PASS: analytical field max error {error:.6} · signed rebases and cached overlap · smoke shift {:.2}px · hot-gas shift {:.2}px · fixed-tick/presentation parity · shared-window alias guard · no emission from flow",
         moved.1 - baseline.1,
         hot_moved.1 - hot_base.1
     );

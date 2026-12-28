@@ -39,7 +39,15 @@ const SCHEDULE: [[u32; 3]; PHASES] = [
 ];
 type Snapshot = (Key, std::result::Result<Vec<u32>, String>);
 type HydroResult = (u64, std::result::Result<Vec<FluidSample>, String>);
+pub struct WaterForcing {
+    pub player: Option<[f32; 4]>,
+    pub flow_origin: [i32; 2],
+    pub flow_drag: f32,
+}
 pub struct GpuWater {
+    flow_pipeline: wgpu::ComputePipeline,
+    flow_enabled: bool,
+    pub(crate) flow_steps: u64,
     pub reference_fixed_buoyancy: bool,
     pub(crate) reference_full_stamp: bool,
     pub(crate) reference_full_exchange: bool,
@@ -93,6 +101,7 @@ impl GpuWater {
         atlas: &wgpu::Texture,
         body_buffer: &wgpu::Buffer,
         body_pixels: &wgpu::Buffer,
+        flows: &wgpu::Texture,
     ) -> Self {
         let dynamic_mask = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rigid body water mask"),
@@ -155,6 +164,16 @@ impl GpuWater {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("liquid compute layout"),
             entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 storage(0, false),
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
@@ -172,7 +191,7 @@ impl GpuWater {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(64),
+                        min_binding_size: NonZeroU64::new(80),
                     },
                     count: None,
                 },
@@ -194,8 +213,9 @@ impl GpuWater {
             label: Some("conservative water compute"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}",
+                    "{}\n{}\n{}",
                     include_str!("body-common.wgsl"),
+                    include_str!("engine/flow-response.wgsl"),
                     include_str!("water.wgsl")
                 )
                 .into(),
@@ -212,6 +232,7 @@ impl GpuWater {
             })
         };
         let pipeline = make("exchange");
+        let flow_pipeline = make("flow_drive");
         let pour_pipeline = make("pour");
         let level_pipeline = make("connected_surface");
         let stamp_pipeline = make("stamp");
@@ -221,12 +242,17 @@ impl GpuWater {
         let splash_pipeline = make("splash_step");
         let wave_pipeline = make("surface_waves");
         let view = atlas.create_view(&Default::default());
+        let flow_view = flows.create_view(&Default::default());
         let bind = (0..PHASES)
             .map(|phase| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("liquid phase"),
                     layout: &layout,
                     entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::TextureView(&flow_view),
+                        },
                         wgpu::BindGroupEntry {
                             binding: 9,
                             resource: body_pixels.as_entire_binding(),
@@ -244,7 +270,7 @@ impl GpuWater {
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &params,
                                 offset: (phase * 256) as u64,
-                                size: NonZeroU64::new(64),
+                                size: NonZeroU64::new(80),
                             }),
                         },
                         wgpu::BindGroupEntry {
@@ -278,6 +304,9 @@ impl GpuWater {
         let (tx, rx) = mpsc::channel();
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
+            flow_pipeline,
+            flow_enabled: false,
+            flow_steps: 0,
             reference_full_stamp: false,
             reference_full_exchange: false,
             tiles: Default::default(),
@@ -495,8 +524,10 @@ impl GpuWater {
         tick: u64,
         pours: &mut Vec<[i32; 4]>,
         bodies: &[BodyInstance],
-        player: Option<[f32; 4]>,
+        forcing: WaterForcing,
     ) {
+        let player = forcing.player;
+        self.flow_enabled = forcing.flow_drag > 0.0;
         if self.tags_dirty {
             queue.write_buffer(&self.tags, 0, bytemuck::cast_slice(&self.tag_data));
             self.tags_dirty = false;
@@ -550,6 +581,12 @@ impl GpuWater {
         for i in 0..PHASES {
             data[i * 256 + 48..i * 256 + 64]
                 .copy_from_slice(bytemuck::cast_slice(&player.unwrap_or([0.0; 4])));
+            data[i * 256 + 64..i * 256 + 80].copy_from_slice(bytemuck::cast_slice(&[
+                forcing.flow_origin[0] as f32,
+                forcing.flow_origin[1] as f32,
+                forcing.flow_drag,
+                0.0,
+            ]));
         }
         queue.write_buffer(&self.params, 0, &data);
     }
@@ -597,6 +634,16 @@ impl GpuWater {
             pass.dispatch_workgroups(gx, gy, 1);
         }
         for _ in 0..steps {
+            if self.flow_enabled {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("local flow water momentum"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.flow_pipeline);
+                pass.set_bind_group(0, &self.bind[0], &[]);
+                pass.dispatch_workgroups(gx, gy, 1);
+                self.flow_steps += 1;
+            }
             encoder.copy_buffer_to_buffer(
                 &self.buffer,
                 0,
@@ -701,6 +748,23 @@ impl GpuWater {
                 1,
             );
         }
+    }
+    pub(crate) fn resident_keys(&self) -> impl Iterator<Item = (usize, Key)> + '_ {
+        self.slots.iter().map(|(&slot, &key)| (slot, key))
+    }
+    pub(crate) fn diagnostic_flow(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("diagnostic water flow step"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.flow_pipeline);
+        pass.set_bind_group(0, &self.bind[0], &[]);
+        pass.dispatch_workgroups(
+            ((self.rect[2] - self.rect[0]) as u32).div_ceil(8),
+            ((self.rect[3] - self.rect[1]) as u32).div_ceil(8),
+            1,
+        );
+        self.flow_steps += 1;
     }
     pub fn request_feedback(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if !self.hydro_ready {

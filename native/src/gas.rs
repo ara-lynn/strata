@@ -157,7 +157,7 @@ impl GpuGas {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(48),
+                        min_binding_size: NonZeroU64::new(64),
                     },
                     count: None,
                 },
@@ -170,7 +170,14 @@ impl GpuGas {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fire and smoke"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("gas.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "{}\n{}",
+                    include_str!("engine/flow-response.wgsl"),
+                    include_str!("gas.wgsl")
+                )
+                .into(),
+            ),
         });
         let pipeline = |entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -237,7 +244,7 @@ impl GpuGas {
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &params,
                                 offset: i * 256,
-                                size: NonZeroU64::new(48),
+                                size: NonZeroU64::new(64),
                             }),
                         },
                     ],
@@ -285,8 +292,9 @@ impl GpuGas {
         tick: u64,
         sources: &[GasSource],
         probe_sets: [&[[i32; 4]]; 8],
-        wind: [f32; 4],
+        transport: ([f32; 4], [i32; 2]),
     ) {
+        let (wind, flow_origin) = transport;
         self.next_origin = [
             (camera[0] as i32 - 56).div_euclid(64) * 64,
             (camera[1] as i32 - 56).div_euclid(64) * 64,
@@ -392,6 +400,12 @@ impl GpuGas {
                 probes.len() as f32,
             ]));
             bytes[offset + 32..offset + 48].copy_from_slice(bytemuck::cast_slice(&wind));
+            bytes[offset + 48..offset + 64].copy_from_slice(bytemuck::cast_slice(&[
+                flow_origin[0],
+                flow_origin[1],
+                0,
+                0,
+            ]));
         }
         queue.write_buffer(&self.params, 0, &bytes);
     }

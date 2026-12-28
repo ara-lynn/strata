@@ -1253,7 +1253,7 @@
         "magnetic": 0.0
       },
       "flow_response": {
-        "linear_drag": 0
+        "linear_drag": 6.0
       }
     }
   ],

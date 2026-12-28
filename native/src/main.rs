@@ -46,6 +46,7 @@ mod water;
 mod water_checks;
 mod water_contact_checks;
 mod water_edge_checks;
+mod water_flow_checks;
 mod water_pass_checks;
 mod water_refraction_checks;
 mod wave_checks;
@@ -1446,6 +1447,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--water-test") {
         return water_checks::run();
+    }
+    if std::env::args().any(|a| a == "--water-flow-test") {
+        return water_flow_checks::run();
     }
     if std::env::args().any(|a| a == "--flora-test") {
         return flora_checks::run();
