@@ -430,6 +430,21 @@ fn cache_surfaces(@builtin(global_invocation_id) id:vec3<u32>) {
     let row=column_surface_from(p.rect.x+i32(id.x),p.rect.y).y;
     water[FIELD*5u+id.x]=bitcast<u32>(row);
 }
+// Cooperating lanes find the same first row; a known earlier row safely
+// terminates later scans. The engine gate returns workgroup-uniform activity.
+@compute @workgroup_size(64)
+fn cache_surfaces_parallel(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
+    let enabled=begin_first_match(lane,p.rect.w,u32(!idle_region()&&group.x<u32(p.rect.z-p.rect.x)));
+    if enabled==0u{return;}
+    let x=p.rect.x+i32(group.x);
+    for(var y=max(0,p.rect.y)+i32(lane);y<p.rect.w;y+=64) {
+        if y>=first_match_bound(){break;}
+        if surface_at(vec2<i32>(x,y)){offer_first_match(y);break;}
+    }
+    let row=end_first_match(p.rect.w);
+    if lane==0u {water[FIELD*5u+group.x]=bitcast<u32>(row);}
+}
+
 fn refresh_surface(q:vec2<i32>) {
     let at=FIELD*5u+u32(q.x-p.rect.x);let previous=bitcast<i32>(water[at]);
     let changed=vec2<i32>(max(max(0,p.rect.y),q.y),min(p.rect.w-1,q.y+1));

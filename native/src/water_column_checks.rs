@@ -12,6 +12,14 @@ fn scene(case: usize) -> Simulation {
     for c in s.world.chunks.values_mut() {
         c.water.fill(0.0);
     }
+    if case == 4 {
+        for x in 41..359 {
+            for y in 270..280 {
+                wet(&mut s.world, x, y, 1.0);
+            }
+        }
+        return s;
+    }
     for x in 41..359 {
         let top = if case == 2 {
             160
@@ -87,13 +95,23 @@ fn state(gpu: &Renderer) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     ))
 }
 pub fn run() -> Result<()> {
+    compare(false)
+}
+pub fn search() -> Result<()> {
+    compare(true)
+}
+fn compare(search: bool) -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     repair_predicates(&gpu)?;
-    for case in 0..4 {
+    for case in 0..6 {
         let mut reference = Vec::new();
         for (run, old) in [true, true, false].into_iter().enumerate() {
             gpu.reset_world(137);
-            gpu.environment.water.reference_column_water_steps = old;
+            if search {
+                gpu.environment.water.reference_serial_surface_search = old;
+            } else {
+                gpu.environment.water.reference_column_water_steps = old;
+            }
             let mut s = scene(case);
             for n in 1..=40 {
                 let next_tick = 137 + n + if n >= 28 { 7 } else { 0 };
@@ -124,6 +142,11 @@ pub fn run() -> Result<()> {
                         b.set_linvel(rapier2d::prelude::Vector::new(1.0, 4.0), false);
                     }
                 }
+                if case == 5 && n == 8 {
+                    let mut e = gpu.device.create_command_encoder(&Default::default());
+                    e.clear_buffer(&gpu.environment.water.buffer, 0, Some(1048576 * 4 * 5));
+                    gpu.queue.submit([e.finish()]);
+                }
                 if n == 12 {
                     s.water_pours.push([240, 150, 3, 4096]);
                 }
@@ -135,7 +158,16 @@ pub fn run() -> Result<()> {
                     gpu.advance_environment(&mut s)?;
                 }
                 if n % 10 == 0 {
-                    let actual = state(&gpu)?;
+                    let mut actual = state(&gpu)?;
+                    if search {
+                        actual.0.extend(capture::read_storage_range(
+                            &gpu.device,
+                            &gpu.queue,
+                            &gpu.environment.water.buffer,
+                            1048576 * 4 * 5,
+                            512 * 4,
+                        )?);
+                    }
                     if run == 0 {
                         reference.push(actual);
                     } else {
@@ -158,18 +190,27 @@ pub fn run() -> Result<()> {
                 }
             }
         }
-        println!("WATER COLUMNS case {case}: exact fields/mask/hydro, two full repeats vs cache");
+        println!(
+            "WATER COLUMNS case {case}: search={search}, exact fields/mask/hydro, two reference repeats"
+        );
     }
     gpu.environment.water.reference_column_water_steps = false;
+    gpu.environment.water.reference_serial_surface_search = false;
     println!(
-        "GPU WATER COLUMNS PASS: unequal levels, ceiling pockets, viewport rim, moving/rotated hulls, pour/drain, catch-up and pause"
+        "GPU WATER COLUMNS PASS: search={search}, unequal levels, ceiling pockets, viewport rim, moving/rotated hulls, shallow water, dry/reawaken, pour/drain, catch-up and pause"
     );
     Ok(())
 }
 pub fn bench() -> Result<()> {
+    measure(false)
+}
+pub fn search_bench() -> Result<()> {
+    measure(true)
+}
+fn measure(search: bool) -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     println!(
-        "WATER COLUMN BENCH {}: environment + GPU wait, no render/UI, 16 warm + 64 measured",
+        "WATER COLUMN BENCH {}: search={search}, environment + GPU wait, no render/UI, 16 warm + 64 measured",
         gpu.adapter_name
     );
     for (case, name) in [
@@ -177,17 +218,28 @@ pub fn bench() -> Result<()> {
         "ceiling pockets",
         "viewport rim",
         "beam hulls",
+        "shallow bottom pool",
+        "dry after pool",
     ]
     .iter()
     .enumerate()
     {
         for old in [true, false] {
             gpu.reset_world(137);
-            gpu.environment.water.reference_column_water_steps = old;
+            if search {
+                gpu.environment.water.reference_serial_surface_search = old;
+            } else {
+                gpu.environment.water.reference_column_water_steps = old;
+            }
             let mut s = scene(case);
             let mut times = Vec::new();
             for n in 1..=80 {
                 s.tick = 137 + n;
+                if case == 5 && n == 9 {
+                    let mut e = gpu.device.create_command_encoder(&Default::default());
+                    e.clear_buffer(&gpu.environment.water.buffer, 0, Some(1048576 * 4 * 5));
+                    gpu.queue.submit([e.finish()]);
+                }
                 let start = Instant::now();
                 gpu.advance_environment(&mut s)?;
                 gpu.device.poll(wgpu::PollType::Wait {
@@ -206,6 +258,7 @@ pub fn bench() -> Result<()> {
         }
     }
     gpu.environment.water.reference_column_water_steps = false;
+    gpu.environment.water.reference_serial_surface_search = false;
     Ok(())
 }
 
@@ -220,7 +273,7 @@ fn repair_predicates(gpu: &Renderer) -> Result<()> {
     let mut input = Vec::new();
     let mut expected = Vec::new();
     for case in 0..CASES {
-        let mut rows = [0u32; 64];
+        let mut rows = [0u32; 256];
         for row in &mut rows {
             *row = if case % 5 == 0 {
                 0
@@ -228,12 +281,20 @@ fn repair_predicates(gpu: &Renderer) -> Result<()> {
                 u32::from(next() % 7 == 0)
             };
         }
+        if case % 11 == 0 {
+            rows.fill(0);
+            rows[255] = 1;
+        }
+        if case % 13 == 0 {
+            rows.fill(0);
+            rows[64] = 1;
+        }
         let previous = rows.iter().position(|&v| v != 0).map_or(-1, |i| i as i32);
-        let lo = (next() % 64) as usize;
+        let lo = (next() % 256) as usize;
         let hi = if case % 2 == 0 {
-            (lo + 1).min(63)
+            (lo + 1).min(255)
         } else {
-            lo + (next() as usize % (64 - lo))
+            lo + (next() as usize % (256 - lo))
         };
         for row in &mut rows[lo..=hi] {
             *row = u32::from(case % 3 != 0 && next() % 3 == 0);
@@ -255,11 +316,23 @@ fn repair_predicates(gpu: &Renderer) -> Result<()> {
 @group(0) @binding(1) var<storage,read_write> heads:array<u32>;
 @compute @workgroup_size(64)
 fn check(@builtin(global_invocation_id) id:vec3<u32>) {
-    if id.x>=arrayLength(&heads){return;}let base=id.x*68u;
+    if id.x>=arrayLength(&heads){return;}let base=id.x*260u;
     let plan=repair_first_match(bitcast<i32>(cases[base]),vec2<i32>(i32(cases[base+1u]),i32(cases[base+2u])),bitcast<i32>(cases[base+3u]));
     var found=plan.x;
-    if plan.y>=0 {for(var row=plan.y;row<64;row++){if cases[base+4u+u32(row)]!=0u{found=row;break;}}}
+    if plan.y>=0 {for(var row=plan.y;row<256;row++){if cases[base+4u+u32(row)]!=0u{found=row;break;}}}
     heads[id.x]=bitcast<u32>(found);
+}
+@compute @workgroup_size(64)
+fn check_parallel(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
+    let base=group.x*260u;
+    let enabled=begin_first_match(lane,256,1u);
+    if enabled==0u{return;}
+    for(var row=i32(lane);row<256;row+=64) {
+        if row>=first_match_bound(){break;}
+        if cases[base+4u+u32(row)]!=0u{offer_first_match(row);break;}
+    }
+    let found=end_first_match(256);
+    if lane==0u{heads[group.x]=bitcast<u32>(found);}
 }"#
     );
     let shader = gpu
@@ -267,16 +340,6 @@ fn check(@builtin(global_invocation_id) id:vec3<u32>) {
         .create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("generic predicate cache regression"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-    let pipeline = gpu
-        .device
-        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: None,
-            layout: None,
-            module: &shader,
-            entry_point: Some("check"),
-            compilation_options: Default::default(),
-            cache: None,
         });
     let data = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -287,42 +350,62 @@ fn check(@builtin(global_invocation_id) id:vec3<u32>) {
     let output = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: CASES as u64 * 4,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     gpu.queue
         .write_buffer(&data, 0, bytemuck::cast_slice(&input));
-    let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: data.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: output.as_entire_binding(),
-            },
-        ],
-    });
-    let mut e = gpu.device.create_command_encoder(&Default::default());
-    {
-        let mut pass = e.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind, &[]);
-        pass.dispatch_workgroups((CASES as u32).div_ceil(64), 1, 1);
-    }
-    gpu.queue.submit([e.finish()]);
-    let bytes = capture::read_storage(&gpu.device, &gpu.queue, &output, CASES as u64 * 4)?;
-    for (i, (actual, expected)) in bytes.as_chunks::<4>().0.iter().zip(expected).enumerate() {
-        ensure!(
-            u32::from_le_bytes(*actual) == expected,
-            "generic first-match repair differs, case {i}"
-        );
+    for (entry, groups) in [
+        ("check", (CASES as u32).div_ceil(64)),
+        ("check_parallel", CASES as u32),
+    ] {
+        // A missing write must not reuse the preceding reference result.
+        gpu.queue
+            .write_buffer(&output, 0, bytemuck::cast_slice(&[u32::MAX - 1; CASES]));
+        let pipeline = gpu
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: None,
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: data.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut e = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = e.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+        gpu.queue.submit([e.finish()]);
+        let bytes = capture::read_storage(&gpu.device, &gpu.queue, &output, CASES as u64 * 4)?;
+        for (i, (actual, expected)) in bytes.as_chunks::<4>().0.iter().zip(&expected).enumerate() {
+            ensure!(
+                u32::from_le_bytes(*actual) == *expected,
+                "generic first-match differs, entry {entry}, case {i}"
+            );
+        }
     }
     println!(
-        "GPU FIRST MATCH PASS: 2048 arbitrary predicate edits vs complete scans, no material IDs"
+        "GPU FIRST MATCH PASS: 2048 arbitrary 256-row predicates: repair and parallel minimum vs complete scans, no material IDs"
     );
     Ok(())
 }

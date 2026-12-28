@@ -1497,6 +1497,12 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--water-snapshot-bench") {
         return water_snapshot_checks::bench();
     }
+    if std::env::args().any(|a| a == "--water-surface-search-test") {
+        return water_column_checks::search();
+    }
+    if std::env::args().any(|a| a == "--water-surface-search-bench") {
+        return water_column_checks::search_bench();
+    }
     if std::env::args().any(|a| a == "--water-column-test") {
         return water_column_checks::run();
     }

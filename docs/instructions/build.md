@@ -99,4 +99,6 @@ open native/target/STRATA.app
 
 Точность кэша поверхностей воды: `./native/run.sh run --release --locked -- --water-column-test`. Парный замер против полного поиска: `./native/run.sh run --release --locked -- --water-column-bench` — вычислительная среда с ожиданием GPU, без рендера/UI.
 
+Параллельный поиск первых поверхностей: `./native/run.sh run --release --locked -- --water-surface-search-test`. Парный замер против последовательного построения того же кэша: `./native/run.sh run --release --locked -- --water-surface-search-bench` — среда + GPU wait, без рендера/UI; остальные оптимизации одинаковы.
+
 Региональные снимки воды проверяются командой `./native/run.sh run --release --locked -- --water-snapshot-test`. Парный замер с полным копированием: `./native/run.sh run --release --locked -- --water-snapshot-bench` (среда + GPU wait, без рендера/UI; показывает реальный объём копий за шаг).

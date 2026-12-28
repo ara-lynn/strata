@@ -53,6 +53,8 @@ pub struct GpuWater {
     pub(crate) reference_full_snapshots: bool,
     pub(crate) snapshot_bytes_copied: u64,
     surface_cache_pipeline: wgpu::ComputePipeline,
+    parallel_surface_cache_pipeline: wgpu::ComputePipeline,
+    pub(crate) reference_serial_surface_search: bool,
     surface_cache_active: bool,
     pub(crate) reference_column_water_steps: bool,
     activity: strata_native::engine::gpu_activity::GpuActivity,
@@ -276,6 +278,7 @@ impl GpuWater {
         let pour_pipeline = make("pour");
         let level_pipeline = make("connected_surface");
         let surface_cache_pipeline = make("cache_surfaces");
+        let parallel_surface_cache_pipeline = make("cache_surfaces_parallel");
         let stamp_pipeline = make("stamp");
         let hydro_pipeline = make("buoyancy");
         let serial_hydro_pipeline = make("buoyancy_serial");
@@ -357,6 +360,8 @@ impl GpuWater {
             reference_full_snapshots: false,
             snapshot_bytes_copied: 0,
             surface_cache_pipeline,
+            parallel_surface_cache_pipeline,
+            reference_serial_surface_search: false,
             surface_cache_active: false,
             reference_column_water_steps: false,
             activity,
@@ -801,9 +806,15 @@ impl GpuWater {
             // Disjoint column pairs exchange their surface volume only after
             // verifying a submerged route; this also levels around small hulls.
             if self.surface_cache_active {
-                pass.set_pipeline(&self.surface_cache_pipeline);
+                let width = (self.rect[2] - self.rect[0]) as u32;
+                let (pipeline, groups) = if self.reference_serial_surface_search {
+                    (&self.surface_cache_pipeline, width.div_ceil(64))
+                } else {
+                    (&self.parallel_surface_cache_pipeline, width)
+                };
+                pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind[0], &[]);
-                pass.dispatch_workgroups(((self.rect[2] - self.rect[0]) as u32).div_ceil(64), 1, 1);
+                pass.dispatch_workgroups(groups, 1, 1);
             }
             pass.set_pipeline(&self.level_pipeline);
             for bind in &self.bind[2..] {
