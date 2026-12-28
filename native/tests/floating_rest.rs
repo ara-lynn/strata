@@ -39,6 +39,7 @@ fn wood_settles_on_water_with_delayed_buoyancy_feedback() {
             id,
             area,
             moment: 0.0,
+            velocity: [0.0; 2],
             x: pos.x,
             y: pos.y,
             tick,

@@ -68,10 +68,35 @@ fn hull_water(pos:vec2<i32>,side:i32)->f32 {
         if d==8||d==16 {wet=max(wet,liquid(q)*0.8);}
     }return wet;
 }
+// Velocity is read only from real exterior liquid, never from the evacuated hull.
+// xy = density-weighted velocity, z = weight. Stop at walls and other bodies.
+fn hull_current(pos:vec2<i32>,side:i32)->vec3<f32> {
+    var sum=vec3<f32>(0);
+    for(var d=0;d<=16;d++) {
+        let q=pos+vec2<i32>(d*side,0);
+        if !valid(q)||any(q<p.rect.xy)||any(q>=p.rect.zw)||solid(q){break;}
+        if d==0||d==8||d==16 {
+            let wet=liquid(q)*select(0.8,1.0,d==0);
+            if wet>0.0 {sum+=vec3<f32>(clamp(velocity(index(q)),vec2<f32>(-240),vec2<f32>(240))*wet,wet);}
+            if d==0&&wet>0.9{break;}
+        }
+    }return sum;
+}
+// At most 64 horizontal sections per body, independent of its pixel area.
+fn body_current(b:Rigid,lane:u32)->vec3<f32> {
+    let top=i32(floor(b.pose.y-b.details.z))-1;
+    let rows=u32(max(0,i32(ceil(b.pose.y+b.details.z))+2-top));
+    let count=min(rows,64u);if lane>=count{return vec3<f32>(0);}
+    let y=top+i32((f32(lane)+0.5)*f32(rows)/f32(count));
+    let a=vec2<i32>(i32(floor(b.pose.x-b.details.y-1.5)),y);
+    let c=vec2<i32>(i32(floor(b.pose.x+b.details.y+1.5)),y);
+    return hull_current(a,-1)+hull_current(c,1);
+}
 var<workgroup> hydro_wet_rows:array<f32,2048>;
 var<workgroup> hydro_area:array<f32,64>;
 var<workgroup> hydro_moment:array<f32,64>;
 var<workgroup> hydro_wet:array<u32,64>;
+var<workgroup> hydro_current:array<vec3<f32>,64>;
 @compute @workgroup_size(64)
 fn buoyancy(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) lane:u32) {
     let n=group.x;let b=rigids[n];
@@ -107,11 +132,13 @@ fn buoyancy(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_ind
             let volume=part.x*part.y*wet;area+=volume;moment+=volume*(world.x-b.pose.x);
         }
     }
+    var current=vec3<f32>(0);if candidate&&hydro_wet[0]>0u {current=body_current(b,lane);}
+    hydro_current[lane]=current;
     hydro_area[lane]=area;hydro_moment[lane]=moment;workgroupBarrier();
     for(var stride=32u;stride>0u;stride/=2u){
-        if lane<stride{hydro_area[lane]+=hydro_area[lane+stride];hydro_moment[lane]+=hydro_moment[lane+stride];}workgroupBarrier();
+        if lane<stride{hydro_area[lane]+=hydro_area[lane+stride];hydro_moment[lane]+=hydro_moment[lane+stride];hydro_current[lane]+=hydro_current[lane+stride];}workgroupBarrier();
     }
-    if lane==0u{hydro[n]=vec4<f32>(hydro_area[0],hydro_moment[0],0,0);}
+    if lane==0u{let flow=hydro_current[0];hydro[n]=vec4<f32>(hydro_area[0],hydro_moment[0],flow.xy/max(flow.z,0.0001));}
 }
 
 fn supported(pos:vec2<i32>)->bool {
@@ -346,7 +373,8 @@ fn buoyancy_serial(@builtin(global_invocation_id) id:vec3<u32>) {
         let c=vec2<i32>(floor(vec2<f32>(b.pose.x+b.details.y+1.5,world.y)));
         let wet=max(hull_water(a,-1),hull_water(c,1));let volume=part.x*part.y*wet;
         area+=volume;moment+=volume*(world.x-b.pose.x);
-    }}hydro[n]=vec4<f32>(area,moment,0,0);
+    }}var flow=vec3<f32>(0);if area>0.0{for(var lane=0u;lane<64u;lane++){flow+=body_current(b,lane);}}
+    hydro[n]=vec4<f32>(area,moment,flow.xy/max(flow.z,0.0001));
 }
 
 // Relax communicating free surfaces without making liquid compressible. Each

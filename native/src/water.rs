@@ -803,6 +803,10 @@ impl GpuWater {
                         id: b.meta[0] as u32,
                         area: f32::from_le_bytes(bytes[0..4].try_into().unwrap()),
                         moment: f32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+                        velocity: [
+                            f32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+                            f32::from_le_bytes(bytes[12..16].try_into().unwrap()),
+                        ],
                         x: b.pose[0],
                         y: b.pose[1],
                         tick,

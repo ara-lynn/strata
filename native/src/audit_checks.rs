@@ -279,38 +279,41 @@ fn parity(gpu: &mut Renderer) -> Result<()> {
 pub fn bench() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     println!(
-        "Adapter: {}; paired hydro dispatch + submit + GPU wait, dry scene, median of 7",
+        "Adapter: {}; paired hydro dispatch + submit + GPU wait, dry and wet scenes, median of 7",
         gpu.adapter_name
     );
-    for (w, h) in [(80.0, 80.0), (160.0, 110.0), (240.0, 220.0), (256.0, 240.0)] {
-        gpu.reset_world(100);
-        let mut s = scene(100);
-        for c in s.world.chunks.values_mut() {
-            c.water.fill(0.0);
-        }
-        body(&mut s, w as usize, h as usize, 150.0, 0.0);
-        gpu.synchronize_environment(&mut s)?;
-        let mut medians = Vec::new();
-        for serial in [true, false] {
-            let _ = hydro(&mut gpu, serial)?;
-            let mut times = Vec::new();
-            for _ in 0..7 {
-                let start = Instant::now();
-                let mut e = gpu.device.create_command_encoder(&Default::default());
-                gpu.environment.water.diagnostic_hydro(&mut e, serial);
-                gpu.queue.submit([e.finish()]);
-                wait(&gpu)?;
-                times.push(start.elapsed().as_secs_f64() * 1000.0);
+    for wet in [false, true] {
+        for (w, h) in [(80.0, 80.0), (160.0, 110.0), (240.0, 220.0), (256.0, 240.0)] {
+            gpu.reset_world(100);
+            let mut s = scene(100);
+            for c in s.world.chunks.values_mut() {
+                c.water.fill(if wet { 1.0 } else { 0.0 });
             }
-            times.sort_by(f64::total_cmp);
-            medians.push(times[3]);
+            body(&mut s, w as usize, h as usize, 150.0, 0.0);
+            gpu.synchronize_environment(&mut s)?;
+            let mut medians = Vec::new();
+            for serial in [true, false] {
+                let _ = hydro(&mut gpu, serial)?;
+                let mut times = Vec::new();
+                for _ in 0..7 {
+                    let start = Instant::now();
+                    let mut e = gpu.device.create_command_encoder(&Default::default());
+                    gpu.environment.water.diagnostic_hydro(&mut e, serial);
+                    gpu.queue.submit([e.finish()]);
+                    wait(&gpu)?;
+                    times.push(start.elapsed().as_secs_f64() * 1000.0);
+                }
+                times.sort_by(f64::total_cmp);
+                medians.push(times[3]);
+            }
+            println!(
+                "{} {w:.0}x{h:.0}: serial {:.3} ms; parallel {:.3} ms; {:.1}x",
+                if wet { "wet" } else { "dry" },
+                medians[0],
+                medians[1],
+                medians[0] / medians[1]
+            );
         }
-        println!(
-            "{w:.0}x{h:.0}: serial {:.3} ms; parallel {:.3} ms; {:.1}x",
-            medians[0],
-            medians[1],
-            medians[0] / medians[1]
-        );
     }
     Ok(())
 }

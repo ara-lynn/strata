@@ -82,6 +82,8 @@ pub struct FluidSample {
     pub id: u32,
     pub area: f32,
     pub moment: f32,
+    /// Mean exterior liquid velocity, world pixels per second.
+    pub velocity: [f32; 2],
     pub x: f32,
     pub y: f32,
     pub tick: u64,
@@ -144,6 +146,9 @@ pub struct Prop {
     pub skeleton: Option<crate::skeleton::Skeleton>,
     pub fracture_cooldown: f32,
     fluid: Option<FluidSample>,
+    fluid_fraction: f32,
+    fluid_drag: crate::engine::medium_drag::MediumDrag,
+    fluid_load: crate::engine::medium_drag::LoadTracker,
 }
 impl Prop {
     // Attachment state determines depth independently of creation order.
@@ -1906,6 +1911,9 @@ impl Physics {
             skeleton: None,
             fracture_cooldown: 0.0,
             fluid: None,
+            fluid_fraction: 0.0,
+            fluid_drag: Default::default(),
+            fluid_load: Default::default(),
         });
         Some(id)
     }
@@ -2198,6 +2206,9 @@ impl Physics {
             skeleton: None,
             fracture_cooldown: 0.0,
             fluid: None,
+            fluid_fraction: 0.0,
+            fluid_drag: Default::default(),
+            fluid_load: Default::default(),
         });
         Some(id)
     }
@@ -2521,7 +2532,17 @@ impl Physics {
         }
     }
     pub fn accept_fluid(&mut self, sample: FluidSample) {
-        if let Some(p) = self.props.iter_mut().find(|p| p.id == sample.id) {
+        if sample.area.is_finite()
+            && sample.area >= 0.0
+            && sample.moment.is_finite()
+            && [sample.x, sample.y].iter().all(|v| v.is_finite())
+            && sample
+                .velocity
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 240.001)
+            && let Some(p) = self.props.iter_mut().find(|p| p.id == sample.id)
+            && p.fluid.is_none_or(|old| sample.tick >= old.tick)
+        {
             p.fluid = Some(sample);
         }
     }
@@ -2682,7 +2703,7 @@ impl Physics {
                 }
             }
         }
-        for p in &self.props {
+        for p in &mut self.props {
             let b = &mut self.scene.bodies[p.handle];
             let t = b.translation() * PX;
             let angle = b.rotation().angle();
@@ -2703,6 +2724,7 @@ impl Physics {
             b.set_enabled(p.physics_enabled && near && loaded);
             b.reset_forces(false);
             b.reset_torques(false);
+            p.fluid_fraction = 0.0;
             if lava_near && p.physics_enabled && !p.passable && b.is_dynamic() && near && loaded {
                 let contact = crate::lava_motion::prop_contact(world, p, b);
                 lava_motion.apply(b, contact.fraction, dt);
@@ -2733,6 +2755,7 @@ impl Physics {
                     area = (area + (t.y - sample.y) / PX * waterline).clamp(0.0, total);
                 }
                 let fraction = (area / total.max(0.0001)).clamp(0.0, 1.0);
+                p.fluid_fraction = fraction;
                 let stiffness = WATER_DENSITY * GRAVITY * waterline;
                 let rate = if partial {
                     (2.8 * (stiffness / mass.max(0.001)).sqrt()).clamp(8.0, 40.0)
@@ -2740,21 +2763,40 @@ impl Physics {
                     8.0
                 };
                 let v = b.linvel();
-                b.set_linvel(
-                    Vector::new(
-                        v.x * (-4.0 * fraction * dt).exp(),
-                        v.y * (-rate * fraction.sqrt() * dt).exp(),
-                    ),
-                    false,
-                );
+                let changed = p.fluid_drag.observe(sample.velocity, 1.0);
+                if changed && b.is_sleeping() {
+                    b.wake_up(true);
+                }
+                let retention = [
+                    (-4.0 * fraction * dt).exp(),
+                    (-rate * fraction.sqrt() * dt).exp(),
+                ];
+                if !b.is_sleeping() {
+                    b.set_linvel(Vector::new(v.x * retention[0], v.y * retention[1]), false);
+                }
+                if dt > 0.0 {
+                    let carried = p.fluid_drag.relax([0.0; 2], retention);
+                    b.add_force(Vector::from(carried) * (mass / (PX * dt)), false);
+                }
                 b.set_angvel(b.angvel() * (-24.0 * fraction.sqrt() * dt).exp(), false);
                 let moment = sample.moment - sample.area * (b.center_of_mass().x * PX - t.x);
                 let torque = -moment / (PX * PX * PX) * WATER_DENSITY * GRAVITY;
-                let wake = b.is_sleeping()
-                    && ((area * WATER_DENSITY - mass).abs() > mass * 0.08
-                        || torque.abs() > mass * GRAVITY * (hx / PX) * 0.02);
+                let load_changed = p.fluid_load.observe(
+                    [area * WATER_DENSITY, torque],
+                    [mass * 0.08, mass * GRAVITY * (hx / PX) * 0.02],
+                );
+                let wake = b.is_sleeping() && load_changed;
                 b.add_force(Vector::new(0.0, -area * WATER_DENSITY * GRAVITY), wake);
                 b.add_torque(torque, wake);
+            } else {
+                let removed = p.fluid_load.observe(
+                    [0.0; 2],
+                    [b.mass() * 0.08, b.mass() * GRAVITY * (hx / PX) * 0.02],
+                );
+                if removed && b.is_enabled() && b.is_dynamic() && b.is_sleeping() {
+                    b.wake_up(true);
+                }
+                p.fluid_drag = Default::default();
             }
         }
         self.apply_fields();
@@ -2840,7 +2882,8 @@ impl Physics {
             let rate = p.field_composition.flow_response().linear_drag
                 * (p.field_composition.reference_mass() as f32 / (PX * PX * b.mass().max(0.0001)))
                 * 0.5
-                * (p.size[0].recip() + p.size[1].recip());
+                * (p.size[0].recip() + p.size[1].recip())
+                * (1.0 - p.fluid_fraction);
             let t = b.center_of_mass() * PX;
             let pos = [t.x, t.y];
             let old = self.flow_loads.get(&p.id);

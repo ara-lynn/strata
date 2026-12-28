@@ -10,6 +10,7 @@ mod canopy_checks;
 mod capture;
 mod cloud_checks;
 mod content_checks;
+mod current_checks;
 mod editor_checks;
 mod editor_ui;
 mod environment;
@@ -1450,6 +1451,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--water-flow-test") {
         return water_flow_checks::run();
+    }
+    if std::env::args().any(|a| a == "--current-test") {
+        return current_checks::run();
     }
     if std::env::args().any(|a| a == "--flora-test") {
         return flora_checks::run();
