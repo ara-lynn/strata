@@ -1488,6 +1488,9 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();
     }
+    if std::env::args().any(|a| a == "--water-idle-test") {
+        return water_pass_checks::empty();
+    }
     if std::env::args().any(|a| a == "--water-pass-test") {
         return water_pass_checks::run();
     }

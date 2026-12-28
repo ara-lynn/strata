@@ -112,3 +112,118 @@ pub fn run() -> Result<()> {
     );
     Ok(())
 }
+
+/// Compare all five fields, dynamic occupancy, and hydro output with the old path.
+pub fn empty() -> Result<()> {
+    use strata_native::{physics::Physics, world::World};
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    for scenario in 0..7 {
+        let mut reference = None;
+        for old in [true, false] {
+            let mut s = audit_checks::scene(137);
+            for c in s.world.chunks.values_mut() {
+                c.water.fill(0.0);
+            }
+            s.physics = Physics::new(20.0, 20.0);
+            s.physics
+                .spawn_custom(BodyKind::Crate, 150.0, 155.0, [15.0, 13.0])
+                .unwrap();
+            if scenario == 1 {
+                let (k, i) = World::location(170, 279);
+                s.world.chunks.get_mut(&k).unwrap().water[i] = 1.0;
+            }
+            if scenario == 2 {
+                let (k, i) = World::location(170, 279);
+                let mut motion = vec![0; 128 * 128 * 2];
+                motion[i] = 22.0f32.to_bits();
+                s.world.water_momentum.insert(k, motion);
+            }
+            if scenario == 4 {
+                let mut c = s.world.terrain.generate(8, 1);
+                c.cells.fill(0);
+                c.water.fill(0.0);
+                c.water[100 * 128 + 80] = 1.0;
+                s.world.chunks.insert((8, 1), c);
+            }
+            gpu.reset_world(137);
+            gpu.environment.water.reference_empty_water_steps = old;
+            let skipped = gpu.environment.water.empty_steps_skipped;
+            for n in 0..12 {
+                s.tick = 137 + n;
+                // Changing rigid geometry must still update the mask while water sleeps.
+                for prop in &s.physics.props {
+                    let body = &mut s.physics.scene.bodies[prop.handle];
+                    body.set_translation(
+                        rapier2d::prelude::Vector::new((150.0 + n as f32) / PX, 155.0 / PX),
+                        false,
+                    );
+                }
+                if n == 8 {
+                    match scenario {
+                        0 => s.water_pours.push([170, 270, 2, 400]),
+                        3 => {
+                            gpu.synchronize_environment(&mut s)?;
+                            let (k, i) = World::location(170, 270);
+                            s.world.chunks.get_mut(&k).unwrap().water[i] = 1.0;
+                            gpu.environment.water.editor_upload(
+                                &gpu.queue,
+                                &s.world,
+                                &[(170, 270)],
+                            );
+                        }
+                        4 => s.camera = [1024.0, 128.0],
+                        5 => s.water_pours.push([170, 270, 2, -400]),
+                        _ => (),
+                    }
+                }
+                gpu.advance_environment(&mut s)?;
+                // Paused presentation cannot advance water or consume deferred clock steps.
+                gpu.advance_environment(&mut s)?;
+            }
+            let result = (
+                capture::read_storage(
+                    &gpu.device,
+                    &gpu.queue,
+                    &gpu.environment.water.buffer,
+                    64 * 128 * 128 * 4 * 5,
+                )?,
+                capture::read_storage(
+                    &gpu.device,
+                    &gpu.queue,
+                    &gpu.environment.water.dynamic_mask,
+                    64 * 128 * 128 * 4,
+                )?,
+                capture::read_storage(
+                    &gpu.device,
+                    &gpu.queue,
+                    &gpu.environment.water.hydro,
+                    (crate::water::SPLASH_BASE + crate::water::SPLASH_COUNT * 2) as u64 * 16,
+                )?,
+            );
+            let skip_count = gpu.environment.water.empty_steps_skipped - skipped;
+            if old {
+                ensure!(skip_count == 0);
+                reference = Some(result);
+            } else {
+                let expected = reference.as_ref().unwrap();
+                ensure!(
+                    result == *expected,
+                    "empty-water optimization changed GPU state, scenario {scenario}"
+                );
+                if matches!(scenario, 1 | 2) {
+                    ensure!(skip_count == 0, "nonempty state was skipped");
+                } else {
+                    ensure!(skip_count > 0, "empty state did not skip any work");
+                }
+                println!(
+                    "EMPTY WATER scenario {scenario}: exact fields/mask/hydro, {skip_count} solver ticks skipped"
+                );
+            }
+        }
+    }
+    gpu.environment.water.reference_empty_water_steps = false;
+    println!(
+        "GPU EMPTY WATER PASS: exact dry/wet/pour/editor/stream/momentum states and paused clock"
+    );
+    Ok(())
+}

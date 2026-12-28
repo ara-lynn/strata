@@ -48,6 +48,10 @@ pub struct WaterForcing {
 }
 pub struct GpuWater {
     contact_water_possible: bool,
+    // A dry checkpoint may still contain momentum that the normal stamp must decay.
+    restored_momentum_possible: bool,
+    pub(crate) reference_empty_water_steps: bool,
+    pub(crate) empty_steps_skipped: u64,
     flow_pipeline: wgpu::ComputePipeline,
     flow_enabled: bool,
     pub(crate) flow_steps: u64,
@@ -329,6 +333,9 @@ impl GpuWater {
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
             contact_water_possible: false,
+            restored_momentum_possible: false,
+            reference_empty_water_steps: false,
+            empty_steps_skipped: 0,
             flow_pipeline,
             flow_enabled: false,
             flow_steps: 0,
@@ -523,6 +530,7 @@ impl GpuWater {
             .water_momentum
             .remove(&key)
             .unwrap_or_else(|| vec![0; AREA * 2]);
+        self.restored_momentum_possible |= momentum.iter().any(|&v| v != 0);
         for component in 1..=2 {
             queue.write_buffer(
                 &self.buffer,
@@ -620,9 +628,21 @@ impl GpuWater {
     }
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let steps = self.desired_tick.saturating_sub(self.last_tick).min(8);
+        // Zero volume AND zero momentum are a fixed point of exchange and waves.
+        // Keep stamp, impacts, feedback and the actual clock running in this case.
+        let solve_steps = if !self.reference_empty_water_steps
+            && !self.contact_water_possible
+            && !self.restored_momentum_possible
+        {
+            0
+        } else {
+            steps
+        };
+        self.empty_steps_skipped += steps - solve_steps;
+
         let gx = ((self.rect[2] - self.rect[0]) as u32).div_ceil(8);
         let gy = ((self.rect[3] - self.rect[1]) as u32).div_ceil(8);
-        if steps != 0 {
+        if solve_steps != 0 {
             encoder.copy_buffer_to_buffer(
                 &self.buffer,
                 0,
@@ -661,7 +681,7 @@ impl GpuWater {
             pass.set_bind_group(0, &self.bind[0], &[]);
             pass.dispatch_workgroups(gx, gy, 1);
         }
-        for _ in 0..steps {
+        for _ in 0..solve_steps {
             if self.flow_enabled {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("field and local flow water momentum"),
@@ -715,7 +735,7 @@ impl GpuWater {
                 );
             }
         }
-        for _ in 0..steps {
+        for _ in 0..solve_steps {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("free surface gravity waves"),
                 timestamp_writes: None,
@@ -926,6 +946,7 @@ impl GpuWater {
     }
     pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
         self.contact_water_possible = false;
+        self.restored_momentum_possible = false;
         self.slots.clear();
         self.pending.clear();
         self.readbacks.clear();
@@ -947,6 +968,9 @@ impl GpuWater {
         self.pour_count = 0;
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&self.buffer, 0, None);
+        // A previous world's snapshots must not turn dry impacts into phantom water.
+        // With both buffers zero, the proven-empty path needs no per-tick copies.
+        encoder.clear_buffer(&self.support, 0, None);
         // A previous world's occupancy must not suppress entry kicks in a fresh
         // scene that advances before its first paused synchronization.
         encoder.clear_buffer(&self.dynamic_mask, 0, None);

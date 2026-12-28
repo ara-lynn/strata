@@ -92,3 +92,5 @@ open native/target/STRATA.app
 Собирать нужно из полного репозитория с `native/`, `games/strata/`, `engine-data/` и `rust-toolchain.toml`. Скрипт упаковки включает игру и инструменты импорта в `Contents/Resources`. Проверка установленного пакета из другой папки: `путь/STRATA.app/Contents/MacOS/strata-native --game-check`. Другая папка игры выбирается `--game-dir /путь/к/игре`. [Инструкция контента](../../games/strata/README.md).
 
 Пакетные контакты снега и навигации с настоящей GPU-водой: `./native/run.sh run --release --locked -- --snow-water-test`. Проверка выполняется без окна, намеренно искажает CPU-checkpoint и проверяет точный выход талой воды и отсутствие запросов в сухой сцене.
+
+Пропуск пустого решателя воды проверяется командой `./native/run.sh run --release --locked -- --water-idle-test`: побайтное сравнение полей, масок и обратной связи с полным решателем, включая появление воды и паузу.
