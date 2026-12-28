@@ -112,6 +112,29 @@ fn spray(gpu: &Renderer) -> Result<Vec<[f32; 4]>> {
 }
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
+    gpu.reset_world(0);
+    let mut stencil_scene = scene();
+    advance(&mut gpu, &mut stencil_scene, 3)?;
+    let samples = [0.03f32, -0.1, 0.4, 0.2, -0.06];
+    for (n, value) in samples.into_iter().enumerate() {
+        let (key, i) = World::location(158 + n as i32, 130);
+        let slot = (key.1.rem_euclid(8) * 8 + key.0.rem_euclid(8)) as usize;
+        gpu.queue.write_buffer(
+            &gpu.environment.water.buffer,
+            ((FIELD * 3 + slot * AREA + i) * 4) as u64,
+            &value.to_le_bytes(),
+        );
+    }
+    advance(&mut gpu, &mut stencil_scene, 1)?;
+    let lap = samples[1] - 2.0 * samples[2] + samples[3];
+    let fourth = samples[0] - 4.0 * samples[1] + 6.0 * samples[2] - 4.0 * samples[3] + samples[4];
+    let expected = samples[2] + (1764.0 * lap - 120.0 * fourth - 3.0 * samples[2]) / 3600.0 * 0.965;
+    let actual = at(&waves(&gpu)?, 160, 130);
+    ensure!(
+        (actual - expected).abs() < 0.00001,
+        "surface dispersion stencil differs: {actual}, expected {expected}"
+    );
+    println!("PASS capillary stencil: GPU={actual:.6}, expected={expected:.6}");
     for object in [false, true] {
         gpu.reset_world(0);
         let mut s = scene();
@@ -219,7 +242,14 @@ pub fn run() -> Result<()> {
             600,
             &image,
         )?;
-        advance(&mut gpu, &mut s, 400)?;
+        advance(&mut gpu, &mut s, 50)?;
+        let two_second_peak = peak(&waves(&gpu)?, 33, 239);
+        ensure!(
+            two_second_peak < initial_peak * 0.2,
+            "impact wave persists after two seconds: {two_second_peak}/{initial_peak}"
+        );
+        println!("PASS two-second decay: object={object}, peak={two_second_peak:.4}px");
+        advance(&mut gpu, &mut s, 350)?;
         let settled = waves(&gpu)?;
         ensure!(spray(&gpu)?.is_empty(), "impact spray failed to expire");
         ensure!(

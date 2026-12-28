@@ -98,3 +98,5 @@ open native/target/STRATA.app
 Проверка пустой текущей области после посещения воды: `./native/run.sh run --release --locked -- --water-region-test`. Парный замер полного пути и GPU-флага: `./native/run.sh run --release --locked -- --water-region-bench`. Последний измеряет отправку/ожидание вычислительной среды, не полное время игрового кадра.
 
 Точность кэша поверхностей воды: `./native/run.sh run --release --locked -- --water-column-test`. Парный замер против полного поиска: `./native/run.sh run --release --locked -- --water-column-bench` — вычислительная среда с ожиданием GPU, без рендера/UI.
+
+Региональные снимки воды проверяются командой `./native/run.sh run --release --locked -- --water-snapshot-test`. Парный замер с полным копированием: `./native/run.sh run --release --locked -- --water-snapshot-bench` (среда + GPU wait, без рендера/UI; показывает реальный объём копий за шаг).

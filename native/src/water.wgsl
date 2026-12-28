@@ -254,6 +254,9 @@ fn splash_step(@builtin(global_invocation_id) id:vec3<u32>) {
 }
 fn old_liquid(pos:vec2<i32>)->f32 {
     if !valid(pos){return 0.0;}
+    // This kernel runs before any volume mutation. The live volume is exactly
+    // the entry snapshot, including large hulls outside the simulated rectangle.
+    if (p.extra.z&64u)!=0u {return min(1.0,f32(water[index(pos)])/4096.0);}
     return min(1.0,f32(support[index(pos)])/4096.0);
 }
 @compute @workgroup_size(64)
@@ -345,7 +348,14 @@ fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
     let old=previous_wave(pos);
     let left=neighbour_height(pos-vec2<i32>(1,0),old.x);
     let right=neighbour_height(pos+vec2<i32>(1,0),old.x);
-    var v=(old.y+(1764.0*(left-2.0*old.x+right)-old.x*3.0)/60.0)*0.988;
+    var far_left=left;var far_right=right;
+    // A wider stencil must never jump over a one-cell wall or displaced hull.
+    if !solid(pos-vec2<i32>(1,0)){far_left=neighbour_height(pos-vec2<i32>(2,0),left);}
+    if !solid(pos+vec2<i32>(1,0)){far_right=neighbour_height(pos+vec2<i32>(2,0),right);}
+    // Short capillary ripples disperse instead of preserving one broad hump.
+    // Stronger damping removes long-lived travelling ridges after the impact.
+    let acceleration=surface_acceleration(old.x,vec2<f32>(left,right),vec2<f32>(far_left,far_right),1764.0,120.0,3.0);
+    var v=(old.y+acceleration/60.0)*0.965;
     var h=old.x+v/60.0;
     for(var n=0u;n<=p.extra.x;n++) {
         let impact=hydro[IMPACT_BASE+n];
@@ -354,8 +364,12 @@ fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
         if abs(d)>6.0{continue;}
         // Depression and raised shoulders have zero net area in the continuum.
         let falling=impact.w>0.0;
-        let profile=select(exp(-d*d*0.5)-0.5*exp(-d*d*0.125),(1.0-d*d)*exp(-d*d*0.5),falling);
+        let profile=select(exp(-d*d*0.5)-0.5*exp(-d*d*0.125),surface_pulse(d),falling);
         h+=impact.z*profile*select(2.0,3.5,falling)*sign(impact.w)/f32(max(1u,p.extra.y));
+        if falling {
+            let shoulder=(abs(f32(pos.x)+0.5-impact.x)-abs(impact.w)*1.4)/2.4;
+            v-=impact.z*6.0*surface_pulse(shoulder)/f32(max(1u,p.extra.y));
+        }
     }
     for(var n=0u;n<p.mode.w;n++){let source=pours[n];if source.z!=0||source.w<=0||source.w>512||abs(f32(pos.y-source.y))>2.0{continue;}
         let d=f32(pos.x-source.x)/1.6;h+=0.055*(exp(-d*d*0.5)-0.5*exp(-d*d*0.125))/f32(max(1u,p.extra.y));}

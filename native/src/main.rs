@@ -58,6 +58,7 @@ mod water_flow_checks;
 mod water_pass_checks;
 mod water_refraction_checks;
 mod water_region_checks;
+mod water_snapshot_checks;
 mod wave_checks;
 mod weather_force_checks;
 use anyhow::Result;
@@ -1489,6 +1490,12 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();
+    }
+    if std::env::args().any(|a| a == "--water-snapshot-test") {
+        return water_snapshot_checks::run();
+    }
+    if std::env::args().any(|a| a == "--water-snapshot-bench") {
+        return water_snapshot_checks::bench();
     }
     if std::env::args().any(|a| a == "--water-column-test") {
         return water_column_checks::run();

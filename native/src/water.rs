@@ -48,6 +48,10 @@ pub struct WaterForcing {
     pub radial: Option<f32>,
 }
 pub struct GpuWater {
+    snapshot_slots: [u64; 3],
+    snapshot_rect: Option<[i32; 4]>,
+    pub(crate) reference_full_snapshots: bool,
+    pub(crate) snapshot_bytes_copied: u64,
     surface_cache_pipeline: wgpu::ComputePipeline,
     surface_cache_active: bool,
     pub(crate) reference_column_water_steps: bool,
@@ -246,11 +250,12 @@ impl GpuWater {
             label: Some("conservative water compute"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}",
                     include_str!("body-common.wgsl"),
                     include_str!("engine/field-response.wgsl"),
                     include_str!("engine/flow-response.wgsl"),
                     include_str!("engine/first_match.wgsl"),
+                    include_str!("engine/surface-wave.wgsl"),
                     include_str!("water.wgsl")
                 )
                 .into(),
@@ -347,6 +352,10 @@ impl GpuWater {
         let (tx, rx) = mpsc::channel();
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
+            snapshot_slots: [0; 3],
+            snapshot_rect: None,
+            reference_full_snapshots: false,
+            snapshot_bytes_copied: 0,
             surface_cache_pipeline,
             surface_cache_active: false,
             reference_column_water_steps: false,
@@ -583,6 +592,7 @@ impl GpuWater {
         let player = forcing.player;
         self.flow_enabled = forcing.flow_drag > 0.0 || forcing.radial.is_some();
         if self.tags_dirty {
+            self.snapshot_rect = None;
             queue.write_buffer(&self.tags, 0, bytemuck::cast_slice(&self.tag_data));
             self.tags_dirty = false;
         }
@@ -634,7 +644,8 @@ impl GpuWater {
                     | (u32::from(self.reference_full_exchange) << 2)
                     | (u32::from(forcing.radial.is_some()) << 3)
                     | (u32::from(!self.reference_region_water_steps) << 4)
-                    | (u32::from(self.surface_cache_active) << 5),
+                    | (u32::from(self.surface_cache_active) << 5)
+                    | (u32::from(!self.reference_full_snapshots) << 6),
                 u32::from(player.is_some()) | (u32::from(rising_start) << 1),
             ]));
         }
@@ -649,6 +660,36 @@ impl GpuWater {
             ]));
         }
         queue.write_buffer(&self.params, 0, &data);
+        if !self.reference_full_snapshots
+            && self.snapshot_rect != Some(self.rect)
+            && (self.contact_water_possible
+                || self.restored_momentum_possible
+                || self.reference_empty_water_steps)
+        {
+            let plan = |x: i32, y: i32| {
+                let rect = [
+                    self.rect[0].saturating_sub(x).max(0),
+                    self.rect[1].saturating_sub(y).max(0),
+                    self.rect[2]
+                        .saturating_add(x)
+                        .min(strata_native::terrain::WIDTH),
+                    self.rect[3]
+                        .saturating_add(y)
+                        .min(strata_native::terrain::HEIGHT),
+                ];
+                strata_native::engine::snapshot_ranges::tagged_slots(
+                    rect,
+                    128,
+                    self.slots.iter().map(|(&slot, &(x, y))| (slot, [x, y])),
+                )
+            };
+            let near = plan(1, 1);
+            let waves = plan(2, 9);
+            // One entry snapshot freezes both velocities and waves. The larger
+            // wave footprint is also conservative for velocity readers.
+            self.snapshot_slots = [waves, near, waves];
+            self.snapshot_rect = Some(self.rect);
+        }
         if !self.reference_region_water_steps
             && (self.contact_water_possible
                 || self.restored_momentum_possible
@@ -686,13 +727,7 @@ impl GpuWater {
         let gx = ((self.rect[2] - self.rect[0]) as u32).div_ceil(8);
         let gy = ((self.rect[3] - self.rect[1]) as u32).div_ceil(8);
         if solve_steps != 0 {
-            encoder.copy_buffer_to_buffer(
-                &self.buffer,
-                0,
-                &self.support,
-                0,
-                TILE_BYTES * SLOTS as u64 * 5,
-            );
+            self.copy_snapshot(encoder, 0);
         }
         if steps != 0 {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -738,13 +773,7 @@ impl GpuWater {
                 pass.dispatch_workgroups(gx, gy, 1);
                 self.flow_steps += 1;
             }
-            encoder.copy_buffer_to_buffer(
-                &self.buffer,
-                0,
-                &self.support,
-                0,
-                TILE_BYTES * SLOTS as u64,
-            );
+            self.copy_snapshot(encoder, 1);
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("conservative liquid exchanges"),
                 timestamp_writes: None,
@@ -786,7 +815,9 @@ impl GpuWater {
                 );
             }
         }
-        for _ in 0..solve_steps {
+        // Entry snapshots already froze wave planes. Only an additional wave
+        // iteration needs a refresh; there is no blit before the first or after the last.
+        for wave in 0..solve_steps {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("free surface gravity waves"),
                 timestamp_writes: None,
@@ -795,13 +826,10 @@ impl GpuWater {
             pass.set_bind_group(0, &self.bind[0], &[]);
             pass.dispatch_workgroups(gx, gy, 1);
             drop(pass);
-            encoder.copy_buffer_to_buffer(
-                &self.buffer,
-                TILE_BYTES * SLOTS as u64 * 3,
-                &self.support,
-                TILE_BYTES * SLOTS as u64 * 3,
-                TILE_BYTES * SLOTS as u64 * 2,
-            );
+            // No consumer observes the final wave snapshot before the next tick.
+            if self.reference_full_snapshots || wave + 1 < solve_steps {
+                self.copy_snapshot(encoder, 2);
+            }
         }
         if steps != 0
             && self
@@ -824,6 +852,61 @@ impl GpuWater {
         self.last_tick = self.desired_tick;
         self.pour_count = 0;
         self.queued_pours.clear();
+    }
+    fn copy_snapshot(&mut self, encoder: &mut wgpu::CommandEncoder, plan: usize) {
+        if self.reference_full_snapshots {
+            let (first, count) = match plan {
+                0 => (0, 5),
+                1 => (0, 1),
+                2 => (3, 2),
+                _ => unreachable!(),
+            };
+            let offset = TILE_BYTES * SLOTS as u64 * first;
+            let size = TILE_BYTES * SLOTS as u64 * count;
+            encoder.copy_buffer_to_buffer(&self.buffer, offset, &self.support, offset, size);
+            self.snapshot_bytes_copied += size;
+        } else {
+            let (first, count) = match plan {
+                0 => (1, 4),
+                1 => (0, 1),
+                2 => (3, 2),
+                _ => unreachable!(),
+            };
+            let mut pending: Option<(u64, u64)> = None;
+            for field in first..first + count {
+                for (slot, slots) in
+                    strata_native::engine::snapshot_ranges::SlotRuns::new(self.snapshot_slots[plan])
+                {
+                    let start = (field * SLOTS as u64 + slot as u64) * TILE_BYTES;
+                    let end = start + slots as u64 * TILE_BYTES;
+                    if let Some((begin, previous_end)) = pending {
+                        if previous_end == start {
+                            pending = Some((begin, end));
+                            continue;
+                        }
+                        encoder.copy_buffer_to_buffer(
+                            &self.buffer,
+                            begin,
+                            &self.support,
+                            begin,
+                            previous_end - begin,
+                        );
+                        self.snapshot_bytes_copied += previous_end - begin;
+                    }
+                    pending = Some((start, end));
+                }
+            }
+            if let Some((begin, end)) = pending {
+                encoder.copy_buffer_to_buffer(
+                    &self.buffer,
+                    begin,
+                    &self.support,
+                    begin,
+                    end - begin,
+                );
+                self.snapshot_bytes_copied += end - begin;
+            }
+        }
     }
     pub(crate) fn diagnostic_hydro(&self, encoder: &mut wgpu::CommandEncoder, serial: bool) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -996,6 +1079,7 @@ impl GpuWater {
         self.readbacks.is_empty()
     }
     pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
+        self.snapshot_rect = None;
         self.contact_water_possible = false;
         self.restored_momentum_possible = false;
         self.slots.clear();
