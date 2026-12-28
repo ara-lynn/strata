@@ -4,6 +4,9 @@ use crate::{simulation::Player, terrain::CHUNK, world::World};
 use bytemuck::{Pod, Zeroable};
 use rapier2d::prelude::*;
 use std::collections::HashMap;
+#[cfg(test)]
+#[path = "terrain_lifecycle_checks.rs"]
+mod terrain_lifecycle_checks;
 pub const PX: f32 = 16.0;
 pub const GRAVITY: f32 = 1200.0 / PX;
 pub const WATER_DENSITY: f32 = 30.0;
@@ -2234,16 +2237,20 @@ impl Physics {
     }
     /// Rebuild only changed snow strips, on their original rigid body, with zero added mass.
     pub fn set_snow_cover(&mut self, strips: &[(u32, [f32; 4])]) {
-        let mut groups: HashMap<u32, Vec<[f32; 4]>> = HashMap::new();
+        // Arena free slots affect contact ordering. Never mutate the scene in
+        // randomized hash iteration order, even for distant/removed geometry.
+        let mut groups: std::collections::BTreeMap<u32, Vec<[f32; 4]>> =
+            std::collections::BTreeMap::new();
         for &(id, r) in strips {
             groups.entry(id).or_default().push(r);
         }
-        let stale: Vec<_> = self
+        let mut stale: Vec<_> = self
             .snow_bodies
             .keys()
             .filter(|id| !groups.contains_key(id))
             .copied()
             .collect();
+        stale.sort_unstable();
         for id in stale {
             if let Some(old) = self.snow_bodies.remove(&id) {
                 for h in old.colliders {
@@ -2518,7 +2525,9 @@ impl Physics {
                     )
                 })
                 .collect();
-            for (_, h) in reusable {
+            let mut retired: Vec<_> = reusable.into_iter().collect();
+            retired.sort_unstable_by_key(|(rect, _)| *rect);
+            for (_, h) in retired {
                 self.scene.remove_collider(h);
             }
             self.tiles.insert(
@@ -2530,12 +2539,13 @@ impl Physics {
                 },
             );
         }
-        let obsolete: Vec<_> = self
+        let mut obsolete: Vec<_> = self
             .tiles
             .keys()
             .filter(|key| !self.terrain_seen.contains(key))
             .copied()
             .collect();
+        obsolete.sort_unstable();
         for key in obsolete {
             for c in self.tiles.remove(&key).unwrap().colliders {
                 self.scene.remove_collider(c);
