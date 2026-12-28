@@ -38,3 +38,46 @@ fn independent_collision_classes_keep_the_foundation_geometry_stable() {
     assert!(after.contains(&before[0]));
     assert_eq!(after.iter().map(|r| r[2] * r[3]).sum::<i32>(), 513);
 }
+
+#[test]
+fn empty_contact_region_never_rejects_an_actual_cell_overlap() {
+    let mut scene = PhysicsWorld::new();
+    let mut handles = Vec::new();
+    for (x, y) in [
+        (-32.01, -0.01),
+        (-0.01, 31.99),
+        (32.01, 32.01),
+        (63.99, -32.01),
+    ] {
+        handles.push(scene.insert_collider(
+            ColliderBuilder::ball(0.12).translation(Vector::new(x, y)),
+            None,
+        ));
+    }
+    let sensor = scene.insert_collider(
+        ColliderBuilder::ball(2.0)
+            .translation(Vector::new(150.0, 150.0))
+            .sensor(true),
+        None,
+    );
+    let mut contacts = CellContacts::default();
+    contacts.rebuild(
+        &scene,
+        handles.into_iter().chain(std::iter::once(sensor)),
+        1.0,
+    );
+    assert!(!contacts.may_overlap_cells([145, 145], [155, 155]));
+    let mut hits = 0;
+    for y in -35..66 {
+        for x in -35..66 {
+            if contacts.overlaps(&scene, x, y) {
+                hits += 1;
+                assert!(contacts.may_overlap_cells([x, y], [x, y]));
+                assert!(contacts.may_overlap_cells([x - 4, y - 6], [x + 4, y + 3]));
+            }
+        }
+    }
+    assert!(hits >= 4);
+    contacts.rebuild(&scene, std::iter::empty(), 1.0);
+    assert!(!contacts.may_overlap_cells([-40, -40], [70, 70]));
+}

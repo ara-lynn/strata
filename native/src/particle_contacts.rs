@@ -5,6 +5,11 @@ use crate::physics::{PX, Physics};
 use std::collections::HashMap;
 const SIDE: f32 = 32.0;
 pub trait SolidQuery {
+    /// False must prove that no cell in the inclusive rectangle overlaps a body.
+    /// Unknown implementations retain exact probing through a conservative true.
+    fn may_overlap_cells(&self, _min: [i32; 2], _max: [i32; 2]) -> bool {
+        true
+    }
     fn point_solid(&self, x: f32, y: f32) -> bool;
     /// A settled grain occupies a whole pixel, not just its centre.
     fn cell_overlap(&self, x: i32, y: i32) -> bool {
@@ -204,6 +209,9 @@ impl ParticleContacts<'_> {
     }
 }
 impl SolidQuery for ParticleContacts<'_> {
+    fn may_overlap_cells(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        self.index.solids.may_overlap_cells(min, max)
+    }
     fn cell_overlap(&self, x: i32, y: i32) -> bool {
         self.index.solids.overlaps(&self.physics.scene, x, y)
     }

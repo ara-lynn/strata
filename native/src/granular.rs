@@ -1,6 +1,78 @@
 //! Local, supported deposition: loose grains cannot form floating strings.
 use crate::{noise::Noise, particle_contacts::SolidQuery, world::World};
+#[inline]
 pub fn deposit(
+    world: &mut World,
+    physics: &impl SolidQuery,
+    position: [f32; 2],
+    mat: u8,
+    tick: u64,
+) -> bool {
+    let placed = deposit_search(world, physics, position, mat, tick);
+    #[cfg(test)]
+    deposit_checks::observe_attempt(world, physics, position, placed);
+    placed
+}
+struct EmptyContacts;
+impl SolidQuery for EmptyContacts {
+    fn point_solid(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+    fn cell_overlap(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
+}
+struct MemoContacts<'a, Q> {
+    query: &'a Q,
+    memo: crate::engine::cell_memo::CellMemo,
+}
+impl<Q: SolidQuery> SolidQuery for MemoContacts<'_, Q> {
+    fn point_solid(&self, x: f32, y: f32) -> bool {
+        self.query.point_solid(x, y)
+    }
+    fn cell_overlap(&self, x: i32, y: i32) -> bool {
+        self.memo
+            .get_or_query(x, y, || self.query.cell_overlap(x, y))
+    }
+}
+#[inline(never)]
+fn world_support_in_window(world: &World, x: i32, y: i32) -> bool {
+    let mut row = [0; 9];
+    (y - 6..=y + 3).rev().any(|yy| {
+        world.material_row(x - 4, yy, &mut row, 2);
+        row.into_iter().any(crate::reactive_liquids::solid_material)
+    })
+}
+fn deposit_search(
+    world: &mut World,
+    physics: &impl SolidQuery,
+    position: [f32; 2],
+    mat: u8,
+    tick: u64,
+) -> bool {
+    let x = position[0].floor() as i32;
+    let y = position[1].floor() as i32;
+    if world
+        .get(x, y)
+        .is_some_and(crate::reactive_liquids::solid_material)
+    {
+        return deposit_ranked(world, physics, position, mat, tick);
+    }
+    let depth = i32::from(crate::catalog::get().material(mat).slump_depth).max(1);
+    if !physics.may_overlap_cells([x - 4, y - 5], [x + 4, y + 2 + depth]) {
+        if !world.solid(x, y + 1) && !world_support_in_window(world, x, y) {
+            return false;
+        }
+        deposit_ranked(world, &EmptyContacts, position, mat, tick)
+    } else {
+        let query = MemoContacts {
+            query: physics,
+            memo: crate::engine::cell_memo::CellMemo::new([x - 4, y - 5]),
+        };
+        deposit_ranked(world, &query, position, mat, tick)
+    }
+}
+fn deposit_ranked(
     world: &mut World,
     physics: &impl SolidQuery,
     position: [f32; 2],

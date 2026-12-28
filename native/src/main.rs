@@ -48,6 +48,7 @@ mod snow_load_checks;
 mod spark_checks;
 mod surface;
 mod surface_checks;
+mod terrain_speck_checks;
 mod water;
 mod water_checks;
 mod water_contact_checks;
@@ -1513,6 +1514,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--actor-current-test") {
         return current_checks::actors();
+    }
+    if std::env::args().any(|a| a == "--terrain-speck-test") {
+        return terrain_speck_checks::run();
     }
     if std::env::args().any(|a| a == "--flora-test") {
         return flora_checks::run();

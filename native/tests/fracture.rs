@@ -240,3 +240,114 @@ fn rock_is_more_resistant_than_dirt_and_clay() {
     assert!(removed_dirt > removed_clay);
     assert!(removed_clay > removed_rock);
 }
+
+#[test]
+fn a_background_anchor_cannot_leave_a_single_terrain_pixel_floating_after_a_cut() {
+    let mut s = arena();
+    s.world.set(120, 120, 2);
+    s.world.set(120, 121, 2);
+    let (key, i) = World::location(120, 120);
+    s.world.chunks.get_mut(&key).unwrap().anchors[i] = 2;
+    s.world.set(120, 121, 0);
+    let before = units(&s);
+    s.release_detached();
+    assert_eq!(
+        s.world.get(120, 120),
+        Some(0),
+        "one background anchor still suspends a pixel"
+    );
+    assert_eq!(units(&s), before);
+    assert!(
+        s.grains
+            .iter()
+            .any(|g| g.mat == 4 && g.x == 120.5 && g.y == 120.5)
+    );
+}
+
+#[test]
+fn generated_or_restored_singleton_is_released_without_a_cut_and_keeps_its_color() {
+    let mut s = arena();
+    s.world.set_colored(120, 120, 2, 0x706050);
+    let (key, i) = World::location(120, 120);
+    s.world.chunks.get_mut(&key).unwrap().anchors[i] = 2;
+    s.world.structural_changes.clear();
+    let before = units(&s);
+    // The existing cellular-material pass runs on even fixed ticks.
+    for _ in 0..2 {
+        s.step(&Input::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert_eq!(s.world.get(120, 120), Some(0));
+    assert_eq!(units(&s), before);
+    assert!(s.grains.iter().any(|g| g.mat == 4 && g.color == 0x706050));
+}
+
+#[test]
+fn single_ground_cell_on_a_rigid_surface_waits_until_the_surface_moves() {
+    use rapier2d::prelude::*;
+    let mut s = arena();
+    let id = s.physics.spawn(BodyKind::Beam, 120.0, 127.0).unwrap();
+    let h = s.physics.props.iter().find(|p| p.id == id).unwrap().handle;
+    s.physics.scene.bodies[h].set_body_type(RigidBodyType::Fixed, true);
+    let shape = s.physics.scene.colliders[s.physics.scene.bodies[h].colliders()[0]]
+        .shape()
+        .as_cuboid()
+        .unwrap();
+    let y = (127.0 - shape.half_extents.y * PX).floor() as i32 - 1;
+    s.world.set(120, y, 2);
+    for _ in 0..60 {
+        s.step(&Input::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert_eq!(s.world.get(120, y), Some(2));
+    s.physics.scene.bodies[h].set_translation(Vector::new(300.0 / PX, 127.0 / PX), true);
+    for _ in 0..3 {
+        s.step(&Input::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert_eq!(s.world.get(120, y), Some(0));
+}
+
+#[test]
+fn singleton_at_a_chunk_seam_waits_for_known_neighbours_then_falls() {
+    let mut s = arena();
+    let next = s.world.chunks.remove(&(1, 0)).unwrap();
+    s.world.set(127, 120, 2);
+    for _ in 0..40 {
+        s.step(&Input::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert_eq!(s.world.get(127, 120), Some(2));
+    s.world.chunks.insert((1, 0), next);
+    for _ in 0..2 {
+        s.step(&Input::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert_eq!(s.world.get(127, 120), Some(0));
+}
+#[test]
+fn particle_capacity_does_not_lose_or_permanently_strand_a_singleton() {
+    use strata_native::simulation::Grain;
+    let mut s = arena();
+    s.world.set(120, 120, 2);
+    for i in 0..24000 {
+        s.grains.push(Grain {
+            x: 300.5,
+            y: 50.5,
+            vx: 0.0,
+            vy: 0.0,
+            mat: 14,
+            seed: i + 1,
+            color: 0,
+            ember: 0.0,
+            burning: 0.0,
+        });
+    }
+    for _ in 0..34 {
+        s.step(&Input::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert_eq!(s.world.get(120, 120), Some(2));
+    // Free test capacity after the ordinary 30-tick sleep window.
+    s.grains.clear();
+    let before = units(&s);
+    for _ in 0..2 {
+        s.step(&Input::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert_eq!(s.world.get(120, 120), Some(0));
+    assert_eq!(units(&s), before);
+}

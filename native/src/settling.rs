@@ -49,6 +49,12 @@ pub struct TileRest {
     last_prune: u64,
 }
 impl TileRest {
+    /// Retry deferred local work once particle capacity becomes available.
+    pub fn keep_active(&mut self, key: (i32, i32), tick: u64) {
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.1 = tick;
+        }
+    }
     pub fn active(&mut self, key: (i32, i32), stamp: u64, tick: u64, force: bool) -> bool {
         if self.entries.len() >= 1024 && self.last_prune != tick {
             self.entries.retain(|_, v| tick.saturating_sub(v.1) < 600);

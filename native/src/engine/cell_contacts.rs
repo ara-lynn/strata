@@ -61,6 +61,14 @@ impl CellContacts {
         }
         self.bins.retain(|_, list| !list.is_empty());
     }
+    /// Conservative broad phase over inclusive integer cells. A populated bin
+    /// may be a false positive; an empty result proves no indexed shape overlaps.
+    pub fn may_overlap_cells(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        (min[1].div_euclid(SIDE)..=max[1].div_euclid(SIDE)).any(|y| {
+            (min[0].div_euclid(SIDE)..=max[0].div_euclid(SIDE))
+                .any(|x| self.bins.get(&(x, y)).is_some_and(|list| !list.is_empty()))
+        })
+    }
     pub fn overlaps(&self, scene: &PhysicsWorld, x: i32, y: i32) -> bool {
         self.bins
             .get(&(x.div_euclid(SIDE), y.div_euclid(SIDE)))

@@ -275,6 +275,17 @@ pub fn impact_pieces(voxels: Vec<Voxel>) -> Vec<Raster> {
 }
 /// Unknown neighbours, anchors, large bodies and the local search boundary are
 /// supports. No scan expands into the whole world or detaches a complete layer.
+/// A background anchor cannot suspend a single isolated unit of cohesive ground.
+pub fn isolated_ground(world: &World, x: i32, y: i32) -> Option<u8> {
+    let mat = world.get(x, y)?;
+    if !cohesive(mat) {
+        return None;
+    }
+    crate::engine::grid_connectivity::isolated4([x, y], |x, y| {
+        world.get(x, y).map(crate::reactive_liquids::solid_material)
+    })
+    .then_some(mat)
+}
 pub fn detached(world: &World, removed: &[(i32, i32)]) -> Vec<Raster> {
     let mut seen = HashSet::new();
     let mut supported = HashSet::new();
@@ -284,6 +295,22 @@ pub fn detached(world: &World, removed: &[(i32, i32)]) -> Vec<Raster> {
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let seed = (rx + dx, ry + dy);
             if seen.contains(&seed) || !world.get(seed.0, seed.1).is_some_and(cohesive) {
+                continue;
+            }
+            if let Some(mat) = isolated_ground(world, seed.0, seed.1) {
+                if budget == 0 {
+                    return out;
+                }
+                budget -= 1;
+                seen.insert(seed);
+                out.push(
+                    Raster::from_voxels(&[Voxel {
+                        x: seed.0,
+                        y: seed.1,
+                        mat,
+                    }])
+                    .unwrap(),
+                );
                 continue;
             }
             let mut q = VecDeque::from([seed]);

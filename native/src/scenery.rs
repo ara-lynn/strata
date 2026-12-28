@@ -207,8 +207,9 @@ mod tests {
         s.weather.enabled = false;
         for x in 0..512 {
             s.world.set(x, 150, 2);
+            // A real ceiling: the old isolated support pixel is now correctly debris.
+            s.world.set(x, 39, 2);
         }
-        s.world.set(80, 39, 2);
         let r = stalactite(80, 40, 26, 10, 13);
         let count = r.count();
         let id = s.physics.make_formation(r).unwrap();

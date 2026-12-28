@@ -1698,7 +1698,48 @@ impl Simulation {
                         17 => 2,
                         21 => 6,
                         8 => 4,
-                        _ => continue,
+                        _ => {
+                            // Reuse the active-tile scan. No new whole-world pass;
+                            // generated/restored specks and support edits enter here.
+                            if mat != 0
+                                && fracture::cohesive(mat)
+                                && !crate::reactive_liquids::solid_material(below[column])
+                                && (column == 0
+                                    || !crate::reactive_liquids::solid_material(
+                                        materials[column - 1],
+                                    ))
+                                && (column + 1 == materials.len()
+                                    || !crate::reactive_liquids::solid_material(
+                                        materials[column + 1],
+                                    ))
+                                && !self.buildings.contains(x, y)
+                                && fracture::isolated_ground(&self.world, x, y).is_some()
+                                && !contacts.cell_overlap(x, y + 1)
+                            {
+                                if self.grains.len() < 24000 {
+                                    let color = self.world.color(x, y);
+                                    self.world.set(x, y, 0);
+                                    materials[column] = 0;
+                                    self.grains.push(Grain {
+                                        x: x as f32 + 0.5,
+                                        y: y as f32 + 0.5,
+                                        vx: 0.0,
+                                        vy: 0.0,
+                                        mat: fracture::debris(mat),
+                                        color,
+                                        seed: 0,
+                                        ember: 0.0,
+                                        burning: 0.0,
+                                    });
+                                } else {
+                                    self.tile_rest.keep_active(
+                                        (x.div_euclid(32), y.div_euclid(32)),
+                                        self.tick,
+                                    );
+                                }
+                            }
+                            continue;
+                        }
                     };
                     if self.buildings.contains(x, y) {
                         continue;
