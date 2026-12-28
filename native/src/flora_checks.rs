@@ -9,6 +9,12 @@ use strata_native::{
 };
 /// Independent of the older inherited-bend diagnostic.
 pub fn local_flow() -> Result<()> {
+    local_load(false)
+}
+pub fn local_field() -> Result<()> {
+    local_load(true)
+}
+fn local_load(radial: bool) -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     let mut s = Simulation::new(137);
     s.physics = Physics::new(30.0, 261.0);
@@ -41,16 +47,30 @@ pub fn local_flow() -> Result<()> {
         s.physics.step_skeletons([0.0; 2], tick, 0.0, &[]);
     }
     let before = capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
-    s.physics
-        .flows
-        .replace(vec![strata_native::engine::flows::FlowSource {
-            id: 1,
-            position: [210.0, 180.0],
-            radius: 250.0,
-            velocity: [700.0, 0.0],
-            influence: 1.0,
-            owner: None,
-        }])?;
+    if radial {
+        s.physics
+            .fields
+            .replace(vec![strata_native::engine::fields::RadialSource {
+                id: 1,
+                position: [340.0, 160.0],
+                radius: 400.0,
+                core_radius: 8.0,
+                strength: 1200.0,
+                channel: strata_native::engine::fields::Channel::Acceleration,
+                owner: None,
+            }])?;
+    } else {
+        s.physics
+            .flows
+            .replace(vec![strata_native::engine::flows::FlowSource {
+                id: 1,
+                position: [210.0, 180.0],
+                radius: 250.0,
+                velocity: [700.0, 0.0],
+                influence: 1.0,
+                owner: None,
+            }])?;
+    }
     for tick in 600..1000 {
         s.physics.step_skeletons([0.0; 2], tick, 0.0, &[]);
     }
@@ -76,10 +96,21 @@ pub fn local_flow() -> Result<()> {
             .all(|b| b.angle.is_finite() && b.angle.abs() <= 0.16)),
         "unbounded joint angle"
     );
-    capture::write_ppm("/tmp/strata-local-flow-before.ppm", 800, 600, &before)?;
-    capture::write_ppm("/tmp/strata-local-flow-after.ppm", 800, 600, &after)?;
+    let mode = if radial { "field" } else { "flow" };
+    capture::write_ppm(
+        &format!("/tmp/strata-local-{mode}-before.ppm"),
+        800,
+        600,
+        &before,
+    )?;
+    capture::write_ppm(
+        &format!("/tmp/strata-local-{mode}-after.ppm"),
+        800,
+        600,
+        &after,
+    )?;
     println!(
-        "GPU SKELETON FLOW PASS: {changed} changed pixels · rooted tree and foreground shrub · bounded hierarchy · rendered skin"
+        "GPU SKELETON {mode} PASS: {changed} changed pixels · rooted tree and foreground shrub · bounded hierarchy · rendered skin"
     );
     Ok(())
 }

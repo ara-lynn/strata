@@ -1608,7 +1608,15 @@ impl Physics {
                 rig.fold_against(&self.scene, p.handle, self.player, stamp);
                 continue;
             }
-            rig.prepare_flow(&self.flows, *body.position(), p.id, tick);
+            rig.prepare_forces(
+                crate::engine::fields::ForceSources {
+                    fields: &self.fields,
+                    flows: &self.flows,
+                },
+                *body.position(),
+                p.id,
+                tick,
+            );
             let local_wind = inv
                 * Vector::new(
                     wind * (1.0 + (tick as f32 * 0.031 + p.id as f32).sin() * 0.45),
@@ -1660,7 +1668,7 @@ impl Physics {
                     && !peers.is_empty()
                     && wind.abs() < 0.1
                     && shake.abs() < 0.0001
-                    && !rig.flow_active(),
+                    && !rig.external_active(),
                 signature,
             ) {
                 continue;

@@ -1418,6 +1418,12 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--spark-test") {
         return spark_checks::run();
     }
+    if std::env::args().any(|a| a == "--skeleton-field-test") {
+        return flora_checks::local_field();
+    }
+    if std::env::args().any(|a| a == "--skeleton-field-bench") {
+        return field_bench::skeletons();
+    }
     if std::env::args().any(|a| a == "--skeleton-flow-test") {
         return flora_checks::local_flow();
     }

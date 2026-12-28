@@ -22,18 +22,24 @@ struct Skin {
     weight: f32,
 }
 #[derive(Clone, Default)]
-struct FlowState {
+struct ExternalLoads {
     active: bool,
     previous: Vec<[f32; 2]>,
     loads: Vec<crate::engine::joint_loads::JointLoad>,
     torque: Vec<f32>,
     force: Vec<[f32; 2]>,
     last_tick: Option<u64>,
-    source_revision: u64,
+    flow_revision: u64,
+    field_revision: u64,
+    owner: u32,
+    flow_active: bool,
+    field_active: bool,
     pose_revision: u64,
     body_pose: [f32; 3],
     zero_velocity: bool,
     queries: u64,
+    field_queries: u64,
+    rebuilds: u64,
 }
 #[derive(Clone)]
 pub struct RestCollider {
@@ -45,11 +51,15 @@ pub struct RestCollider {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Skeleton {
     #[serde(skip)]
-    flow: FlowState,
+    external: ExternalLoads,
     #[serde(skip)]
-    flow_mass: Vec<f32>,
+    load_mass: Vec<f32>,
     #[serde(skip)]
-    flow_resistance: Vec<f32>,
+    load_resistance: Vec<f32>,
+    #[serde(skip)]
+    magnetic_mass: Vec<f32>,
+    #[serde(skip)]
+    magnetic_pixels: usize,
     #[serde(skip)]
     pose_revision: u64,
     #[serde(skip)]
@@ -267,9 +277,11 @@ impl Skeleton {
             .map_or(0, |(i, _)| i)
     }
     pub fn bind(&mut self, r: &Raster) {
-        self.flow = Default::default();
-        self.flow_mass = vec![0.0; self.bones.len()];
-        self.flow_resistance = vec![0.0; self.bones.len()];
+        self.external = Default::default();
+        self.load_mass = vec![0.0; self.bones.len()];
+        self.load_resistance = vec![0.0; self.bones.len()];
+        self.magnetic_mass = vec![0.0; self.bones.len()];
+        self.magnetic_pixels = 0;
         self.size = [r.width as f32, r.height as f32];
         self.dims = [r.width.div_ceil(4) + 1, r.height.div_ceil(4) + 1];
         self.skin.clear();
@@ -321,13 +333,13 @@ impl Skeleton {
             let skin = &self.skin[(i / r.width / 4) * self.dims[0] + (i % r.width / 4)];
             self.bones[skin.ids[0]].mass += mass * skin.weight;
             self.bones[skin.ids[1]].mass += mass * (1.0 - skin.weight);
-            let drag = crate::catalog::get()
-                .material_profile(mat)
-                .flow_response
-                .linear_drag;
+            let profile = crate::catalog::get().material_profile(mat);
+            let drag = profile.flow_response.linear_drag;
+            self.magnetic_pixels += usize::from(profile.field_response.magnetic > 0.0);
             for (bone, weight) in [(skin.ids[0], skin.weight), (skin.ids[1], 1.0 - skin.weight)] {
-                self.flow_mass[bone] += mass * weight;
-                self.flow_resistance[bone] += mass * weight * drag;
+                self.load_mass[bone] += mass * weight;
+                self.load_resistance[bone] += mass * weight * drag;
+                self.magnetic_mass[bone] += mass * weight * profile.field_response.magnetic;
             }
         }
         if self.folds.len() != self.skin.len()
@@ -528,35 +540,51 @@ impl Skeleton {
             14 => 0.001,
             _ => 0.0,
         };
-        let delta_mass = mass(to) - mass(from);
-        let delta_drag = mass(to)
-            * crate::catalog::get()
-                .material_profile(to)
-                .flow_response
-                .linear_drag
-            - mass(from)
-                * crate::catalog::get()
-                    .material_profile(from)
-                    .flow_response
-                    .linear_drag;
+        let old_mass = mass(from);
+        let new_mass = mass(to);
+        let old_profile = crate::catalog::get().material_profile(from);
+        let new_profile = crate::catalog::get().material_profile(to);
+        let delta_mass = new_mass - old_mass;
+        let delta_drag = new_mass * new_profile.flow_response.linear_drag
+            - old_mass * old_profile.flow_response.linear_drag;
+        let delta_magnetic = new_mass * new_profile.field_response.magnetic
+            - old_mass * old_profile.field_response.magnetic;
         let Some(skin) = self
             .skin
             .get((index / width / 4) * self.dims[0] + (index % width / 4))
         else {
             return;
         };
+        self.magnetic_pixels =
+            self.magnetic_pixels.saturating_sub(usize::from(
+                old_mass > 0.0 && old_profile.field_response.magnetic > 0.0,
+            )) + usize::from(new_mass > 0.0 && new_profile.field_response.magnetic > 0.0);
         for (bone, weight) in [(skin.ids[0], skin.weight), (skin.ids[1], 1.0 - skin.weight)] {
-            self.flow_mass[bone] = (self.flow_mass[bone] + delta_mass * weight).max(0.0);
-            self.flow_resistance[bone] =
-                (self.flow_resistance[bone] + delta_drag * weight).max(0.0);
+            self.load_mass[bone] = (self.load_mass[bone] + delta_mass * weight).max(0.0);
+            self.load_resistance[bone] =
+                (self.load_resistance[bone] + delta_drag * weight).max(0.0);
+            self.magnetic_mass[bone] =
+                (self.magnetic_mass[bone] + delta_magnetic * weight).max(0.0);
         }
-        self.flow.last_tick = None;
+        self.external.last_tick = None;
     }
     pub fn flow_active(&self) -> bool {
-        self.flow.active
+        self.external.flow_active
+    }
+    pub fn external_active(&self) -> bool {
+        self.external.active
+    }
+    pub fn field_active(&self) -> bool {
+        self.external.field_active
+    }
+    pub fn field_queries(&self) -> u64 {
+        self.external.field_queries
+    }
+    pub fn load_rebuilds(&self) -> u64 {
+        self.external.rebuilds
     }
     pub fn flow_queries(&self) -> u64 {
-        self.flow.queries
+        self.external.queries
     }
     pub fn prepare_flow(
         &mut self,
@@ -565,31 +593,68 @@ impl Skeleton {
         owner: u32,
         tick: u64,
     ) {
+        self.prepare_forces(
+            crate::engine::fields::ForceSources {
+                fields: &Default::default(),
+                flows,
+            },
+            pose,
+            owner,
+            tick,
+        );
+    }
+    /// Bounded material loads share one hierarchy reduction and one pose cache.
+    pub fn prepare_forces(
+        &mut self,
+        sources: crate::engine::fields::ForceSources<'_>,
+        pose: Pose,
+        owner: u32,
+        tick: u64,
+    ) {
+        let flows = sources.flows;
+        let fields = sources.fields;
         let centre = pose.translation * PX;
         let radius = self.size[0].hypot(self.size[1]) * 0.5 + self.extent;
-        if flows.is_empty() || !flows.intersects_circle([centre.x, centre.y], radius, Some(owner)) {
-            self.flow.active = false;
-            self.flow.last_tick = None;
+        let flow_active =
+            !flows.is_empty() && flows.intersects_circle([centre.x, centre.y], radius, Some(owner));
+        // The maximum valid material response is a conservative channel reject;
+        // exact per-bone response is resolved below, without scanning the raster.
+        let field_active = fields.intersects_circle(
+            [centre.x, centre.y],
+            radius,
+            crate::engine::material::FieldResponse {
+                magnetic: if self.magnetic_pixels > 0 { 16.0 } else { 0.0 },
+            },
+            Some(owner),
+        );
+        self.external.flow_active = flow_active;
+        self.external.field_active = field_active;
+        if !flow_active && !field_active {
+            self.external.active = false;
+            self.external.last_tick = None;
             return;
         }
         let body_pose = [centre.x, centre.y, pose.rotation.angle()];
-        if self.flow.active
-            && self.flow.zero_velocity
-            && self.flow.source_revision == flows.revision()
-            && self.flow.pose_revision == self.pose_revision
-            && self.flow.body_pose == body_pose
-            && self.flow.last_tick == tick.checked_sub(1)
+        if self.external.active
+            && self.external.zero_velocity
+            && self.external.flow_revision == flows.revision()
+            && self.external.field_revision == fields.revision()
+            && self.external.owner == owner
+            && self.external.pose_revision == self.pose_revision
+            && self.external.body_pose == body_pose
+            && self.external.last_tick == tick.checked_sub(1)
         {
-            self.flow.last_tick = Some(tick);
+            self.external.last_tick = Some(tick);
             return;
         }
         let count = self.bones.len();
-        self.flow.loads.resize(count, Default::default());
-        self.flow.torque.resize(count, 0.0);
-        self.flow.force.resize(count, [0.0; 2]);
-        self.flow.previous.resize(count, [0.0; 2]);
-        let consecutive = self.flow.active && self.flow.last_tick == tick.checked_sub(1);
-        self.flow.zero_velocity = true;
+        self.external.loads.resize(count, Default::default());
+        self.external.torque.resize(count, 0.0);
+        self.external.force.resize(count, [0.0; 2]);
+        self.external.previous.resize(count, [0.0; 2]);
+        let consecutive = self.external.active && self.external.last_tick == tick.checked_sub(1);
+        self.external.zero_velocity = true;
+        let inverse = pose.rotation.inverse();
         for i in 0..count {
             let b = &self.bones[i];
             let point = self.bend(b.b);
@@ -597,37 +662,55 @@ impl Skeleton {
             let world = pose.transform_point(Vector::from(point) / PX) * PX;
             let world = [world.x, world.y];
             let v = if consecutive {
-                std::array::from_fn(|a| (world[a] - self.flow.previous[i][a]) * 60.0)
+                std::array::from_fn(|a| (world[a] - self.external.previous[i][a]) * 60.0)
             } else {
                 [0.0; 2]
             };
-            self.flow.zero_velocity &= v == [0.0; 2];
-            self.flow.previous[i] = world;
-            let mass = self.flow_mass.get(i).copied().unwrap_or(0.0);
-            let resistance = self.flow_resistance.get(i).copied().unwrap_or(0.0);
+            self.external.zero_velocity &= v == [0.0; 2];
+            self.external.previous[i] = world;
+            let mass = self.load_mass.get(i).copied().unwrap_or(0.0);
+            let resistance = self.load_resistance.get(i).copied().unwrap_or(0.0);
             let mut force = Vector::ZERO;
-            if i > 0 && mass > 0.0 && resistance > 0.0 {
+            if i > 0 && mass > 0.0 && resistance > 0.0 && flow_active {
                 let sample = flows.sample(world, Some(owner));
-                self.flow.queries = self.flow.queries.wrapping_add(1);
+                self.external.queries = self.external.queries.wrapping_add(1);
                 let length = (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]).max(1.0);
                 let geometry = 0.5 * (length.recip() + (2.0 * b.radius).max(1.0).recip());
                 let delta = sample.delta_velocity(v, resistance * geometry / (mass * 60.0));
                 // Convert physical load into the legacy angular-spring units,
                 // using the same scale as the existing gravity adapter.
-                force = pose.rotation.inverse() * Vector::from(delta) * (mass * 60.0 * 0.001875);
+                force = inverse * Vector::from(delta) * (mass * 60.0 * 0.001875);
             }
-            self.flow.loads[i] = crate::engine::joint_loads::JointLoad {
+            if i > 0 && mass > 0.0 && field_active {
+                let response = crate::engine::material::FieldResponse {
+                    magnetic: (self.magnetic_mass[i] / mass).clamp(0.0, 16.0),
+                };
+                if fields.may_affect(response) {
+                    let a = fields.acceleration(world, response, Some(owner));
+                    self.external.field_queries = self.external.field_queries.wrapping_add(1);
+                    force += inverse * Vector::from(a) * (mass * 0.001875);
+                }
+            }
+            self.external.loads[i] = crate::engine::joint_loads::JointLoad {
                 parent: b.parent,
                 anchor,
                 point,
                 force: [force.x, force.y],
             };
         }
-        self.flow.active = true;
-        self.flow.source_revision = flows.revision();
-        self.flow.pose_revision = self.pose_revision;
-        self.flow.body_pose = body_pose;
-        self.flow.last_tick = Some(tick);
+        crate::engine::joint_loads::reduce(
+            &self.external.loads,
+            &mut self.external.torque,
+            &mut self.external.force,
+        );
+        self.external.rebuilds = self.external.rebuilds.wrapping_add(1);
+        self.external.active = true;
+        self.external.flow_revision = flows.revision();
+        self.external.field_revision = fields.revision();
+        self.external.owner = owner;
+        self.external.pose_revision = self.pose_revision;
+        self.external.body_pose = body_pose;
+        self.external.last_tick = Some(tick);
     }
     pub fn step(&mut self, wind: [f32; 2], gravity: [f32; 2], loads: &[[f32; 2]], shake: f32) {
         self.torque_scratch.resize(self.bones.len(), 0.0);
@@ -666,13 +749,8 @@ impl Skeleton {
                 id = self.bones[id].parent;
             }
         }
-        if self.flow.active {
-            crate::engine::joint_loads::reduce(
-                &self.flow.loads,
-                &mut self.flow.torque,
-                &mut self.flow.force,
-            );
-            for (t, f) in self.torque_scratch.iter_mut().zip(&self.flow.torque) {
+        if self.external.active {
+            for (t, f) in self.torque_scratch.iter_mut().zip(&self.external.torque) {
                 *t += f * 0.016;
             }
         }

@@ -237,3 +237,109 @@ fn flow_bench(points: &[[f32; 2]]) -> Result<()> {
     }
     Ok(())
 }
+
+/// Synthetic CPU load: 32 coincident standing rigs, no GPU/Rapier integration.
+pub fn skeletons() -> Result<()> {
+    use strata_native::{
+        fracture::{Raster, Voxel},
+        physics::Physics,
+    };
+    let mut v = Vec::new();
+    for y in 160..270 {
+        for x in 97..104 {
+            v.push(Voxel { x, y, mat: 8 });
+        }
+    }
+    for y in 180..184 {
+        for x in 100..176 {
+            v.push(Voxel { x, y, mat: 8 });
+        }
+    }
+    for y in 165..180 {
+        for x in 156..183 {
+            v.push(Voxel { x, y, mat: 14 });
+        }
+    }
+    let raster = Raster::from_full_voxels(&v).unwrap();
+    println!(
+        "SKELETON FIELD BENCH · 32 overlapping rigs · CPU skeleton/contact/skin step · no GPU/Rapier integration · 300 measured ticks"
+    );
+    for n in [0, 1, 128] {
+        for active in [false, true] {
+            let mut p = Physics::new(20.0, 20.0);
+            for _ in 0..32 {
+                p.make_tree(raster.clone(), [100.0, 270.0], false).unwrap();
+            }
+            p.fields.replace(
+                (1..=n)
+                    .map(|id| RadialSource {
+                        id,
+                        position: [
+                            200.5 + (id % 16) as f32 * 3.0,
+                            160.5 + (id / 16) as f32 * 3.0,
+                        ],
+                        radius: 400.0,
+                        core_radius: 8.0,
+                        strength: 120.0 / n as f32,
+                        channel: Channel::Acceleration,
+                        owner: None,
+                    })
+                    .collect(),
+            )?;
+            let warm = if active { 120 } else { 1800 };
+            for tick in 0..warm {
+                p.step_skeletons([0.0; 2], tick, if active { 250.0 } else { 0.0 }, &[]);
+            }
+            let before = p
+                .props
+                .iter()
+                .map(|p| {
+                    let s = p.skeleton.as_ref().unwrap();
+                    (s.field_queries(), s.load_rebuilds())
+                })
+                .fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
+            let mut times = Vec::with_capacity(300);
+            for tick in warm..warm + 300 {
+                let start = Instant::now();
+                p.step_skeletons(
+                    black_box([0.0; 2]),
+                    black_box(tick),
+                    if active { 250.0 } else { 0.0 },
+                    &[],
+                );
+                black_box(&p);
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            let after = p
+                .props
+                .iter()
+                .map(|p| {
+                    let s = p.skeleton.as_ref().unwrap();
+                    (s.field_queries(), s.load_rebuilds())
+                })
+                .fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
+            let queries = after.0 - before.0;
+            let rebuilds = after.1 - before.1;
+            if !active {
+                anyhow::ensure!(queries == 0 && rebuilds == 0, "rest cache churned");
+            }
+            if active && n > 0 {
+                anyhow::ensure!(
+                    queries > 0 && rebuilds > 0,
+                    "active benchmark had no bone movement"
+                );
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "sources={n:3} {} · p50 {:.3}ms · p95 {:.3}ms · p99 {:.3}ms · max {:.3}ms · queries={queries} rebuilds={rebuilds} · bones={}",
+                if active { "active" } else { "rest" },
+                times[149],
+                times[284],
+                times[296],
+                times[299],
+                p.props[0].skeleton.as_ref().unwrap().bones.len()
+            );
+        }
+    }
+    Ok(())
+}
