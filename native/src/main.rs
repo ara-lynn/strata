@@ -26,6 +26,7 @@ mod gas_checks;
 mod glow_checks;
 mod gpu_flow_checks;
 mod insect_checks;
+mod insect_force_checks;
 mod kikimora_checks;
 mod layer_checks;
 mod leaf_feedback;
@@ -1367,6 +1368,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--insect-fire-test") {
         return insect_checks::combustion();
+    }
+    if std::env::args().any(|a| a == "--insect-force-bench") {
+        return insect_force_checks::bench();
     }
     if std::env::args().any(|a| a == "--insect-test") {
         return insect_checks::run();

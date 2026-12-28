@@ -1212,7 +1212,7 @@ impl Simulation {
                 });
             }
         }
-        self.insects.step(
+        self.insects.step_with_forces(
             &self.world,
             &contacts,
             if self.free_camera || self.fire.player_water > 0.2 {
@@ -1221,8 +1221,11 @@ impl Simulation {
                 Some(&self.player)
             },
             self.camera,
-            self.wind,
-            dt,
+            (self.wind, dt),
+            Some(crate::insects::FlightForces {
+                fields: &self.physics.fields,
+                flows: &self.physics.flows,
+            }),
         );
         self.leaf_water
             .prepare(&self.grains, &self.sparks, self.camera, self.tick);

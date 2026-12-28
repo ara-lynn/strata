@@ -361,3 +361,18 @@ fn gpu_gas_response_is_frozen_validated_and_old_worlds_default_to_zero() {
     );
     assert!(GamePack::load(Some(dir.path()), None).is_err());
 }
+
+#[test]
+fn insect_force_profiles_are_frozen_and_invalid_response_is_rejected() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    edit(dir.path(), "catalog/objects.json", |v| {
+        v["insects"]["fly"]["flow_response"]["linear_drag"] = 5.into()
+    });
+    let changed = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!base.live_compatible(&changed));
+    edit(dir.path(), "catalog/objects.json", |v| {
+        v["insects"]["fly"]["flow_response"]["linear_drag"] = 100.into()
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}

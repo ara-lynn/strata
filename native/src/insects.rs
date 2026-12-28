@@ -1,6 +1,16 @@
 //! Persistent lightweight flying entities. No Rapier bodies or frame-time spawning.
 use crate::{
-    glow::Glow, noise::Noise, particle_contacts::SolidQuery, simulation::Player, world::World,
+    engine::{
+        drive::DrivenAxis,
+        fields::Fields,
+        flows::{FlowResponse, Flows},
+        material::FieldResponse,
+    },
+    glow::Glow,
+    noise::Noise,
+    particle_contacts::SolidQuery,
+    simulation::Player,
+    world::World,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -21,6 +31,8 @@ pub struct Species {
     pub glow: Glow,
     pub burn_seconds: f32,
     pub shelter_radius: f32,
+    pub flow_response: FlowResponse,
+    pub field_response: FieldResponse,
 }
 impl Default for Species {
     fn default() -> Self {
@@ -48,6 +60,8 @@ impl Species {
             && (0.1..=3.0).contains(&self.burn_seconds)
             && (16.0..=256.0).contains(&self.shelter_radius)
             && self.glow.valid()
+            && self.flow_response.valid()
+            && self.field_response.valid()
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -80,6 +94,8 @@ pub struct Insect {
     pub kind: Kind,
     pub position: [f32; 2],
     pub velocity: [f32; 2],
+    #[serde(default, skip_serializing_if = "no_external_velocity")]
+    pub field_drive: [DrivenAxis; 2],
     pub home: [f32; 2],
     pub age: f32,
     pub pursuit: f32,
@@ -94,6 +110,15 @@ pub struct Insect {
     pub burning: f32,
     #[serde(default)]
     pub heat: f32,
+}
+fn no_external_velocity(v: &[DrivenAxis; 2]) -> bool {
+    v.iter().all(DrivenAxis::is_zero)
+}
+/// Borrowed registries, never cloned or serialized per insect.
+#[derive(Clone, Copy)]
+pub struct FlightForces<'a> {
+    pub fields: &'a Fields,
+    pub flows: &'a Flows,
 }
 impl Insect {
     pub fn appearance(&self) -> Glow {
@@ -131,6 +156,8 @@ pub struct Insects {
     #[serde(skip)]
     pub probes: Vec<[i32; 4]>,
     #[serde(skip)]
+    pub force_queries: [usize; 2],
+    #[serde(skip)]
     pub ashes: Vec<[f32; 2]>,
     #[serde(skip)]
     pub(crate) shelters: Vec<crate::insect_environment::Shelter>,
@@ -165,6 +192,7 @@ impl Insects {
             position,
             home: position,
             velocity: [0.0; 2],
+            field_drive: Default::default(),
             age: 0.0,
             pursuit: 0.0,
             reacting: false,
@@ -188,10 +216,12 @@ impl Insects {
                     && e.position
                         .into_iter()
                         .chain(e.velocity)
+                        .chain(e.field_drive.map(|v| v.0))
                         .chain(e.home)
                         .chain([e.age, e.pursuit, e.burning, e.heat])
                         .chain(e.shelter.into_iter().flatten())
                         .all(f32::is_finite)
+                    && e.field_drive.iter().all(|v| v.0.abs() <= 240.0)
                     && e.age >= 0.0
                     && (0.0..=3.0).contains(&e.burning)
                     && (0.0..=1.0).contains(&e.heat)
@@ -245,13 +275,54 @@ impl Insects {
         wind: f32,
         dt: f32,
     ) {
+        self.step_with_forces(world, contacts, player, camera, (wind, dt), None);
+    }
+    pub fn step_with_forces(
+        &mut self,
+        world: &World,
+        contacts: &impl SolidQuery,
+        player: Option<&Player>,
+        camera: [f32; 2],
+        (wind, dt): (f32, f32),
+        forces: Option<FlightForces<'_>>,
+    ) {
+        self.force_queries = [0; 2];
+        if self.entities.is_empty() || dt <= 0.0 || !dt.is_finite() {
+            return;
+        }
         let config = &crate::catalog::get().insects;
+        let profiles = [&config.fly, &config.firefly];
+        // Enclose the visible rectangle with its 48px simulation margin.
+        let center = [camera[0] + 200.0, camera[1] + 150.0];
+        let radial = profiles.map(|p| {
+            forces.is_some_and(|f| {
+                f.fields
+                    .intersects_circle(center, 320.0, p.field_response, None)
+            })
+        });
+        let flowing = forces.is_some_and(|f| f.flows.intersects_circle(center, 320.0, None));
+        let rates = profiles.map(|p| p.flow_response.linear_drag * dt);
+        let response = 1.0 - (-7.0 * dt).exp();
+        let carry_decay = (-2.0 * dt).exp();
         for e in &mut self.entities {
             if !e.visible(camera, 48.0) {
                 continue;
             }
             e.age += dt;
-            let p = config.species(e.kind);
+            let kind = match e.kind {
+                Kind::Fly => 0,
+                Kind::Firefly => 1,
+            };
+            let p = profiles[kind];
+            let driven = radial[kind]
+                || (flowing && rates[kind] > 0.0)
+                || !no_external_velocity(&e.field_drive);
+            if driven {
+                // Recover the self-propelled component before applying its speed cap.
+                for (v, carry) in e.velocity.iter_mut().zip(e.field_drive) {
+                    *v -= carry.0;
+                }
+            }
             let phase = e.age * 2.9 + e.id as f32 * 2.399;
             let wander = [
                 e.home[0] + phase.cos() * 18.0,
@@ -313,7 +384,6 @@ impl Insects {
                 e.pursuit = 0.0;
             }
             let dir = direction(delta, phase);
-            let response = 1.0 - (-7.0 * dt).exp();
             let desired = [
                 dir[0] * speed + wind.clamp(-40.0, 40.0) * 0.08,
                 dir[1] * speed,
@@ -324,6 +394,37 @@ impl Insects {
             let length = e.velocity[0].hypot(e.velocity[1]);
             if length > p.speed {
                 e.velocity = e.velocity.map(|v| v * p.speed / length);
+            }
+            let command = e.velocity;
+            if driven {
+                let carry = e.field_drive.each_mut().map(|v| v.begin(carry_decay));
+                let mut velocity = std::array::from_fn(|i| command[i] + carry[i]);
+                let acceleration = if radial[kind] {
+                    self.force_queries[0] += 1;
+                    forces
+                        .unwrap()
+                        .fields
+                        .acceleration(e.position, p.field_response, None)
+                } else {
+                    [0.0; 2]
+                };
+                for i in 0..2 {
+                    velocity[i] += acceleration[i] * dt;
+                }
+                let medium = if flowing && rates[kind] > 0.0 {
+                    self.force_queries[1] += 1;
+                    forces.unwrap().flows.sample(e.position, None)
+                } else {
+                    Default::default()
+                };
+                let delta = medium.delta_velocity(velocity, rates[kind]);
+                for i in 0..2 {
+                    // Bound only externally carried velocity, not the flight command.
+                    let external = (velocity[i] + delta[i] - command[i]).clamp(-240.0, 240.0);
+                    let external = if external.abs() < 0.01 { 0.0 } else { external };
+                    e.field_drive[i].finish(command[i] + external, command[i], external - carry[i]);
+                    e.velocity[i] = command[i] + e.field_drive[i].0;
+                }
             }
             let next = [
                 e.position[0] + e.velocity[0] * dt,
@@ -338,7 +439,18 @@ impl Insects {
                     hit.point[0] + hit.normal[0] * 0.25,
                     hit.point[1] + hit.normal[1] * 0.25,
                 ];
-                e.velocity = [-e.velocity[1], e.velocity[0]];
+                if driven {
+                    // Steering may turn at a wall; wind momentum must not rotate with it.
+                    let turned = [-command[1], command[0]];
+                    for (i, value) in turned.into_iter().enumerate() {
+                        if hit.normal[i] != 0.0 {
+                            e.field_drive[i] = Default::default();
+                        }
+                        e.velocity[i] = value + e.field_drive[i].0;
+                    }
+                } else {
+                    e.velocity = [-e.velocity[1], e.velocity[0]];
+                }
             } else {
                 e.position = next;
             }

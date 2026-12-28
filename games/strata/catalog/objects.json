@@ -367,7 +367,13 @@
         "radius": 5
       },
       "burn_seconds": 0.9,
-      "shelter_radius": 180
+      "shelter_radius": 180,
+      "flow_response": {
+        "linear_drag": 4
+      },
+      "field_response": {
+        "magnetic": 0
+      }
     },
     "firefly": {
       "speed": 32,
@@ -385,7 +391,13 @@
         "radius": 5
       },
       "burn_seconds": 0.9,
-      "shelter_radius": 180
+      "shelter_radius": 180,
+      "flow_response": {
+        "linear_drag": 3
+      },
+      "field_response": {
+        "magnetic": 0
+      }
     }
   },
   "kikimora": {

@@ -623,6 +623,8 @@ pub fn insect_defaults(id: &str) -> crate::insects::Species {
         memory_seconds: n("memory_seconds"),
         burn_seconds: n("burn_seconds"),
         shelter_radius: n("shelter_radius"),
+        flow_response: Default::default(),
+        field_response: Default::default(),
         glow: serde_json::from_value(v["glow"].clone()).expect("legacy insect glow"),
     }
 }
