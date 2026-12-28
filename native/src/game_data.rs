@@ -33,6 +33,8 @@ pub struct Manifest {
     pub actors: String,
     pub weapons: String,
     pub world: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +161,7 @@ pub struct GamePack {
     pub manifest: Manifest,
     pub actors: Vec<ActorDef>,
     pub world: WorldDef,
+    pub appearance: crate::appearance::Appearance,
     pub materials: String,
     pub objects: String,
     pub root: Option<PathBuf>,
@@ -175,6 +178,7 @@ fn embedded(path: &str) -> Option<&'static [u8]> {
         "actors.json" => include_bytes!("../../games/strata/actors.json"),
         "weapons.json" => include_bytes!("../../games/strata/weapons.json"),
         "world.json" => include_bytes!("../../games/strata/world.json"),
+        "appearance.json" => include_bytes!("../../games/strata/appearance.json"),
         "assets/guide.rgba" => include_bytes!("../../games/strata/assets/guide.rgba"),
         "assets/kikimora.rgba" => include_bytes!("../../games/strata/assets/kikimora.rgba"),
         "assets/leshy.rgba" => include_bytes!("../../games/strata/assets/leshy.rgba"),
@@ -408,8 +412,17 @@ impl GamePack {
                     .all(|o| (0..crate::terrain::WIDTH).contains(&o.x)),
             "invalid starter scene"
         );
+        let appearance = if let Some(path) = &manifest.appearance {
+            crate::appearance::Appearance::parse(std::str::from_utf8(&read(
+                root,
+                path,
+                &mut watch_paths,
+            )?)?)?
+        } else {
+            crate::appearance::legacy().clone()
+        };
         let frozen = serde_json::json!({
-            "manifest": manifest, "actors": actor_file.actors, "world": world,
+            "manifest": manifest, "actors": actor_file.actors, "world": world, "appearance":appearance,
             "materials": serde_json::from_str::<serde_json::Value>(&materials)?,
             "objects": serde_json::from_str::<serde_json::Value>(&objects)?,
         });
@@ -418,6 +431,7 @@ impl GamePack {
             manifest,
             actors: actor_file.actors,
             world,
+            appearance,
             materials,
             objects,
             root: root.map(Path::to_path_buf),
@@ -506,6 +520,7 @@ pub fn shader_constants() -> String {
         ));
     }
     out.push_str(");\n");
+    out.push_str(&initial().appearance.shader_constants());
     out
 }
 

@@ -244,6 +244,7 @@ impl Grass {
         physics: &Physics,
         camera: [f32; 2],
     ) -> Vec<[f32; 4]> {
+        let colors = &crate::game_data::initial().appearance.grass;
         let mut pixels = Vec::with_capacity(self.roots.len() * 16);
         let mut last = None;
         let mut add = |x: i32, y: i32, color: u32| {
@@ -306,14 +307,10 @@ impl Grass {
             let root = [x as f32, y as f32];
             let (key, i) = World::location(x, y - 1);
             let wet = world.chunks.get(&key).is_some_and(|c| c.water[i] > 0.2);
-            let palette = if wet {
-                [0x529267, 0x69a57a, 0x81b58a, 0x467e5e]
-            } else {
-                [0x65964a, 0x7fa74f, 0x93b958, 0x598943]
-            };
+            let palette = if wet { colors.wet } else { colors.dry };
             let charred = world.color(x, y) != 0;
             let color = if charred {
-                0x3b3d26
+                colors.charred
             } else {
                 palette[(k * 3.99) as usize]
             };
@@ -328,27 +325,47 @@ impl Grass {
                 line(
                     q,
                     [q[0] - lean * 2.0, q[1] - 1.0],
-                    if charred { 0x45432a } else { 0x8caf58 },
+                    if charred {
+                        colors.charred_side_leaf
+                    } else {
+                        colors.side_leaf
+                    },
                 );
             }
             if let Some((fh, style)) = flower(x, y) {
                 let mut old = point(root, fh, 0.0, angle * 0.85, lean);
                 for j in 1..=fh as i32 {
                     let q = point(root, fh, j as f32, angle * 0.85, lean);
-                    line(old, q, if charred { 0x3b3d26 } else { 0x6d9848 });
+                    line(
+                        old,
+                        q,
+                        if charred {
+                            colors.charred
+                        } else {
+                            colors.flower_stem
+                        },
+                    );
                     old = q;
                 }
                 let petal = if charred {
-                    0x514437
+                    colors.charred_flower
                 } else {
-                    [0xe4e6c3, 0xffe27c, 0xefb0bc, 0xc6b9e6][style]
+                    colors.petals[style]
                 };
                 let center = old;
                 for offset in [[-1.0, 0.0], [0.0, -1.0], [1.0, 0.0], [0.0, 1.0]] {
                     let q = [center[0] + offset[0], center[1] + offset[1]];
                     line(q, q, petal);
                 }
-                line(center, center, if charred { 0x514437 } else { 0xc6a457 });
+                line(
+                    center,
+                    center,
+                    if charred {
+                        colors.charred_flower
+                    } else {
+                        colors.flower_center
+                    },
+                );
             }
         }
         pixels

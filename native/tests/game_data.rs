@@ -187,3 +187,59 @@ fn save_identity_keeps_legacy_maps_compatible_and_rejects_another_game() {
             .is_err()
     );
 }
+
+fn appearance_output(root: &Path) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_strata-native"))
+        .arg("--appearance-check")
+        .arg("--game-dir")
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+#[test]
+fn appearance_is_optional_for_old_packets_and_changes_real_generated_art() {
+    let dir = fixture();
+    let standard = appearance_output(dir.path());
+    edit(dir.path(), "game.json", |v| {
+        v.as_object_mut().unwrap().remove("appearance");
+    });
+    assert_eq!(standard, appearance_output(dir.path()));
+    edit(dir.path(), "game.json", |v| {
+        v["appearance"] = "appearance.json".into()
+    });
+    edit(dir.path(), "appearance.json", |v| {
+        v["foliage"]["green"] = serde_json::to_value(vec!["#b54762"; 8]).unwrap()
+    });
+    let changed = appearance_output(dir.path());
+    assert_ne!(standard.split(';').next(), changed.split(';').next());
+    assert_eq!(standard.split(';').nth(1), changed.split(';').nth(1));
+    edit(dir.path(), "appearance.json", |v| {
+        v["grass"]["dry"] = serde_json::to_value(vec!["#b54762"; 4]).unwrap();
+        v["fog"]["forest"]["color"] = serde_json::json!([30, 60, 90]);
+    });
+    let changed = appearance_output(dir.path());
+    assert_ne!(standard.split(';').nth(1), changed.split(';').nth(1));
+    assert!(changed.contains("[30,60,90]"));
+}
+#[test]
+fn appearance_updates_are_validated_and_require_a_restart() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "appearance.json", |v| {
+        v["grass"]["flower_center"] = "#c4aa60".into()
+    });
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::RestartRequired));
+    edit(dir.path(), "appearance.json", |v| {
+        v["foliage"]["needles"][0] = "bad color".into()
+    });
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+}

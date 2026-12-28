@@ -497,7 +497,10 @@ impl Simulation {
             blood_trails: Default::default(),
             insects: Default::default(),
             world,
-            map_metadata: Default::default(),
+            map_metadata: crate::editor::MapMetadata {
+                fog: crate::game_data::initial().appearance.fog.clone(),
+                ..Default::default()
+            },
             buildings: crate::buildings::Buildings::default(),
             scenery: crate::scenery::Scenery::default(),
             physics,

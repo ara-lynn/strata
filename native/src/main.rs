@@ -1,6 +1,7 @@
 mod actor_checks;
 mod app_editor;
 mod app_storage;
+mod appearance_checks;
 mod audit_checks;
 mod bloom;
 mod body_checks;
@@ -1271,6 +1272,9 @@ fn main() -> Result<()> {
         );
         println!("stone density: {:.3}", catalog.material(2).density);
         return Ok(());
+    }
+    if std::env::args().any(|a| a == "--appearance-check") {
+        return appearance_checks::run();
     }
     if std::env::args().any(|a| a == "--content-test") {
         return content_checks::run();

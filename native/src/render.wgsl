@@ -704,7 +704,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     }
     if is_leaf {
         let rgb=u32(grains[ii].data.w);
-        if rgb==0x111b13u||rgb==0x1d2b1du||rgb==0x2d3e2au||rgb==0x415439u||rgb==0x586b49u||rgb==0x70815au||rgb==0x8c9a70u||rgb==0xa9b48bu {leaf+=4u;}
+        if catalog_is_needle(rgb) {leaf+=4u;}
     }
     if material==63u {leaf=19u;color=vec3<f32>(0.95,0.06,0.12)*max(vec3<f32>(0.35),lamp(world,false));}
     if material==64u {leaf=20u;color=vec3<f32>(1,0.86,0.58)*max(vec3<f32>(0.35),lamp(world,false));}

@@ -205,7 +205,7 @@ fn inherited_bend(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
 }
 
 fn spruces(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
-    use strata_native::{conifer::NEEDLES, simulation::Grain, vegetation::spruce_raster};
+    use strata_native::{conifer::needles, simulation::Grain, vegetation::spruce_raster};
     s.physics = Physics::new(30.0, 261.0);
     s.grains.clear();
     for (x, height, seed) in [(110, 210, 137), (285, 245, 42)] {
@@ -223,7 +223,7 @@ fn spruces(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
         "spruce branches did not sway"
     );
     capture::write_ppm("/tmp/strata-spruces-wind.ppm", 800, 600, &wind)?;
-    for (i, color) in NEEDLES.into_iter().enumerate() {
+    for (i, color) in needles().iter().copied().enumerate() {
         s.grains.push(Grain {
             ember: 0.0,
             burning: 0.0,

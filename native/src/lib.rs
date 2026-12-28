@@ -117,3 +117,5 @@ pub mod cut_texture;
 
 pub mod content_reload;
 pub mod game_data;
+
+pub mod appearance;

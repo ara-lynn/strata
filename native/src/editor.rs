@@ -546,9 +546,12 @@ impl Editor {
                 } else {
                     match p.kind {
                         BodyKind::Tree => {
-                            if p.raster.as_ref().is_some_and(|r| {
-                                r.colors.iter().any(|c| crate::conifer::NEEDLES.contains(c))
-                            }) {
+                            let needle_colors =
+                                &crate::game_data::initial().appearance.needle_colors;
+                            if p.raster
+                                .as_ref()
+                                .is_some_and(|r| r.colors.iter().any(|c| needle_colors.contains(c)))
+                            {
                                 Asset::Spruce
                             } else if p.size[1] < 115.0 {
                                 Asset::Shrub

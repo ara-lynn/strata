@@ -5,9 +5,9 @@ use crate::{
     vegetation::stroke,
 };
 use std::collections::{HashMap, HashSet};
-pub const NEEDLES: [u32; 8] = [
-    0x111b13, 0x1d2b1d, 0x2d3e2a, 0x415439, 0x586b49, 0x70815a, 0x8c9a70, 0xa9b48b,
-];
+pub fn needles() -> &'static [u32; 8] {
+    &crate::game_data::initial().appearance.foliage.needles
+}
 struct Crown {
     pixels: HashMap<(i32, i32), u8>,
     shade: HashMap<(i32, i32), f32>,
@@ -276,6 +276,7 @@ pub fn spruce_raster(cx: i32, floor: i32, height: i32, seed: u32) -> Raster {
             )))
         })
         .collect();
+    let needles = needles();
     // Reuse directional bark, while needle albedo uses its own palette/texture.
     let cells = r.cells.clone();
     for m in &mut r.cells {
@@ -295,7 +296,7 @@ pub fn spruce_raster(cx: i32, floor: i32, height: i32, seed: u32) -> Raster {
         let y = r.origin[1] + (i / r.width) as i32;
         let shade = crown.shade.get(&(x, y)).copied().unwrap_or(0.4);
         let flecks = (n.hash(x.div_euclid(3), y.div_euclid(4)) % 100) as f32 / 100.0 * 0.09 - 0.045;
-        r.colors[i] = NEEDLES[((shade + flecks) * 7.0).round().clamp(0.0, 7.0) as usize];
+        r.colors[i] = needles[((shade + flecks) * 7.0).round().clamp(0.0, 7.0) as usize];
     }
     // Independent 2–4 pixel needles replace the rounded leaf facets.
     for y in (1..r.height - 3).step_by(3) {
@@ -319,7 +320,7 @@ pub fn spruce_raster(cx: i32, floor: i32, height: i32, seed: u32) -> Raster {
                         .unwrap_or(0.4);
                     let index =
                         ((shade * 7.0).round() as usize + usize::from(h.is_multiple_of(3))).min(7);
-                    r.colors[i] = NEEDLES[index];
+                    r.colors[i] = needles[index];
                 }
             }
         }

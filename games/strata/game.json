@@ -6,5 +6,6 @@
   "objects": "catalog/objects.json",
   "actors": "actors.json",
   "weapons": "weapons.json",
-  "world": "world.json"
+  "world": "world.json",
+  "appearance": "appearance.json"
 }

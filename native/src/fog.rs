@@ -23,17 +23,6 @@ pub struct FogSettings {
 }
 impl Default for FogSettings {
     fn default() -> Self {
-        Self {
-            forest: FogProfile {
-                color: [104, 158, 185],
-                rear: 0.34,
-                front: 0.72,
-            },
-            caves: FogProfile {
-                color: [120, 58, 52],
-                rear: 0.42,
-                front: 0.74,
-            },
-        }
+        crate::appearance::legacy().fog.clone()
     }
 }

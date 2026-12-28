@@ -1,14 +1,5 @@
 //! Pixel albedo ported from background-objects.js. Painted once, retained through fractures.
 use crate::{fracture::Raster, noise::Noise};
-const GREEN: [u32; 8] = [
-    0x1b3428, 0x26472e, 0x356038, 0x497c42, 0x64964e, 0x85af61, 0xaccb7c, 0xd0e29c,
-];
-const GOLD: [u32; 8] = [
-    0x65482e, 0x805733, 0x9b733a, 0xb18c45, 0xc8a553, 0xd9bd69, 0xe8d18a, 0xf1dfa3,
-];
-const BARK: [u32; 8] = [
-    0x3c3025, 0x4d3c2b, 0x604931, 0x73583b, 0x866a49, 0x987d57, 0xad9165, 0xbca274,
-];
 fn sample(r: &Raster, x: i32, y: i32) -> u8 {
     if x < 0 || y < 0 || x >= r.width as i32 || y >= r.height as i32 {
         0
@@ -20,6 +11,15 @@ fn shade_index(v: f64) -> usize {
     (v * 7.0).round().clamp(0.0, 7.0) as usize
 }
 pub fn inferred_bark(r: &Raster, x: i32, y: i32, seed: u32) -> u32 {
+    inferred_bark_palette(
+        r,
+        x,
+        y,
+        seed,
+        &crate::game_data::initial().appearance.foliage.bark,
+    )
+}
+pub(crate) fn inferred_bark_palette(r: &Raster, x: i32, y: i32, seed: u32, bark: &[u32; 8]) -> u32 {
     let mut xx = 0.0_f64;
     let mut xy = 0.0;
     let mut yy = 0.0;
@@ -38,9 +38,16 @@ pub fn inferred_bark(r: &Raster, x: i32, y: i32, seed: u32) -> u32 {
     let across = -x as f64 * tangent[1] + y as f64 * tangent[0];
     let n = Noise(seed);
     let g = n.sample(across * 1.15, along * 0.037);
-    BARK[shade_index(0.52 + g * 0.22 + n.sample(across * 1.9, along * 0.17) * 0.055)]
+    bark[shade_index(0.52 + g * 0.22 + n.sample(across * 1.9, along * 0.17) * 0.055)]
 }
 pub fn paint(r: &mut Raster, seed: u32, crowns: &[[f32; 4]], segments: &[[f32; 5]]) {
+    let palette = &crate::game_data::initial().appearance.foliage;
+    let bark = &palette.bark;
+    let leaves = if palette.gold_period != 0 && seed.is_multiple_of(palette.gold_period) {
+        &palette.gold
+    } else {
+        &palette.green
+    };
     let n = Noise(seed ^ 0x1eaf);
     let mut colors = vec![0; r.cells.len()];
     for (i, &mat) in r.cells.iter().enumerate() {
@@ -107,7 +114,7 @@ pub fn paint(r: &mut Raster, seed: u32, crowns: &[[f32; 4]], segments: &[[f32; 5
             if !matches!(sample(r, ix, iy + 1), 14 | 15) {
                 shade -= 0.14;
             }
-            colors[i] = if seed.is_multiple_of(4) { GOLD } else { GREEN }[shade_index(shade)];
+            colors[i] = leaves[shade_index(shade)];
         } else {
             let mut best = f64::INFINITY;
             let mut frame = None;
@@ -167,9 +174,9 @@ pub fn paint(r: &mut Raster, seed: u32, crowns: &[[f32; 4]], segments: &[[f32; 5
                 if !matches!(sample(r, ix, iy + 1), 8 | 15) {
                     shade -= 0.1;
                 }
-                colors[i] = BARK[shade_index(shade)];
+                colors[i] = bark[shade_index(shade)];
             } else {
-                colors[i] = inferred_bark(r, x as i32, y as i32, seed);
+                colors[i] = inferred_bark_palette(r, x as i32, y as i32, seed, bark);
             }
         }
     }

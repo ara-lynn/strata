@@ -695,6 +695,7 @@ impl Physics {
         self.contact_velocity(x, y).is_some()
     }
     pub fn shed_leaves(&mut self, id: u32, x: f32, y: f32, radius: f32) {
+        let bark = &crate::game_data::initial().appearance.foliage.bark;
         self.leaf_event = self.leaf_event.wrapping_add(1);
         let event = self.leaf_event;
         let mut budget = (radius * 0.9).clamp(3.0, 24.0) as usize;
@@ -739,7 +740,7 @@ impl Physics {
                     let covered = r.cells[i] == 15;
                     r.cells[i] = if r.cells[i] == 15 { 8 } else { 0 };
                     if covered && !r.colors.is_empty() {
-                        r.colors[i] = crate::tree_art::inferred_bark(r, xx, yy, id);
+                        r.colors[i] = crate::tree_art::inferred_bark_palette(r, xx, yy, id, bark);
                     }
 
                     {

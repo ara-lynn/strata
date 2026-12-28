@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use strata_native::{
-    conifer::NEEDLES,
+    conifer::needles,
     fracture,
     physics::{PX, Physics},
     save::PackedRaster,
@@ -43,7 +43,7 @@ fn spruces_are_conical_connected_padded_and_have_a_distinct_needle_palette() {
             .map(|(_, c)| *c)
             .collect();
         assert!(leaf.len() >= 4);
-        assert!(leaf.iter().all(|c| NEEDLES.contains(c)));
+        assert!(leaf.iter().all(|c| needles().contains(c)));
         let span = |a: i32, b: i32| {
             r.voxels()
                 .into_iter()
@@ -128,7 +128,7 @@ fn mixed_forest_contains_both_species_and_spruces_keep_tree_physics_and_needle_d
     assert!(
         p.released_pixels
             .iter()
-            .any(|v| v.mat == 14 && NEEDLES.contains(&v.color))
+            .any(|v| v.mat == 14 && needles().contains(&v.color))
     );
     let r = p.props[0].raster.as_ref().unwrap();
     let branch = r
