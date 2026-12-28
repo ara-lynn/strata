@@ -28,6 +28,7 @@ pub enum Feedback {
         water: f32,
     },
     Rain(u32, bool, [f32; 2]),
+    RainSweep([i32; 4], bool, [f32; 2], u32),
     Spark(u32, bool),
     Bubble(u32, f32, f32, [f32; 2]),
     Chemical(strata_native::reactive_liquids::WaterContact),
@@ -44,6 +45,7 @@ impl HeatFeedback {
         let id = meta[2] as u32;
         let position = [meta[0] as f32, meta[1] as f32];
         let payload = match meta[3] & 255 {
+            9 => Feedback::RainSweep(meta, a > 0.5, [c, d], e as u32),
             7 => Feedback::Spark(id, a > 0.5),
             6 => Feedback::Enemy {
                 id,
@@ -582,7 +584,7 @@ mod feedback_tests {
     use super::*;
     #[test]
     fn feedback_is_compact_and_preserves_protocol_routes() {
-        assert!(std::mem::size_of::<HeatFeedback>() <= 64);
+        assert!(std::mem::size_of::<HeatFeedback>() <= 48);
         println!(
             "HeatFeedback: {} bytes",
             std::mem::size_of::<HeatFeedback>()
@@ -610,6 +612,9 @@ mod feedback_tests {
             decode(4 | (127 << 8)),
             Feedback::Rain(u32::MAX, true, [2.0, 3.0])
         ));
+        assert!(
+            matches!(decode(9), Feedback::RainSweep([10, 20, -1, 9], true, [2.0, 3.0], stop) if stop == 4)
+        );
         assert!(matches!(
             decode(5),
             Feedback::Insect {

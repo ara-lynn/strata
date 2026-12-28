@@ -5,6 +5,13 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+/// Borrowed forcing registries shared by lightweight solver adapters.
+#[derive(Clone, Copy)]
+pub struct ForceSources<'a> {
+    pub fields: &'a Fields,
+    pub flows: &'a super::flows::Flows,
+}
+
 pub const MAX_SOURCES: usize = 128;
 const MAX_ENTRIES: usize = 16_384;
 

@@ -52,6 +52,7 @@ mod water_flow_checks;
 mod water_pass_checks;
 mod water_refraction_checks;
 mod wave_checks;
+mod weather_force_checks;
 use anyhow::Result;
 use app_storage::{MapAction, MapRequest, Storage};
 use renderer::Renderer;
@@ -1389,6 +1390,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--rain-light-test") {
         return water_contact_checks::rain_lighting();
+    }
+    if std::env::args().any(|a| a == "--weather-force-bench") {
+        return weather_force_checks::bench();
     }
     if std::env::args().any(|a| a == "--rain-water-test") {
         return water_contact_checks::rain();

@@ -97,6 +97,10 @@ impl GpuEnvironment {
                         heat,
                         water,
                     } => sim.insects.feedback(id, position, heat, water, sample.tick),
+                    Feedback::RainSweep(request, hit, point, stop) => sim
+                        .weather
+                        .surface
+                        .feedback_sweep(request, hit, point, stop, sample.tick),
                     Feedback::Rain(id, hit, point) => {
                         sim.weather.surface.feedback(id, hit, point, sample.tick)
                     }

@@ -31,92 +31,135 @@ fn total_water(data: &[u8]) -> u64 {
 }
 pub fn rain() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
-    let mut s = scene();
-    for x in 40..350 {
-        s.world.set(x, 220, 2);
-    }
-    for y in 110..220 {
-        s.world.set(40, y, 2);
-        s.world.set(349, y, 2);
-    }
-    for y in 120..220 {
-        for x in 41..349 {
-            let (k, i) = World::location(x, y);
-            s.world.chunks.get_mut(&k).unwrap().water[i] = 1.0;
+    for local in [false, true] {
+        let mut s = scene();
+        gpu.reset_world(0);
+        if local {
+            s.physics
+                .flows
+                .replace(vec![strata_native::engine::flows::FlowSource {
+                    id: 1,
+                    position: [180.0, 100.0],
+                    radius: 512.0,
+                    velocity: [2000.0, 0.0],
+                    influence: 1.0,
+                    owner: None,
+                }])?;
         }
+        for x in 40..350 {
+            s.world.set(x, 220, 2);
+        }
+        for y in 110..220 {
+            s.world.set(40, y, 2);
+            s.world.set(349, y, 2);
+        }
+        for y in 120..220 {
+            for x in 41..349 {
+                let (k, i) = World::location(x, y);
+                s.world.chunks.get_mut(&k).unwrap().water[i] = 1.0;
+            }
+        }
+        s.weather.drops.push(serde_json::from_value(
+            serde_json::json!({"x":180.5,"y":95.5,"vx":0.0,"vy":220.0,"life":3.0}),
+        )?);
+        gpu.synchronize_environment(&mut s)?;
+        let initial = capture::read_storage(
+            &gpu.device,
+            &gpu.queue,
+            &gpu.environment.water.buffer,
+            1048576 * 4,
+        )?;
+        let before = total_water(&initial);
+        for c in s.world.chunks.values_mut() {
+            c.water.fill(0.0);
+        }
+        let mut impact_y = -1;
+        let mut authoritative_y = None;
+        let mut captured = false;
+        for tick in 1..=40 {
+            s.tick = tick;
+            while !gpu.environment_ready(&mut s)? {
+                gpu.device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(std::time::Duration::from_secs(20)),
+                })?;
+            }
+            let forecast_y = s
+                .weather
+                .surface
+                .samples
+                .get(&1)
+                .and_then(|s| s.hit)
+                .map(|p| p[1].floor() as i32);
+            if local {
+                if tick == 4 {
+                    let mut source = s.physics.flows.sources()[0];
+                    source.velocity = [-2000.0, 0.0];
+                    s.physics.flows.replace(vec![source])?;
+                }
+                s.weather.step_with_forces(
+                    &s.world,
+                    |_, _| false,
+                    s.camera,
+                    (tick, 12.0),
+                    &mut s.water_pours,
+                    Some(strata_native::engine::fields::ForceSources {
+                        fields: &s.physics.fields,
+                        flows: &s.physics.flows,
+                    }),
+                );
+            } else {
+                s.weather
+                    .step(&s.world, s.camera, tick, 12.0, &mut s.water_pours);
+            }
+            for drop in &s.weather.drops {
+                ensure!(
+                    drop.y <= 120.1,
+                    "rain crossed the water surface: {}",
+                    drop.y
+                );
+            }
+            if let Some(p) = s.water_pours.first() {
+                impact_y = p[1];
+                authoritative_y = forecast_y;
+            }
+            gpu.advance_environment(&mut s)?;
+            if s.weather.surface.impacts > 0 && !captured {
+                let pixels = capture::read_frame(&mut gpu, &mut s, [300.0, 50.0])?;
+                capture::write_ppm("/tmp/strata-rain-water.ppm", 800, 600, &pixels)?;
+                captured = true;
+            }
+        }
+        ensure!(
+            s.weather.drops.is_empty() && s.weather.surface.impacts == 1,
+            "rain failed to collide exactly once"
+        );
+        ensure!(
+            Some(impact_y) == authoritative_y && (local || impact_y == 120),
+            "rain missed the authoritative surface: {impact_y} vs {authoritative_y:?}"
+        );
+        let final_state = capture::read_storage(
+            &gpu.device,
+            &gpu.queue,
+            &gpu.environment.water.buffer,
+            1048576 * 5 * 4,
+        )?;
+        let after = total_water(&final_state);
+        ensure!(
+            after == before + 256,
+            "rain volume incorrect: {before} -> {after}"
+        );
+        let wave = final_state[1048576 * 3 * 4..1048576 * 4 * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_bits(u32::from_le_bytes(*v)).abs())
+            .fold(0.0, f32::max);
+        ensure!(wave > 0.0001, "rain caused no surface ripple");
+        println!(
+            "GPU RAIN WATER PASS local={local}: poisoned CPU mirror · no underwater traversal · one impact at y={impact_y} · exact +256 units · ripple {wave:.5} · /tmp/strata-rain-water.ppm"
+        );
     }
-    s.weather.drops.push(serde_json::from_value(
-        serde_json::json!({"x":180.5,"y":95.5,"vx":0.0,"vy":220.0,"life":3.0}),
-    )?);
-    gpu.synchronize_environment(&mut s)?;
-    let initial = capture::read_storage(
-        &gpu.device,
-        &gpu.queue,
-        &gpu.environment.water.buffer,
-        1048576 * 4,
-    )?;
-    let before = total_water(&initial);
-    for c in s.world.chunks.values_mut() {
-        c.water.fill(0.0);
-    }
-    let mut impact_y = -1;
-    let mut captured = false;
-    for tick in 1..=40 {
-        s.tick = tick;
-        while !gpu.environment_ready(&mut s)? {
-            gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(20)),
-            })?;
-        }
-        s.weather
-            .step(&s.world, s.camera, tick, 12.0, &mut s.water_pours);
-        for drop in &s.weather.drops {
-            ensure!(
-                drop.y <= 120.1,
-                "rain crossed the water surface: {}",
-                drop.y
-            );
-        }
-        if let Some(p) = s.water_pours.first() {
-            impact_y = p[1];
-        }
-        gpu.advance_environment(&mut s)?;
-        if s.weather.surface.impacts > 0 && !captured {
-            let pixels = capture::read_frame(&mut gpu, &mut s, [300.0, 50.0])?;
-            capture::write_ppm("/tmp/strata-rain-water.ppm", 800, 600, &pixels)?;
-            captured = true;
-        }
-    }
-    ensure!(
-        s.weather.drops.is_empty() && s.weather.surface.impacts == 1,
-        "rain failed to collide exactly once"
-    );
-    ensure!(
-        impact_y == 120,
-        "rain volume was injected below surface: {impact_y}"
-    );
-    let final_state = capture::read_storage(
-        &gpu.device,
-        &gpu.queue,
-        &gpu.environment.water.buffer,
-        1048576 * 5 * 4,
-    )?;
-    let after = total_water(&final_state);
-    ensure!(
-        after == before + 256,
-        "rain volume incorrect: {before} -> {after}"
-    );
-    let wave = final_state[1048576 * 3 * 4..1048576 * 4 * 4]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|v| f32::from_bits(u32::from_le_bytes(*v)).abs())
-        .fold(0.0, f32::max);
-    ensure!(wave > 0.0001, "rain caused no surface ripple");
-    println!(
-        "GPU RAIN WATER PASS: poisoned CPU mirror · no underwater traversal · one impact at y={impact_y} · exact +256 units · ripple {wave:.5} · /tmp/strata-rain-water.ppm"
-    );
     Ok(())
 }
 pub fn lava_glow() -> Result<()> {

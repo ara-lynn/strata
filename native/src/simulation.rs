@@ -1291,13 +1291,16 @@ impl Simulation {
             self.sparks.drain(..self.sparks.len() - 2048);
         }
 
-        self.weather.step_with_objects(
+        self.weather.step_with_forces(
             &self.world,
             |x, y| contacts.rain_solid(x, y),
             self.camera,
-            self.tick,
-            self.wind,
+            (self.tick, self.wind),
             &mut self.water_pours,
+            Some(crate::engine::fields::ForceSources {
+                fields: &self.physics.fields,
+                flows: &self.physics.flows,
+            }),
         );
         self.fire.rain(&self.weather.wet_cells);
         self.snow.set_player(

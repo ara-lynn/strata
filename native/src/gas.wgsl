@@ -85,9 +85,49 @@ fn spark_path(path_start:vec2<f32>,path_end:vec2<f32>)->bool {
     }
     return false;
 }
+// A cell-conservative forecast for drops whose direction may change. The first
+// wet cell is a contact; uninspected cells beyond a contact/blocker are not reusable.
+fn rain_sweep_cell(q:vec2<i32>,base:vec2<i32>)->vec4<f32> {
+    let relative=q-base;let packed=(u32(relative.x)&63u)|((u32(relative.y)&63u)<<6u);
+    if !loaded(q)||blocked(q){return vec4<f32>(-1,0,0,f32(packed));}
+    let volume=wet(q);if volume<=0.05{return vec4<f32>(0);}
+    var point=vec2<f32>(q)+vec2<f32>(0.5,1.0-min(1.0,volume));
+    for(var up=0;up<=32;up++){
+        let t=q-vec2<i32>(0,up);if !loaded(t)||blocked(t){break;}let v=wet(t);
+        if v>0.05&&wet(t-vec2<i32>(0,1))<0.05 {
+            var wave=bitcast<f32>(water[3145728u+wi(t)]);
+            for(var depth=1;depth<=12;depth++){if blocked(t+vec2<i32>(0,depth)){let bed=f32(depth-1);wave=clamp(wave,-bed,bed)*smoothstep(0.0,11.0,bed);break;}}
+            point.y=f32(t.y)+1.0-min(1.0,v)+wave;break;
+        }
+    }
+    return vec4<f32>(1,point,f32(packed));
+}
+fn rain_sweep(path_start:vec2<f32>,path_end:vec2<f32>)->vec4<f32> {
+    let d=path_end-path_start;var cell=vec2<i32>(floor(path_start));let end=vec2<i32>(floor(path_end));
+    let base=cell;var result=rain_sweep_cell(cell,base);if result.x!=0.0{return result;}
+    let step=vec2<i32>(sign(d));var stride=vec2<f32>(1e20);var next=vec2<f32>(1e20);
+    for(var axis=0u;axis<2u;axis++){if d[axis]!=0.0 {stride[axis]=1.0/abs(d[axis]);next[axis]=(f32(cell[axis])+select(0.0,1.0,step[axis]>0)-path_start[axis])/d[axis];}}
+    for(var n=0;n<96;n++){
+        if all(cell==end)||min(next.x,next.y)>1.0{break;}
+        if abs(next.x-next.y)<=0.00001 {
+            result=rain_sweep_cell(cell+vec2<i32>(step.x,0),base);if result.x!=0.0{return result;}
+            result=rain_sweep_cell(cell+vec2<i32>(0,step.y),base);if result.x!=0.0{return result;}
+            cell+=step;next+=stride;
+        }else if next.x<next.y {cell.x+=step.x;next.x+=stride.x;}else{cell.y+=step.y;next.y+=stride.y;}
+        result=rain_sweep_cell(cell,base);if result.x!=0.0{return result;}
+    }
+    return vec4<f32>(0,0,0,4096.0);
+}
+
 @compute @workgroup_size(64)
 fn query(@builtin(global_invocation_id) id:vec3<u32>){
     if id.x>=u32(p.time.w){return;}let world=probes[id.x].xy;let local=world-p.origins.zw;
+    if (probes[id.x].w&255)==9 {
+        let packed=bitcast<u32>(probes[id.x].w);var dx=i32((packed>>8u)&4095u);var dy=i32((packed>>20u)&4095u);
+        if dx>=2048{dx-=4096;}if dy>=2048{dy-=4096;}
+        let a=vec2<f32>(probes[id.x].xy)/128.0;
+        feedback[id.x]=rain_sweep(a,a+vec2<f32>(f32(dx),f32(dy))/128.0);return;
+    }
     if probes[id.x].w==8 {
         let amount=wet(world);var flow=vec2<f32>(0);
         if amount>0.0&&!blocked(world){let at=wi(world);flow=clamp(vec2<f32>(bitcast<f32>(water[1048576u+at]),bitcast<f32>(water[2097152u+at])),vec2<f32>(-240),vec2<f32>(240));}

@@ -1,11 +1,6 @@
 //! Persistent lightweight flying entities. No Rapier bodies or frame-time spawning.
 use crate::{
-    engine::{
-        drive::DrivenAxis,
-        fields::Fields,
-        flows::{FlowResponse, Flows},
-        material::FieldResponse,
-    },
+    engine::{drive::DrivenAxis, flows::FlowResponse, material::FieldResponse},
     glow::Glow,
     noise::Noise,
     particle_contacts::SolidQuery,
@@ -114,12 +109,7 @@ pub struct Insect {
 fn no_external_velocity(v: &[DrivenAxis; 2]) -> bool {
     v.iter().all(DrivenAxis::is_zero)
 }
-/// Borrowed registries, never cloned or serialized per insect.
-#[derive(Clone, Copy)]
-pub struct FlightForces<'a> {
-    pub fields: &'a Fields,
-    pub flows: &'a Flows,
-}
+pub use crate::engine::fields::ForceSources as FlightForces;
 impl Insect {
     pub fn appearance(&self) -> Glow {
         if self.burning <= 0.0 {
