@@ -92,6 +92,20 @@ impl HeatFeedback {
         Self { tick, payload }
     }
 }
+pub struct GasForcing {
+    pub wind: [f32; 4],
+    pub origin: [i32; 2],
+    pub radial: Option<[f32; 2]>,
+}
+impl From<([f32; 4], [i32; 2])> for GasForcing {
+    fn from((wind, origin): ([f32; 4], [i32; 2])) -> Self {
+        Self {
+            wind,
+            origin,
+            radial: None,
+        }
+    }
+}
 pub struct GpuGas {
     flow_history: bool,
     pub field: wgpu::Buffer,
@@ -140,6 +154,7 @@ impl GpuGas {
         atlas: &wgpu::Texture,
         water: &GpuWater,
         flows: &wgpu::Texture,
+        fields: &wgpu::Texture,
     ) -> Self {
         let make = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -204,6 +219,16 @@ impl GpuGas {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 storage(0, true),
                 storage(1, false),
                 wgpu::BindGroupLayoutEntry {
@@ -228,7 +253,7 @@ impl GpuGas {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(64),
+                        min_binding_size: NonZeroU64::new(80),
                     },
                     count: None,
                 },
@@ -243,7 +268,8 @@ impl GpuGas {
             label: Some("fire and smoke"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}",
+                    "{}\n{}\n{}",
+                    include_str!("engine/field-response.wgsl"),
                     include_str!("engine/flow-response.wgsl"),
                     include_str!("gas.wgsl")
                 )
@@ -264,6 +290,7 @@ impl GpuGas {
         let query = pipeline("query");
         let view = atlas.create_view(&Default::default());
         let flow_view = flows.create_view(&Default::default());
+        let field_view = fields.create_view(&Default::default());
         let bind = (0..2)
             .map(|i| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -273,6 +300,10 @@ impl GpuGas {
                         wgpu::BindGroupEntry {
                             binding: 10,
                             resource: wgpu::BindingResource::TextureView(&flow_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: wgpu::BindingResource::TextureView(&field_view),
                         },
                         wgpu::BindGroupEntry {
                             binding: 0,
@@ -315,7 +346,7 @@ impl GpuGas {
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &params,
                                 offset: i * 256,
-                                size: NonZeroU64::new(64),
+                                size: NonZeroU64::new(80),
                             }),
                         },
                     ],
@@ -363,15 +394,19 @@ impl GpuGas {
         tick: u64,
         sources: &[GasSource],
         probe_sets: [&[[i32; 4]]; 8],
-        transport: ([f32; 4], [i32; 2]),
+        transport: impl Into<GasForcing>,
     ) {
-        let (wind, flow_origin) = transport;
+        let GasForcing {
+            wind,
+            origin: flow_origin,
+            radial,
+        } = transport.into();
         self.next_origin = [
             (camera[0] as i32 - 56).div_euclid(64) * 64,
             (camera[1] as i32 - 56).div_euclid(64) * 64,
         ];
         self.tick = tick;
-        self.flow_history |= wind[2] > 0.0 || wind[3] > 0.0;
+        self.flow_history |= wind[2] > 0.0 || wind[3] > 0.0 || radial.is_some();
         self.count = sources.len().min(256) as u32;
         self.table.fill(GasSource {
             position: [0.0; 4],
@@ -484,6 +519,12 @@ impl GpuGas {
                 flow_origin[1],
                 0,
                 0,
+            ]));
+            bytes[offset + 64..offset + 80].copy_from_slice(bytemuck::cast_slice(&[
+                radial.map_or(0.0, |r| r[0]),
+                radial.map_or(0.0, |r| r[1]),
+                f32::from(u8::from(radial.is_some())),
+                0.0,
             ]));
         }
         queue.write_buffer(&self.params, 0, &bytes);

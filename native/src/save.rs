@@ -126,6 +126,8 @@ pub struct Snapshot {
     #[serde(default = "crate::game_data::default_surface")]
     surface_profile: crate::game_data::SurfaceDef,
     #[serde(default)]
+    lake_profile: crate::water_bodies::LakeProfile,
+    #[serde(default)]
     enemies: crate::kikimora::Kikimoras,
     #[serde(default)]
     insects: crate::insects::Insects,
@@ -231,6 +233,7 @@ impl Snapshot {
         let header = Self {
             game_id: crate::game_data::initial().manifest.id.clone(),
             surface_profile: s.world.terrain.surface_profile(),
+            lake_profile: crate::game_data::initial().world.lakes,
             enemies: s.enemies.clone(),
             insects: s.insects.clone(),
             map_metadata: s.map_metadata.clone(),
@@ -305,6 +308,10 @@ impl Snapshot {
         ensure!(
             self.surface_profile == crate::game_data::initial().world.surface,
             "world biome profile differs from the save; use its original game package or create a new map"
+        );
+        ensure!(
+            self.generator < 5 || self.lake_profile == crate::game_data::initial().world.lakes,
+            "world lake profile differs from the save; use its original game package or create a new map"
         );
         ensure!(self.snow.valid(), "invalid snow state");
         ensure!(self.insects.valid(), "invalid insect state");

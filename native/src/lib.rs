@@ -121,3 +121,5 @@ pub mod game_data;
 pub mod appearance;
 
 pub mod spark_water;
+
+pub mod water_bodies;

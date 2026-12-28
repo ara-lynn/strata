@@ -24,3 +24,9 @@ pub mod cell_transport;
 pub mod grid_traversal;
 
 pub mod sweep_forecast;
+
+pub mod field_tiles;
+pub mod gpu_field_cache;
+pub mod gpu_fields;
+
+pub mod heightfield;

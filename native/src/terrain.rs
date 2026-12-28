@@ -5,7 +5,7 @@ pub const AREA: usize = (CHUNK * CHUNK) as usize;
 pub const WIDTH: i32 = 16384;
 pub const HEIGHT: i32 = 5120;
 pub const SKY: i32 = 1024;
-pub const GENERATOR_VERSION: u32 = 4;
+pub const GENERATOR_VERSION: u32 = 5;
 
 #[derive(Clone)]
 pub struct Chunk {
@@ -35,6 +35,7 @@ pub struct Terrain {
     version: u32,
     surface_profile: &'static crate::game_data::SurfaceDef,
     surface_heights: std::sync::Arc<[i32]>,
+    pub hydrology: std::sync::Arc<crate::water_bodies::Hydrology>,
 }
 impl Terrain {
     pub fn new(seed: u32) -> Self {
@@ -56,12 +57,22 @@ impl Terrain {
             version,
             surface_profile,
             surface_heights: std::sync::Arc::from([]),
+            hydrology: Default::default(),
         };
-        terrain.surface_heights = (0..WIDTH).map(|x| terrain.calculate_surface(x)).collect();
+        let mut heights: Vec<_> = (0..WIDTH).map(|x| terrain.calculate_surface(x)).collect();
+        if version >= 5 {
+            terrain.hydrology = std::sync::Arc::new(crate::water_bodies::Hydrology::build(
+                seed,
+                crate::game_data::initial().world.lakes,
+                &mut heights,
+                &Self::entrances(),
+            ));
+        }
+        terrain.surface_heights = heights.into();
         terrain
     }
     pub fn with_version(seed: u32, version: u32) -> Option<Self> {
-        matches!(version, 2 | 3 | GENERATOR_VERSION).then(|| {
+        matches!(version, 2 | 3 | 4 | GENERATOR_VERSION).then(|| {
             Self::configured(
                 seed,
                 version,
@@ -217,14 +228,17 @@ impl Terrain {
         }
         false
     }
-    fn entrance(&self, x: i32, y: i32, s: i32) -> bool {
-        for centre in [
+    fn entrances() -> [i32; 5] {
+        [
             560,
             (WIDTH as f64 * 0.18).floor() as i32,
             (WIDTH as f64 * 0.4).floor() as i32,
             (WIDTH as f64 * 0.64).floor() as i32,
             (WIDTH as f64 * 0.86).floor() as i32,
-        ] {
+        ]
+    }
+    fn entrance(&self, x: i32, y: i32, s: i32) -> bool {
+        for centre in Self::entrances() {
             if (x - centre).abs() > 60 || y < s - 6 || y > s + 110 {
                 continue;
             }
@@ -253,9 +267,30 @@ impl Terrain {
             collision_revision: [0; 16],
         };
         let columns: Vec<_> = (0..CHUNK).map(|x| self.column(ox + x)).collect();
-        if oy + CHUNK <= columns.iter().map(|c| c.s).min().unwrap() {
+        if oy + CHUNK
+            <= columns
+                .iter()
+                .enumerate()
+                .map(|(x, c)| self.hydrology.surface_line(ox + x as i32).unwrap_or(c.s))
+                .min()
+                .unwrap()
+        {
             return out;
         }
+        use crate::water_bodies::Cell as Hydro;
+        let candidates = self.hydrology.candidates(ox, oy);
+        let basin_columns: Vec<_> = (0..CHUNK)
+            .flat_map(|x| {
+                candidates
+                    .iter()
+                    .map(move |&id| self.hydrology.basins[id].column(ox + x, self.n))
+            })
+            .collect();
+        let mut hydro = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            vec![Hydro::None; (CHUNK * (CHUNK + 10)) as usize]
+        };
         let mut caves = vec![false; (CHUNK * (CHUNK + 10)) as usize];
         for y in 0..CHUNK + 10 {
             for x in 0..CHUNK {
@@ -263,10 +298,26 @@ impl Terrain {
                     continue;
                 }
                 let c = &columns[x as usize];
-                caves[(y * CHUNK + x) as usize] =
-                    self.cave(ox + x, oy + y, c) || self.entrance(ox + x, oy + y, c.s);
+                let state = basin_columns
+                    [x as usize * candidates.len()..(x as usize + 1) * candidates.len()]
+                    .iter()
+                    .flatten()
+                    .map(|b| b.cell(oy + y))
+                    .find(|v| *v != Hydro::None)
+                    .unwrap_or(Hydro::None);
+                if !hydro.is_empty() {
+                    hydro[(y * CHUNK + x) as usize] = state;
+                }
+                caves[(y * CHUNK + x) as usize] = match state {
+                    Hydro::Stone => false,
+                    Hydro::Air | Hydro::Water | Hydro::Lava => true,
+                    Hydro::None => {
+                        self.cave(ox + x, oy + y, c) || self.entrance(ox + x, oy + y, c.s)
+                    }
+                };
             }
         }
+        let legacy_water = self.version < 5 || !crate::game_data::initial().world.lakes.enabled;
         for x in 0..CHUNK {
             let gx = ox + x;
             let c = &columns[x as usize];
@@ -298,7 +349,8 @@ impl Terrain {
                         let layer =
                             (((gy - c.s - 64) as f64 / 192.0) + 0.5).floor().max(0.0) as i32;
                         let waterline = 156 + SKY + 64 + layer * 192 + 14;
-                        if gy > waterline
+                        if legacy_water
+                            && gy > waterline
                             && self
                                 .n
                                 .sample(gx.div_euclid(512) as f64 * 0.71, (layer * 5 + 27) as f64)
@@ -316,6 +368,47 @@ impl Terrain {
                         }
                     }
                 }
+                match hydro.get(i).copied().unwrap_or(Hydro::None) {
+                    Hydro::Stone => {
+                        let above = basin_columns
+                            [x as usize * candidates.len()..(x as usize + 1) * candidates.len()]
+                            .iter()
+                            .flatten()
+                            .map(|b| b.cell(gy - 1))
+                            .find(|c| *c != Hydro::None);
+                        mat = if above == Some(Hydro::Water)
+                            && self.n.hash(gx, gy).is_multiple_of(5)
+                        {
+                            12
+                        } else {
+                            2
+                        };
+                        out.background[i] = 2;
+                        out.water[i] = 0.0;
+                    }
+                    Hydro::Air => {
+                        mat = 0;
+                        out.water[i] = 0.0;
+                    }
+                    Hydro::Water => {
+                        mat = 0;
+                        out.water[i] = 1.0;
+                    }
+                    Hydro::Lava => {
+                        mat = crate::reactive_liquids::LAVA;
+                        out.water[i] = 0.0;
+                        out.may_have_lava = true;
+                    }
+                    Hydro::None => {}
+                }
+                if mat == 0
+                    && self
+                        .hydrology
+                        .surface_line(gx)
+                        .is_some_and(|level| gy >= level && gy < c.s)
+                {
+                    out.water[i] = 1.0;
+                }
                 if gy == c.s
                     && mat == 10
                     && self.n.fbm(gx as f64 * 0.025, 7.0, 3) > -0.12
@@ -324,7 +417,11 @@ impl Terrain {
                     mat = 12
                 }
                 out.cells[i] = mat;
-                if mat != 0 && ![3, 4, 12].contains(&mat) && gx % 48 == 24 && gy % 48 == 24 {
+                if mat != 0
+                    && ![3, 4, 12, crate::reactive_liquids::LAVA].contains(&mat)
+                    && gx % 48 == 24
+                    && gy % 48 == 24
+                {
                     out.anchors[i] = mat
                 }
             }
@@ -338,7 +435,7 @@ mod tests {
     use super::*;
     #[test]
     fn ceiling_relief_changes_roofs_without_raising_cave_floors() {
-        let terrain = Terrain::new(137);
+        let terrain = Terrain::with_version(137, 4).unwrap();
         let old = Terrain::with_version(137, 3).unwrap();
         let mut changed = 0;
         for x in (160..800).step_by(3) {
@@ -369,7 +466,15 @@ mod tests {
     fn generation_does_not_depend_on_where_the_chunk_is_cut() {
         for seed in [137, 4, 42] {
             let terrain = Terrain::new(seed);
-            for (ox, oy) in [(255, 1151), (307, 1271), (8187, 1519)] {
+            let first = terrain.hydrology.basins.first().unwrap();
+            let lava = terrain.hydrology.basins.iter().find(|b| b.lava).unwrap();
+            for (ox, oy) in [
+                (255, 1151),
+                (307, 1271),
+                (8187, 1519),
+                (first.center[0] - 90, first.center[1] - 60),
+                (lava.center[0] - 91, lava.center[1] - 61),
+            ] {
                 let shifted = terrain.generate_at(ox, oy);
                 let mut chunks = std::collections::HashMap::new();
                 for cy in oy / CHUNK..=(oy + CHUNK - 1) / CHUNK {

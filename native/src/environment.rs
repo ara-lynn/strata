@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use strata_native::{physics::BodyInstance, simulation::Simulation, terrain::CHUNK};
 pub struct GpuEnvironment {
     pub flows: strata_native::engine::gpu_flows::GpuFlows,
+    pub fields: strata_native::engine::gpu_fields::GpuFields,
     pub water: GpuWater,
     pub gas: GpuGas,
     pub warning: Option<String>,
@@ -23,9 +24,11 @@ impl GpuEnvironment {
     ) -> Self {
         let flows = strata_native::engine::gpu_flows::GpuFlows::new(device);
         let water = GpuWater::new(device, atlas, bodies, pixels, &flows.texture);
-        let gas = GpuGas::new(device, atlas, &water, &flows.texture);
+        let fields = strata_native::engine::gpu_fields::GpuFields::new(device);
+        let gas = GpuGas::new(device, atlas, &water, &flows.texture, &fields.texture);
         Self {
             flows,
+            fields,
             water,
             gas,
             warning: None,
@@ -40,6 +43,7 @@ impl GpuEnvironment {
         self.water.reset(device, queue, tick);
         self.gas.reset(device, queue, tick);
         self.flows.reset();
+        self.fields.reset();
     }
     /// Explicit fixed-tick environment update, independent of presentation.
     pub fn collect(&mut self, device: &wgpu::Device, sim: &mut Simulation) -> Result<()> {
@@ -172,6 +176,22 @@ impl GpuEnvironment {
         } else {
             self.flows.reset();
         }
+        let field_response = &strata_native::game_data::initial().world.gas_fields;
+        if [field_response.smoke, field_response.flame]
+            .iter()
+            .any(|&r| {
+                sim.physics.fields.intersects_circle(
+                    [origin[0] as f32 + 256.0, origin[1] as f32 + 256.0],
+                    363.0,
+                    r,
+                    None,
+                )
+            })
+        {
+            self.fields.prepare(queue, &sim.physics.fields, origin);
+        } else {
+            self.fields.reset();
+        }
         self.water.prepare(
             queue,
             sim.camera,
@@ -204,8 +224,8 @@ impl GpuEnvironment {
                 &sim.enemies.probes,
                 &sim.spark_water.probes,
             ],
-            (
-                if self.flows.active {
+            crate::gas::GasForcing {
+                wind: if self.flows.active {
                     [
                         sim.wind,
                         0.0,
@@ -216,12 +236,17 @@ impl GpuEnvironment {
                     [sim.wind, 0.0, 0.0, 0.0]
                 },
                 origin,
-            ),
+                radial: self
+                    .fields
+                    .active
+                    .then_some([field_response.smoke.magnetic, field_response.flame.magnetic]),
+            },
         );
     }
     pub fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let mut encoder = device.create_command_encoder(&Default::default());
         self.flows.encode(&mut encoder);
+        self.fields.encode(&mut encoder);
         self.water.encode(&mut encoder);
         self.gas.encode(&mut encoder);
         queue.submit([encoder.finish()]);

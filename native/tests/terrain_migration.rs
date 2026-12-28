@@ -168,5 +168,10 @@ fn version_three_ceiling_upgrade_preserves_excavation() {
     for i in differences.into_iter().skip(1) {
         assert_eq!(upgraded.world.chunks[&key].cells[i], new.cells[i]);
     }
-    assert_eq!(old.surface(317), Terrain::new(137).surface(317));
+    // Ceiling-only v3→v4 kept the surface. V5 intentionally carves a lake here.
+    assert_eq!(
+        old.surface(317),
+        Terrain::with_version(137, 4).unwrap().surface(317)
+    );
+    assert!(Terrain::new(137).surface(317) > old.surface(317));
 }

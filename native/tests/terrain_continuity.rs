@@ -37,7 +37,8 @@ fn cave_edges(terrain: &Terrain, x: i32) -> Vec<i32> {
 
 #[test]
 fn geological_horizons_do_not_jump_with_biome_switches() {
-    let terrain = Terrain::new(137);
+    // Keep the original geological/biome test separate from new carved lake rooms.
+    let terrain = Terrain::with_version(137, 4).unwrap();
     for x in [317, 2094, 8190, 12115] {
         let a = cave_edges(&terrain, x - 1);
         let b = cave_edges(&terrain, x);

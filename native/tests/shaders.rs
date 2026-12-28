@@ -36,7 +36,8 @@ fn presentation_shader_is_valid() {
 #[test]
 fn gas_shader_is_valid() {
     validate(format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
+        include_str!("../src/engine/field-response.wgsl"),
         include_str!("../src/engine/flow-response.wgsl"),
         include_str!("../src/gas.wgsl")
     ));
@@ -68,4 +69,9 @@ fn editor_ui_shader_is_valid() {
 #[test]
 fn glow_blur_shader_is_valid() {
     validate(include_str!("../src/bloom.wgsl").into());
+}
+
+#[test]
+fn radial_basis_shader_is_valid() {
+    validate(include_str!("../src/engine/field.wgsl").into());
 }

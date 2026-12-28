@@ -1,4 +1,4 @@
-struct Params {origins:vec4<i32>, time:vec4<f32>, wind:vec4<f32>,flow:vec4<i32>};
+struct Params {origins:vec4<i32>, time:vec4<f32>, wind:vec4<f32>,flow:vec4<i32>,radial:vec4<f32>};
 struct Source {position:vec4<f32>,flow:vec4<f32>};
 @group(0) @binding(0) var<storage,read> previous:array<vec4<f32>>;
 @group(0) @binding(1) var<storage,read_write> next:array<vec4<f32>>;
@@ -11,6 +11,7 @@ struct Source {position:vec4<f32>,flow:vec4<f32>};
 @group(0) @binding(8) var<storage,read_write> feedback:array<vec4<f32>>;
 @group(0) @binding(9) var<uniform> p:Params;
 @group(0) @binding(10) var local_flow:texture_2d<f32>;
+@group(0) @binding(11) var local_field:texture_2d<f32>;
 fn loaded(world:vec2<i32>)->bool {
     if any(world<vec2<i32>(0))||world.x>=16384||world.y>=5120{return false;}
     let c=world/128;let tag=tags[(c.y%8)*8+c.x%8];return tag.z==1&&all(tag.xy==c);
@@ -30,6 +31,13 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
     let curl=vec2<f32>(sin(wy*0.1+t*1.9)+sin(wx*0.053-wy*0.067+t),cos(wx*0.1-t*1.3));
     var velocity=current.zw+vec2<f32>(p.wind.x,-12.0-max(0.0,current.y)*24.0)+curl*7.0;
     velocity=clamp(velocity,vec2<f32>(-240),vec2<f32>(240));
+    var field_delta=vec2<f32>(0);
+    if dt>0.0 && p.radial.z>0.0 && all(world>=p.flow.xy)&&all(world<p.flow.xy+vec2<i32>(512)) {
+        let basis=textureLoad(local_field,world&vec2<i32>(511),0);
+        let magnetic=mix(p.radial.x,p.radial.y,smoothstep(0.05,0.5,current.y));
+        let changed=clamp(velocity+field_acceleration(basis,magnetic)*dt,vec2<f32>(-240),vec2<f32>(240));
+        field_delta=changed-velocity;velocity=changed;
+    }
     var flow_delta=vec2<f32>(0);
     if dt>0.0 && (p.wind.z>0.0||p.wind.w>0.0) && all(world>=p.flow.xy)&&all(world<p.flow.xy+vec2<i32>(512)) {
         let field=textureLoad(local_flow,world&vec2<i32>(511),0);
@@ -40,7 +48,7 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
     for(var n=1;n<=4;n++){let point=vec2<i32>(vec2<f32>(world)-velocity*dt*f32(n)/4.0);if blocked(point){origin=old;break;}}
     var gas=sample(origin);gas.x*=exp(-dt*0.85);if gas.y>0.0{gas.y=max(0.0,gas.y-dt*1.8);}else{gas.y=min(0.0,gas.y+dt*0.3);}
     gas.z*=exp(-dt*2.8);gas.w*=exp(-dt*2.8);
-    gas.z+=flow_delta.x;gas.w+=flow_delta.y;
+    gas.z+=flow_delta.x+field_delta.x;gas.w+=flow_delta.y+field_delta.y;
     let bin=sources[256u+(id.y/16u)*32u+id.x/16u].position.xy;
     for(var n=0u;n<u32(bin.y);n++){
         let ri=u32(bin.x)+n;let packed=sources[1280u+ri/8u];let component=ri%8u;var si=0u;

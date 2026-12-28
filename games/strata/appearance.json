@@ -57,6 +57,10 @@
       "#81b58a",
       "#467e5e"
     ],
+    "algae": ["#2e7467", "#3c8d73", "#529a77", "#23655b"],
+    "algae_height": [18, 32],
+    "algae_width": 19,
+    "algae_stride": 3,
     "charred": "#3b3d26",
     "side_leaf": "#8caf58",
     "charred_side_leaf": "#45432a",

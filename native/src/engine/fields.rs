@@ -113,6 +113,9 @@ impl Fields {
                 d[0] * d[0] + d[1] * d[1] <= reach * reach
             })
     }
+    pub fn kernels(&self) -> &[RadialSource] {
+        &self.compiled
+    }
     pub fn compiled_count(&self) -> usize {
         self.compiled.len()
     }

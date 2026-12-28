@@ -191,11 +191,21 @@ pub struct GasFlow {
     pub smoke: crate::engine::flows::FlowResponse,
     pub flame: crate::engine::flows::FlowResponse,
 }
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GasFields {
+    pub smoke: crate::engine::material::FieldResponse,
+    pub flame: crate::engine::material::FieldResponse,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WorldDef {
     #[serde(default)]
     pub gas_flow: GasFlow,
+    #[serde(default)]
+    pub gas_fields: GasFields,
+    #[serde(default)]
+    pub lakes: crate::water_bodies::LakeProfile,
     #[serde(default)]
     pub flow_sources: Vec<crate::engine::flows::FlowSource>,
     #[serde(default)]
@@ -452,16 +462,21 @@ impl GamePack {
             serde_json::from_slice(&read(root, &manifest.world, &mut watch_paths)?)?;
         ensure!(
             world.version == 1
-                && world.generator == "strata_v4"
+                && matches!(world.generator.as_str(), "strata_v4" | "strata_v5")
                 && (4..crate::terrain::WIDTH - 4).contains(&world.spawn_x),
             "invalid world recipe"
         );
         ensure!(world.surface.valid(), "invalid biome surface profile");
+        ensure!(world.lakes.valid(), "invalid lake generation profile");
         crate::engine::fields::Fields::default().replace(world.field_sources.clone())?;
         crate::engine::flows::Flows::default().replace(world.flow_sources.clone())?;
         ensure!(
             world.gas_flow.smoke.valid() && world.gas_flow.flame.valid(),
             "invalid GPU gas flow response"
+        );
+        ensure!(
+            world.gas_fields.smoke.valid() && world.gas_fields.flame.valid(),
+            "invalid GPU gas field response"
         );
         ensure!(
             world.snow_region[0] >= 0

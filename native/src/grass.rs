@@ -247,17 +247,36 @@ impl Grass {
         let colors = &crate::game_data::initial().appearance.grass;
         let mut pixels = Vec::with_capacity(self.roots.len() * 16);
         let mut last = None;
+        let root_tag = std::cell::Cell::new((0, 0));
+        let mode = std::cell::Cell::new(0.0f32);
         let mut add = |x: i32, y: i32, color: u32| {
-            if last == Some((x, y, color)) {
+            let root = root_tag.get();
+            let tag = if mode.get() > 0.0 {
+                mode.get()
+            } else {
+                (1024 + ((root.0 - x) & 63) + (((root.1 - y) & 63) << 6)) as f32
+            };
+            if last == Some((x, y, color, tag)) {
                 return;
             }
-            last = Some((x, y, color));
+            last = Some((x, y, color, tag));
             let sx = x as f32 - camera[0];
             let sy = y as f32 - camera[1];
-            if sx < 0.0
+            let aquatic = mode.get() > 0.0;
+            let margin = if aquatic {
+                f32::from(colors.algae_width) / 2.0
+            } else {
+                0.0
+            };
+            if sx < -margin
                 || sy < 0.0
-                || sx >= 400.0
-                || sy >= 300.0
+                || sx >= 400.0 + margin
+                || sy
+                    >= if aquatic {
+                        300.0 + f32::from(colors.algae_height[1])
+                    } else {
+                        300.0
+                    }
                 || world.get(x, y) != Some(0)
                 || physics.point_solid(x as f32 + 0.5, y as f32 + 0.5)
             {
@@ -268,7 +287,7 @@ impl Grass {
             {
                 return;
             }
-            pixels.push([x as f32, y as f32, 16.0, color as f32]);
+            pixels.push([x as f32, y as f32, tag, color as f32]);
         };
         let mut line = |a: [f32; 2], b: [f32; 2], color: u32| {
             let mut x = a[0].round() as i32;
@@ -300,14 +319,14 @@ impl Grass {
             if world.get(x, y) != Some(12) || world.get(x, y - 1) != Some(0) {
                 continue;
             }
+            root_tag.set((x, y));
             let k = hash(x + 17, y + 29);
             let lean = if k > 0.5 { 1.0 } else { -1.0 };
             let angle = self.motion.get(&(x, y)).map_or(0.0, |s| s.angle);
             let h = height(x, y);
             let root = [x as f32, y as f32];
-            let (key, i) = World::location(x, y - 1);
-            let wet = world.chunks.get(&key).is_some_and(|c| c.water[i] > 0.2);
-            let palette = if wet { colors.wet } else { colors.dry };
+            // GPU selects terrestrial/algae appearance from authoritative water.
+            let palette = colors.dry;
             let charred = world.color(x, y) != 0;
             let color = if charred {
                 colors.charred
@@ -366,6 +385,12 @@ impl Grass {
                         colors.flower_center
                     },
                 );
+            }
+            if x.rem_euclid(i32::from(colors.algae_stride)) == 0 {
+                mode.set(66.0 + (angle + 1.3) * 0.2);
+                let anchor = [x as f32, y as f32 - 1.0];
+                line(anchor, anchor, colors.algae[(k * 3.99) as usize]);
+                mode.set(0.0);
             }
         }
         pixels

@@ -376,3 +376,60 @@ fn insect_force_profiles_are_frozen_and_invalid_response_is_rejected() {
     });
     assert!(GamePack::load(Some(dir.path()), None).is_err());
 }
+
+#[test]
+fn gas_field_responses_are_validated_frozen_and_optional_for_old_packs() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    edit(dir.path(), "world.json", |v| {
+        v.as_object_mut().unwrap().remove("gas_fields");
+    });
+    let old = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(old.world.gas_fields.smoke.magnetic, 0.0);
+    edit(dir.path(), "world.json", |v| {
+        v["gas_fields"] = serde_json::json!({"flame":{"magnetic":2}})
+    });
+    let changed = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(changed.world.gas_fields.flame.magnetic, 2.0);
+    assert!(!base.live_compatible(&changed));
+    edit(dir.path(), "world.json", |v| {
+        v["gas_fields"]["flame"]["magnetic"] = 17.into()
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}
+
+#[test]
+fn lake_recipe_is_optional_validated_and_requires_restart() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    edit(dir.path(), "world.json", |v| {
+        v.as_object_mut().unwrap().remove("lakes");
+        v["generator"] = "strata_v4".into();
+    });
+    let legacy = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!legacy.world.lakes.enabled);
+    assert!(!base.live_compatible(&legacy));
+    edit(dir.path(), "world.json", |v| {
+        v["lakes"] = serde_json::to_value(base.world.lakes).unwrap()
+    });
+    edit(dir.path(), "world.json", |v| {
+        v["lakes"]["surface_spacing"] = 0.into()
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}
+
+#[test]
+fn algae_dimensions_live_in_the_game_palette_and_are_validated() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(base.appearance.grass.algae_height, [18, 32]);
+    edit(dir.path(), "appearance.json", |v| {
+        v["grass"]["algae_height"] = serde_json::json!([20, 36])
+    });
+    let changed = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!base.live_compatible(&changed));
+    edit(dir.path(), "appearance.json", |v| {
+        v["grass"]["algae_stride"] = 0.into()
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}

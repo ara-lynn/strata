@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generator": "strata_v4",
+  "generator": "strata_v5",
   "default_seed": 137,
   "spawn_x": 43,
   "snow_region": [
@@ -47,8 +47,21 @@
       "amplitude": 3.0
     }
   },
+  "lakes": {
+    "enabled": true,
+    "surface_spacing": 960,
+    "surface_half_width": [100, 180],
+    "surface_depth": [32, 64],
+    "cavern_spacing": [896, 384],
+    "cavern_radius": [140, 68],
+    "lava_start": 4352
+  },
   "field_sources": [],
   "flow_sources": [],
+  "gas_fields": {
+    "smoke": { "magnetic": 0 },
+    "flame": { "magnetic": 0 }
+  },
   "gas_flow": {
     "smoke": {
       "linear_drag": 12

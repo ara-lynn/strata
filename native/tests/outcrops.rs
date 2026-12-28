@@ -280,7 +280,7 @@ fn natural_rocks_share_a_stony_gravel_patch_and_do_not_regrow_after_digging() {
     use strata_native::outcrops::populate;
     let mut s = Simulation::new(137);
     for cy in 8..12 {
-        for cx in 0..7 {
+        for cx in 10..21 {
             s.world
                 .chunks
                 .insert((cx, cy), s.world.terrain.generate(cx, cy));
@@ -296,7 +296,7 @@ fn natural_rocks_share_a_stony_gravel_patch_and_do_not_regrow_after_digging() {
     };
     let before = rock_count(&s);
     let mut visited = HashSet::new();
-    populate(&mut s.world, &mut s.physics, [0.0, 1024.0], &mut visited);
+    populate(&mut s.world, &mut s.physics, [1536.0, 1024.0], &mut visited);
     assert!(
         rock_count(&s) > before + 300,
         "no underlying rocky material"
@@ -327,22 +327,24 @@ fn natural_rocks_share_a_stony_gravel_patch_and_do_not_regrow_after_digging() {
         lowest + 4,
         "rock was not embedded at the lowest surface point"
     );
-    let gravel = (180..430)
+    let digging_x = r.origin[0] + r.width as i32 / 2;
+    let gravel = (r.origin[0] - 60..r.origin[0] + r.width as i32 + 60)
         .filter(|x| s.world.get(*x, s.world.terrain.surface(*x)) == Some(4))
         .count();
     assert!(gravel > 5, "missing surface gravel");
-    let y = s.world.terrain.surface(300);
-    s.world.set(300, y, 0);
+    let y = s.world.terrain.surface(digging_x);
+    s.world.set(digging_x, y, 0);
     let bodies = s.physics.props.len();
-    populate(&mut s.world, &mut s.physics, [0.0, 1024.0], &mut visited);
+    populate(&mut s.world, &mut s.physics, [1536.0, 1024.0], &mut visited);
     assert_eq!(s.physics.props.len(), bodies);
-    assert_eq!(s.world.get(300, y), Some(0));
-    let restored = strata_native::save::Snapshot::capture(&s)
+    assert_eq!(s.world.get(digging_x, y), Some(0));
+    let mut restored = strata_native::save::Snapshot::capture(&s)
         .unwrap()
         .restore()
         .unwrap();
     for (key, chunk) in &s.world.chunks {
         if chunk.modified {
+            restored.world.bootstrap(key.0 * 128 + 64, key.1 * 128 + 64);
             assert_eq!(chunk.cells, restored.world.chunks[key].cells);
         }
     }

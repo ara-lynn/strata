@@ -1,4 +1,5 @@
 mod actor_checks;
+mod algae_checks;
 mod app_editor;
 mod app_storage;
 mod appearance_checks;
@@ -24,10 +25,12 @@ mod frame_bench;
 mod gas;
 mod gas_checks;
 mod glow_checks;
+mod gpu_field_checks;
 mod gpu_flow_checks;
 mod insect_checks;
 mod insect_force_checks;
 mod kikimora_checks;
+mod lake_checks;
 mod layer_checks;
 mod leaf_feedback;
 mod leaf_water_checks;
@@ -1417,6 +1420,21 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--skeleton-flow-test") {
         return flora_checks::local_flow();
+    }
+    if std::env::args().any(|a| a == "--gpu-field-bench") {
+        return gpu_field_checks::bench();
+    }
+    if std::env::args().any(|a| a == "--algae-test") {
+        return algae_checks::run();
+    }
+    if std::env::args().any(|a| a == "--lakes-test") {
+        return lake_checks::run();
+    }
+    if std::env::args().any(|a| a == "--lake-generation-bench") {
+        return lake_checks::bench();
+    }
+    if std::env::args().any(|a| a == "--gas-field-test") {
+        return gpu_field_checks::run();
     }
     if std::env::args().any(|a| a == "--gas-flow-test") {
         return gpu_flow_checks::run();

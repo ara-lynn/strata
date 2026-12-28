@@ -123,3 +123,39 @@ fn moving_objects_and_explosions_bend_stems_without_unrooting_them() {
     assert!(!g.motion.contains_key(&(125, 160)));
     assert!(w.get(80, 160) == Some(12));
 }
+
+#[test]
+fn rooted_pixels_identify_their_parent_and_cpu_water_does_not_select_appearance() {
+    let (mut w, p, mut g) = meadow();
+    let initial = g.pixels(&w, &p, [0.0; 2], 0);
+    let mut quads = 0;
+    for pixel in &initial {
+        let tag = pixel[2] as u32;
+        if tag == 66 {
+            quads += 1;
+            continue;
+        }
+        assert!((1024..5120).contains(&tag));
+        let encoded = tag - 1024;
+        let dx = if encoded & 63 >= 32 {
+            (encoded & 63) as i32 - 64
+        } else {
+            (encoded & 63) as i32
+        };
+        let root = (
+            pixel[0] as i32 + dx,
+            pixel[1] as i32 + ((encoded >> 6) & 63) as i32,
+        );
+        assert!(g.roots.binary_search(&root).is_ok());
+    }
+    assert!(quads > 20 && quads <= g.roots.len() / 3 + 1);
+    for c in w.chunks.values_mut() {
+        c.water.fill(1.0);
+        c.water_on_gpu = true;
+    }
+    let poisoned = g.pixels(&w, &p, [0.0; 2], 0);
+    assert_eq!(
+        initial, poisoned,
+        "CPU checkpoint must not select aquatic/land appearance"
+    );
+}

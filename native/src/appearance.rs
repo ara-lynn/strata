@@ -28,6 +28,14 @@ struct FoliageFile {
 struct GrassFile {
     dry: [String; 4],
     wet: [String; 4],
+    #[serde(default)]
+    algae: Option<[String; 4]>,
+    #[serde(default = "algae_height_default")]
+    algae_height: [u8; 2],
+    #[serde(default = "algae_width_default")]
+    algae_width: u8,
+    #[serde(default = "algae_stride_default")]
+    algae_stride: u8,
     charred: String,
     side_leaf: String,
     charred_side_leaf: String,
@@ -48,6 +56,10 @@ pub struct Foliage {
 pub struct GrassColors {
     pub dry: [u32; 4],
     pub wet: [u32; 4],
+    pub algae: [u32; 4],
+    pub algae_height: [u8; 2],
+    pub algae_width: u8,
+    pub algae_stride: u8,
     pub charred: u32,
     pub side_leaf: u32,
     pub charred_side_leaf: u32,
@@ -86,6 +98,15 @@ fn raw_legacy() -> &'static File {
         serde_json::from_str(include_str!("../../games/strata/compat/appearance-v1.json"))
             .expect("legacy appearance")
     })
+}
+fn algae_height_default() -> [u8; 2] {
+    raw_legacy().grass.algae_height
+}
+fn algae_width_default() -> u8 {
+    raw_legacy().grass.algae_width
+}
+fn algae_stride_default() -> u8 {
+    raw_legacy().grass.algae_stride
 }
 pub fn legacy() -> &'static Appearance {
     static LEGACY: OnceLock<Appearance> = OnceLock::new();
@@ -131,9 +152,26 @@ fn compile(file: &File) -> Result<Appearance> {
         "needle and broadleaf colors must remain distinct"
     );
     let g = &file.grass;
+    ensure!(
+        (8..=48).contains(&g.algae_height[0])
+            && (g.algae_height[0]..=48).contains(&g.algae_height[1])
+            && (17..=31).contains(&g.algae_width)
+            && g.algae_width % 2 == 1
+            && (1..=12).contains(&g.algae_stride),
+        "invalid algae dimensions/density"
+    );
     let grass = GrassColors {
         dry: palette(&g.dry)?,
         wet: palette(&g.wet)?,
+        algae: palette(
+            g.algae
+                .as_ref()
+                .or(raw_legacy().grass.algae.as_ref())
+                .unwrap_or(&g.wet),
+        )?,
+        algae_height: g.algae_height,
+        algae_width: g.algae_width,
+        algae_stride: g.algae_stride,
         charred: rgb(&g.charred)?,
         side_leaf: rgb(&g.side_leaf)?,
         charred_side_leaf: rgb(&g.charred_side_leaf)?,
@@ -160,6 +198,11 @@ impl Appearance {
             .map(|c| format!("rgb==0x{c:06x}u"))
             .collect::<Vec<_>>()
             .join("||");
-        format!("fn catalog_is_needle(rgb:u32)->bool{{return {predicate};}}\n")
+        format!(
+            "fn catalog_is_needle(rgb:u32)->bool{{return {predicate};}}\nconst ALGAE_MIN_HEIGHT:f32={}.0;\nconst ALGAE_HEIGHT_COUNT:f32={}.0;\nconst ALGAE_WIDTH:f32={}.0;\n",
+            self.grass.algae_height[0],
+            self.grass.algae_height[1] - self.grass.algae_height[0] + 1,
+            self.grass.algae_width
+        )
     }
 }

@@ -130,6 +130,9 @@ impl Forest {
             )
         });
         for site in &self.prefetch_candidates {
+            if world.terrain.hydrology.surface_line(site.x).is_some() {
+                continue;
+            }
             let floor = world.terrain.surface(site.x);
             if (floor as f32) < camera[1] - 40.0
                 || (floor - site.height - 40) as f32 > camera[1] + 340.0
@@ -166,6 +169,10 @@ impl Forest {
                 || (site.x as f32) < camera[0] - 90.0
                 || site.x as f32 > camera[0] + 490.0
             {
+                continue;
+            }
+            if world.terrain.hydrology.surface_line(site.x).is_some() {
+                self.planted.insert(site.x);
                 continue;
             }
             let floor = world.terrain.surface(site.x);

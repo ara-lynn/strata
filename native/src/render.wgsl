@@ -674,18 +674,28 @@ if !tile_reference{break;}}}
 struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f32>, @location(1) uv:vec2<f32>, @location(2) @interpolate(flat) leaf:u32, @location(3) emission:vec4<f32>, @location(4) local:vec2<f32>, @location(5) @interpolate(flat) trail:vec2<f32>, @location(6) @interpolate(flat) opacity:f32, @location(7) @interpolate(flat) footprint:vec2<f32>, @location(8) @interpolate(flat) owner:f32 };
 @vertex fn particle_vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->ParticleOut {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
-    let world=grains[ii].data.xy;let is_insect=grains[ii].data.z>=58.0&&grains[ii].data.z<=61.0;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
+    let world=grains[ii].data.xy;let material=u32(grains[ii].data.z);
+    let rooted=material>=1024u&&material<5120u;let algae=material==66u;
+    var plant_root=vec2<i32>(floor(world))+vec2<i32>(0,1);
+    if rooted {let encoded=material-1024u;var dx=i32(encoded&63u);if dx>=32{dx-=64;}plant_root=vec2<i32>(floor(world))+vec2<i32>(dx,i32((encoded>>6u)&63u));}
+    if rooted||algae {
+        let submerged=liquid(plant_root-vec2<i32>(0,1))>0.2;
+        if submerged!=algae {return ParticleOut(vec4<f32>(-4,-4,0,1),vec3<f32>(0),vec2<f32>(0),255u,vec4<f32>(0,0,0,-1),vec2<f32>(0),vec2<f32>(0),0.0,vec2<f32>(1),0.0);}
+    }
+    let is_insect=grains[ii].data.z>=58.0&&grains[ii].data.z<=61.0;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
     let velocity=grains[ii].motion.xy;let speed=length(velocity);var trail=vec2<f32>(0);
     if p.fx.x>0.5&&speed>90.0 {trail=velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);}
     var size=select(select(vec2<f32>(1),vec2<f32>(3),is_leaf||is_insect),vec2<f32>(clamp(grains[ii].motion.z,1.0,3.0)),is_bubble);
     if is_insect&&u32(grains[ii].data.z)%2u==0u {size=vec2<f32>(2);}
+    if algae {size=vec2<f32>(ALGAE_WIDTH,ALGAE_MIN_HEIGHT+floor(hash(plant_root+vec2<i32>(37,17))*ALGAE_HEIGHT_COUNT));}
     let local=min(vec2<f32>(0),-trail)+corners[vi]*(size+abs(trail));
-    let sprite_offset=select(select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf),vec2<f32>(-1),is_insect);
+    var sprite_offset=select(select(vec2<f32>(0),vec2<f32>(-1,-2),is_leaf),vec2<f32>(-1),is_insect);
+    if algae {sprite_offset=vec2<f32>(-floor(ALGAE_WIDTH*0.5),-size.y+1.0);}
     let pixel=floor(world)-floor(p.camera.xy)+sprite_offset+local;
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
     let ndc=(pixel*scale+offset)/p.camera.zw*2.0-1.0;
-    let material=u32(grains[ii].data.z);var color=palette(material);
+    var color=palette(material);
     if material<49u&&material!=21u {color*=lamp(world,false);}
     if material==21u {color=snow_color(world,lamp(world,false));}
     if (material==14u||material==16u)&&grains[ii].data.w>255.0 {let rgb=u32(grains[ii].data.w);color=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0*lamp(world,false);}
@@ -706,6 +716,11 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         let rgb=u32(grains[ii].data.w);
         if catalog_is_needle(rgb) {leaf+=4u;}
     }
+    if rooted||algae {
+        let rgb=u32(grains[ii].data.w);
+        color=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0*lamp(world-select(vec2<f32>(0),vec2<f32>(0,size.y*0.5),algae),false);
+        if algae {leaf=21u;}
+    }
     if material==63u {leaf=19u;color=vec3<f32>(0.95,0.06,0.12)*max(vec3<f32>(0.35),lamp(world,false));}
     if material==64u {leaf=20u;color=vec3<f32>(1,0.86,0.58)*max(vec3<f32>(0.35),lamp(world,false));}
     var glow=vec4<f32>(0,0,0,-1);
@@ -719,7 +734,14 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     // Authoritative GPU water hides the hot core and emission in the current frame;
     // asynchronous swept feedback removes its CPU state on a fixed simulation tick.
     if material==49u {let at=vec2<i32>(floor(world));let fill=liquid(at);if fill>0.04&&world.y>=f32(at.y)+1.0-min(1.0,fill){glow=vec4<f32>(0,0,0,-1);leaf=255u;}}
-    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow,local,trail,select(1.0,0.32*smoothstep(0.0,0.15,grains[ii].data.w),is_bubble),size,select(0.0,grains[ii].data.w,material==21u));
+    var plant_motion=trail;
+    if algae {
+        let q=plant_root-vec2<i32>(0,1);let chunk=q/128;let cell=q%128;
+        let at=u32(((chunk.y%8)*8+chunk.x%8)*16384+cell.y*128+cell.x);
+        let current=clamp(bitcast<f32>(water[1048576u+at]),-240.0,240.0);
+        plant_motion=vec2<f32>(hash(plant_root+vec2<i32>(11,53))*6.2831853,(grains[ii].data.z-66.0)*5.0-1.3+clamp(current*0.006,-0.7,0.7));
+    }
+    return ParticleOut(vec4<f32>(ndc*vec2<f32>(1,-1),0,1),display_to_linear(color),corners[vi],leaf,glow,local,plant_motion,select(1.0,0.32*smoothstep(0.0,0.15,grains[ii].data.w),is_bubble),size,select(0.0,grains[ii].data.w,material==21u));
 }
 // Actor-plane particles are hidden by actual opaque texels, not by the
 // rectangular bounds of a foreground canopy. Reuse the existing screen bins.
@@ -771,6 +793,7 @@ fn facade_covers(world:vec2<i32>)->bool {
     var local=in.local;
     let core=all(local>=vec2<f32>(0))&&all(local<size);
     if !core {
+        if in.leaf==21u {discard;}
         let t=clamp(dot(size*0.5-local,in.trail)/max(0.001,dot(in.trail,in.trail)),0.0,1.0);
         local+=in.trail*t;
         if any(local<vec2<f32>(0))||any(local>=size){discard;}
@@ -792,6 +815,25 @@ fn facade_covers(world:vec2<i32>)->bool {
         let masks=array<u32,8>(154u,178u,184u,58u,146u,273u,56u,84u);
         if (masks[(in.leaf-1u)%8u]&(1u<<(q.y*3u+q.x)))==0u {discard;}
         color*=select(0.8,1.2,q.y==0u);
+    }
+    if in.leaf==21u {
+        let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
+        let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
+        let screen=floor((in.pos.xy-offset)/scale);let world=vec2<i32>(floor(p.camera.xy)+screen);
+        if terrain_material(world)!=0u||dynamic_cell(world)||liquid(world)<0.2||facade_covers(world){discard;}
+        if (screen.x>=8.0&&screen.x<90.0&&screen.y>=8.0&&screen.y<22.0)||(screen.x>=128.0&&screen.x<275.0&&screen.y>=281.0&&screen.y<298.0){discard;}
+        let q=floor(local);let k=size.y-q.y;let root=vec2<f32>(world)-q+vec2<f32>(floor(ALGAE_WIDTH*0.5),size.y);
+        let near=vec2<f32>((root.x-p.player.x)/12.0,(root.y-size.y*0.5-p.player.y-9.0)/24.0);
+        let push=sign(near.x)*exp(-dot(near,near))*0.8;
+        let phase=in.trail.x;let t=k/size.y;var plant=false;
+        for(var stem=0;stem<3;stem++) {
+            let fraction=1.0-f32(stem)*0.16;
+            let bend=clamp(in.trail.y+push,-1.2,1.2)*t*t*3.5+sin(p.player.w*0.85+phase+k*0.19+f32(stem))*t*1.7;
+            let center=floor(ALGAE_WIDTH*0.5)+bend+(f32(stem)-1.0)*t*1.2;
+            if k<size.y*fraction&&(abs(q.x-center)<0.65||(i32(k)+stem*2+i32(phase*3.0))%6==0&&abs(q.x-center)<1.7){plant=true;}
+        }
+        if !plant {discard;}
+        color*=mix(0.65,1.1,t);alpha=0.9;
     }
     if in.leaf>=15u&&in.leaf<=18u {
         let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
