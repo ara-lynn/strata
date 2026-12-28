@@ -314,6 +314,7 @@ impl Snapshot {
             "world lake profile differs from the save; use its original game package or create a new map"
         );
         ensure!(self.snow.valid(), "invalid snow state");
+        ensure!(self.vegetation.valid(), "invalid flexible vegetation state");
         ensure!(self.insects.valid(), "invalid insect state");
         ensure!(self.enemies.valid(), "invalid enemy state");
         self.enemies.clear_runtime();

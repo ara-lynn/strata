@@ -955,8 +955,17 @@ impl Simulation {
         self.tick += 1;
         self.bubbles
             .begin_tick(&self.world, self.camera, self.tick, dt);
-        self.vegetation
-            .step(&self.world, &self.player, self.camera, self.tick, self.wind);
+        self.vegetation.step_with_forces(
+            &self.world,
+            &self.player,
+            self.camera,
+            self.tick,
+            self.wind,
+            crate::engine::fields::ForceSources {
+                fields: &self.physics.fields,
+                flows: &self.physics.flows,
+            },
+        );
         self.forest.interact(
             &mut self.physics,
             if self.free_camera {

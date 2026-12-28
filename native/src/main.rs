@@ -9,6 +9,7 @@ mod body_checks;
 mod bubble_checks;
 mod canopy_checks;
 mod capture;
+mod chain_checks;
 mod cloud_checks;
 mod content_checks;
 mod current_checks;
@@ -1417,6 +1418,12 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--spark-test") {
         return spark_checks::run();
+    }
+    if std::env::args().any(|a| a == "--chain-force-test") {
+        return chain_checks::run();
+    }
+    if std::env::args().any(|a| a == "--chain-force-bench") {
+        return chain_checks::bench();
     }
     if std::env::args().any(|a| a == "--skeleton-field-test") {
         return flora_checks::local_field();

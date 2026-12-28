@@ -1,4 +1,9 @@
 //! Reusable Verlet chains: vines now, ropes can use the same nodes and constraints.
+pub use crate::engine::chain::Node;
+use crate::engine::{
+    chain::{ForceSamples, constrain, constrain_bounded},
+    fields::ForceSources,
+};
 use crate::{
     noise::Noise,
     simulation::Player,
@@ -7,12 +12,9 @@ use crate::{
 };
 use std::collections::HashSet;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub struct Node {
-    pub position: [f32; 2],
-    previous: [f32; 2],
-}
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FlexibleBody {
+    #[serde(skip)]
+    forces: ForceSamples,
     pub nodes: Vec<Node>,
     pub anchored: bool,
     life: f32,
@@ -27,13 +29,11 @@ pub struct Vegetation {
 impl FlexibleBody {
     pub fn vine(x: f32, y: f32, length: usize) -> Self {
         Self {
+            forces: Default::default(),
             nodes: (0..=length)
                 .map(|i| {
                     let p = [x, y + i as f32 * 3.0];
-                    Node {
-                        position: p,
-                        previous: p,
-                    }
+                    Node::at(p)
                 })
                 .collect(),
             anchored: true,
@@ -53,20 +53,59 @@ impl FlexibleBody {
         }
     }
     pub fn step(&mut self, world: &World, player: &Player, tick: u64, wind: f32) {
-        let root = self.nodes[0].position;
+        self.advance(world, player, tick, wind, None);
+    }
+    pub fn step_with_forces(
+        &mut self,
+        world: &World,
+        player: &Player,
+        tick: u64,
+        wind: f32,
+        sources: ForceSources<'_>,
+    ) {
+        self.advance(world, player, tick, wind, Some(sources));
+    }
+    pub fn field_queries(&self) -> u64 {
+        self.forces.field_queries
+    }
+    pub fn flow_queries(&self) -> u64 {
+        self.forces.flow_queries
+    }
+    pub fn valid(&self) -> bool {
+        !self.nodes.is_empty() && self.life.is_finite() && self.nodes.iter().all(Node::valid)
+    }
+    fn advance(
+        &mut self,
+        world: &World,
+        player: &Player,
+        tick: u64,
+        wind: f32,
+        sources: Option<ForceSources<'_>>,
+    ) {
+        let Some(first) = self.nodes.first() else {
+            return;
+        };
+        let root = first.position;
+        let forcing = sources.filter(|&s| {
+            self.forces
+                .prepare(s, *crate::catalog::get().material_profile(14), &self.nodes)
+        });
         if self.anchored && world.get(root[0] as i32, (root[1] - 1.0) as i32) == Some(0) {
             self.anchored = false;
         }
         if !self.anchored {
             self.life -= 1.0 / 60.0;
         }
-        for n in self.nodes.iter_mut().skip(usize::from(self.anchored)) {
+        for (i, n) in self
+            .nodes
+            .iter_mut()
+            .enumerate()
+            .skip(usize::from(self.anchored))
+        {
             let old = n.position;
-            let dx = (old[0] - n.previous[0]) * 0.976;
-            let dy = (old[1] - n.previous[1]) * 0.976;
             let gust = (old[1] * 0.08 + tick as f32 * 0.025).sin() * wind * 0.0009;
-            n.position = [old[0] + dx + gust, old[1] + dy + 0.065];
-            n.previous = old;
+            let sample = forcing.map(|s| self.forces.sample(i, old, s));
+            n.predict([gust, 0.065], 0.976, 1.0 / 60.0, 240.0, sample);
             let centre = [player.x, player.y + 10.0];
             let q = [n.position[0] - centre[0], n.position[1] - centre[1]];
             if q[0].abs() < 6.0 && q[1].abs() < 11.0 {
@@ -78,22 +117,40 @@ impl FlexibleBody {
                 n.previous = old;
             }
         }
-        for _ in 0..5 {
-            if self.anchored {
-                self.nodes[0].position = root;
-            }
-            for i in 1..self.nodes.len() {
-                let a = self.nodes[i - 1].position;
-                let b = self.nodes[i].position;
-                let d = [b[0] - a[0], b[1] - a[1]];
-                let length = d[0].hypot(d[1]).max(0.001);
-                let error = (length - 3.0) / length;
-                let weight = if i == 1 && self.anchored { 1.0 } else { 0.5 };
-                self.nodes[i].position[0] -= d[0] * error * weight;
-                self.nodes[i].position[1] -= d[1] * error * weight;
-                if i > 1 || !self.anchored {
-                    self.nodes[i - 1].position[0] += d[0] * error * 0.5;
-                    self.nodes[i - 1].position[1] += d[1] * error * 0.5;
+        let driven = forcing.is_some()
+            && (usize::from(self.anchored)..self.nodes.len()).any(|i| self.forces.forced(i));
+        if driven {
+            constrain_bounded(
+                &mut self.nodes,
+                self.anchored.then_some(root),
+                3.0,
+                5,
+                32,
+                0.15,
+            );
+        } else {
+            constrain(&mut self.nodes, self.anchored.then_some(root), 3.0, 5);
+        }
+        if driven {
+            // Check the complete final path, including the distance projections.
+            // Stop/dissipate at contact rather than accumulating a blocked impulse.
+            for (i, node) in self
+                .nodes
+                .iter_mut()
+                .enumerate()
+                .skip(usize::from(self.anchored))
+            {
+                if !self.forces.forced(i) {
+                    continue;
+                }
+                let old = self.forces.sampled_position(i);
+                if crate::engine::grid_traversal::trace(old, node.position, |c| {
+                    world.solid(c[0], c[1])
+                })
+                .is_some()
+                {
+                    node.position = old;
+                    node.previous = old;
                 }
             }
         }
@@ -101,6 +158,31 @@ impl FlexibleBody {
 }
 impl Vegetation {
     pub fn step(&mut self, world: &World, player: &Player, camera: [f32; 2], tick: u64, wind: f32) {
+        self.advance(world, player, camera, tick, wind, None);
+    }
+    pub fn step_with_forces(
+        &mut self,
+        world: &World,
+        player: &Player,
+        camera: [f32; 2],
+        tick: u64,
+        wind: f32,
+        sources: ForceSources<'_>,
+    ) {
+        self.advance(world, player, camera, tick, wind, Some(sources));
+    }
+    pub fn valid(&self) -> bool {
+        self.chains.iter().all(FlexibleBody::valid)
+    }
+    fn advance(
+        &mut self,
+        world: &World,
+        player: &Player,
+        camera: [f32; 2],
+        tick: u64,
+        wind: f32,
+        sources: Option<ForceSources<'_>>,
+    ) {
         let n = Noise(world.terrain.seed ^ 0x913);
         let cx = (camera[0] as i32).div_euclid(CHUNK);
         let cy = (camera[1] as i32).div_euclid(CHUNK);
@@ -139,13 +221,16 @@ impl Vegetation {
             }
         }
         for chain in &mut self.chains {
-            let p = chain.nodes[0].position;
+            let Some(first) = chain.nodes.first() else {
+                continue;
+            };
+            let p = first.position;
             if p[0] >= camera[0] - 40.0
                 && p[0] <= camera[0] + 440.0
                 && p[1] >= camera[1] - 80.0
                 && p[1] <= camera[1] + 300.0
             {
-                chain.step(world, player, tick, wind);
+                chain.advance(world, player, tick, wind, sources);
             }
         }
         self.chains.retain(|c| c.life > 0.0);
