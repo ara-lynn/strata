@@ -9,6 +9,7 @@
 - [CODE-003: рендеринг, свет и планы](code/rendering.md).
 - [CODE-004: каталог материалов и объектов](code/content-catalog.md).
 - [CODE-005: граница движка и игры](code/engine-and-game.md).
+- [CODE-006: модель вещества, материалов и взаимодействий](code/material-model.md) — целевой контракт и [бэклог MAT](../docs/backlog/material-model.md).
 
 ## Механики
 
