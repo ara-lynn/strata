@@ -1,6 +1,8 @@
 //! Visual regression and previews for native tree forms and one-pixel cave vines.
 use crate::{capture, renderer::Renderer};
 use anyhow::{Result, ensure};
+#[path = "skin_checks.rs"]
+mod skin_checks;
 use strata_native::{
     flexible::FlexibleBody,
     physics::Physics,
@@ -282,9 +284,44 @@ fn inherited_bend(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
         },
     ];
     s.physics.enable_skeleton(id, Some(rig))?;
+    let fogged = capture::read_frame(gpu, s, [380.0, 260.0])?;
+    capture::write_ppm("/tmp/strata-tree-inherited-bend-fog.ppm", 800, 600, &fogged)?;
+    let fog = s.map_metadata.fog.clone();
+    s.map_metadata.fog.forest.front = 0.0;
+    s.map_metadata.fog.caves.front = 0.0;
     let frame = capture::read_frame(gpu, s, [380.0, 260.0])?;
+    s.map_metadata.fog = fog;
+    capture::write_ppm("/tmp/strata-tree-inherited-bend.ppm", 800, 600, &frame)?;
     let p = s.physics.props.iter().find(|p| p.id == id).unwrap();
     let body = &s.physics.scene.bodies[p.handle];
+    let mut samples = Vec::new();
+    for y in 0..250 {
+        for x in 0..24 {
+            let local = [x as f32 + 0.5 - 12.0, y as f32 + 0.5 - 125.0];
+            let bend = p.bend(local);
+            let q = body
+                .position()
+                .transform_point(rapier2d::prelude::Vector::from(bend) / PX)
+                * PX;
+            let cpu = p.unbend(bend);
+            ensure!(
+                (cpu[0] - local[0]).hypot(cpu[1] - local[1]) < 0.001,
+                "CPU skin inverse lost {local:?}"
+            );
+            samples.push([q.x, q.y, local[0], local[1]]);
+        }
+    }
+    let (instances, pixels) = s.physics.render_data([0.0; 2]);
+    let instance = *instances.iter().find(|b| b.meta[0] == id as f32).unwrap();
+    let max_error = skin_checks::inverse(gpu, instance, &pixels, &samples, 8)?;
+    let mut rigid_control = instance;
+    rigid_control.skeleton[3] = 0.0;
+    let rejection = skin_checks::inverse(gpu, rigid_control, &pixels, &samples, 8)
+        .expect_err("skin check accepted disabled deformation");
+    ensure!(
+        rejection.to_string().starts_with("skin inverse mismatch:"),
+        "disabled-skin control failed before numeric comparison: {rejection}"
+    );
     let mut checked = 0;
     for y in 35..80 {
         let local = [0.0, y as f32 - 150.0];
@@ -299,15 +336,34 @@ fn inherited_bend(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
             * PX;
         let i = ((q.y.floor() as usize) * 2 * 800 + q.x.floor() as usize * 2) * 3;
         ensure!(
-            (frame[i] as i32 - 102).abs() <= 2 && (frame[i + 1] as i32 - 77).abs() <= 2,
+            (frame[i] as i32 - 102).abs() <= 2
+                && (frame[i + 1] as i32 - 77).abs() <= 2
+                && (frame[i + 2] as i32 - 51).abs() <= 2,
             "GPU inverse lost the upper trunk at {:?}: {:?}",
             q,
             &frame[i..i + 3]
         );
+        ensure!(
+            q.y < s.world.terrain.surface(q.x.floor() as i32) as f32 - 6.0,
+            "fog color oracle requires an above-ground sample"
+        );
+        let profile = s.map_metadata.fog.forest;
+        for c in 0..3 {
+            let expected = f32::from(frame[i + c]) * (1.0 - profile.front)
+                + f32::from(profile.color[c]) * 0.28 * profile.front;
+            ensure!(
+                (f32::from(fogged[i + c]) - expected).abs() <= 2.0,
+                "foreground fog mismatch at {q:?}: {:?}, expected {expected} channel {c}",
+                &fogged[i..i + 3]
+            );
+        }
         checked += 1;
     }
     ensure!(checked > 40, "not enough inherited upper trunk samples");
-    capture::write_ppm("/tmp/strata-tree-inherited-bend.ppm", 800, 600, &frame)?;
+    println!(
+        "GPU SKIN PASS: {} exact texels, max inverse error {max_error:.6}px; {checked} raw/fogged trunk samples; disabled-skin control rejected",
+        samples.len()
+    );
     Ok(())
 }
 
