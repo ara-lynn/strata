@@ -252,12 +252,64 @@ fn restoring_registry_preserves_supported_sleep_and_snapshot_sleep_flag() {
         tick(&mut s.physics, &s.world, n);
     }
     assert!(s.physics.scene.bodies[s.physics.props[0].handle].is_sleeping());
-    let restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+    let mut restored = Snapshot::capture(&s).unwrap().restore().unwrap();
     assert!(restored.physics.scene.bodies[restored.physics.props[0].handle].is_sleeping());
-    // A cold Rapier world rebuilds terrain/contact islands on its first step.
-    // Isolate registry restoration from that existing activation path.
-    let sources = restored.physics.fields.sources().to_vec();
-    s.physics.restore_field_sources(sources).unwrap();
-    tick(&mut s.physics, &s.world, 601);
-    assert!(s.physics.scene.bodies[s.physics.props[0].handle].is_sleeping());
+    tick(&mut restored.physics, &restored.world, 601);
+    assert!(restored.physics.scene.bodies[restored.physics.props[0].handle].is_sleeping());
+}
+
+#[test]
+fn saving_before_applying_a_new_field_or_flow_does_not_freeze_its_target() {
+    for flow in [false, true] {
+        let mut s = Simulation::new(137);
+        s.world = world();
+        s.physics = Physics::new(20.0, 20.0);
+        s.camera = [0.0; 2];
+        s.free_camera = true;
+        for x in 0..400 {
+            s.world.set(x, 200, 2);
+        }
+        s.physics.spawn(BodyKind::Crate, 150.0, 180.0).unwrap();
+        for n in 1..=300 {
+            tick(&mut s.physics, &s.world, n);
+        }
+        assert!(s.physics.scene.bodies[s.physics.props[0].handle].is_sleeping());
+        if flow {
+            s.physics
+                .flows
+                .replace(vec![strata_native::engine::flows::FlowSource {
+                    id: 1,
+                    position: [150.0, 120.0],
+                    radius: 300.0,
+                    velocity: [1000.0, 0.0],
+                    influence: 1.0,
+                    owner: None,
+                }])
+                .unwrap();
+        } else {
+            s.physics
+                .fields
+                .replace(vec![RadialSource {
+                    position: [150.0, 120.0],
+                    strength: 6000.0,
+                    ..source()
+                }])
+                .unwrap();
+        }
+        // Save with the new registry, before any physics tick has observed it.
+        let mut restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+        let h = restored.physics.props[0].handle;
+        assert!(
+            !restored.physics.scene.bodies[h].is_sleeping(),
+            "pending flow={flow} was swallowed"
+        );
+        tick(&mut restored.physics, &restored.world, 301);
+        assert!(!restored.physics.scene.bodies[h].is_sleeping());
+        let force = restored.physics.scene.bodies[h].user_force();
+        if flow {
+            assert!(force.x > 0.0);
+        } else {
+            assert!(force.y < 0.0);
+        }
+    }
 }

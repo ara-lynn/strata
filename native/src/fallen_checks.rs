@@ -117,6 +117,28 @@ pub fn run() -> Result<()> {
 /// GPU replay of the deterministic fixture written by tests/settling.rs.
 pub fn settling(path: &std::path::Path) -> Result<()> {
     let mut s = strata_native::save::Snapshot::read(path)?.restore()?;
+    let trace = |s: &strata_native::simulation::Simulation, stage: &str| {
+        for p in &s.physics.props {
+            if p.skeleton.as_ref().is_some_and(|r| r.fallen) {
+                let b = &s.physics.scene.bodies[p.handle];
+                println!(
+                    "REST {stage}: tick={} id={} sleeping={} enabled={} pos={:?} angle={} velocity={:?} omega={} mass={} colliders={} grains={}",
+                    s.tick,
+                    p.id,
+                    b.is_sleeping(),
+                    b.is_enabled(),
+                    b.translation() * strata_native::physics::PX,
+                    b.rotation().angle(),
+                    b.linvel(),
+                    b.angvel(),
+                    b.mass(),
+                    b.colliders().len(),
+                    s.grains.len()
+                );
+            }
+        }
+    };
+    trace(&s, "restored");
     s.camera = [0.0; 2];
     s.free_camera = true;
     s.weather.enabled = false;
@@ -127,6 +149,7 @@ pub fn settling(path: &std::path::Path) -> Result<()> {
     for _ in 0..600 {
         s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
     }
+    trace(&s, "CPU warmup");
     let handles: Vec<_> = s
         .physics
         .props
@@ -135,15 +158,48 @@ pub fn settling(path: &std::path::Path) -> Result<()> {
         .map(|p| p.handle)
         .collect();
     ensure!(!handles.is_empty(), "fixture has no fallen log");
+    ensure!(
+        handles
+            .iter()
+            .all(|&h| s.physics.scene.bodies[h].is_sleeping()),
+        "CPU restoration did not reach rest before the first GPU frame"
+    );
+    let poses: Vec<_> = handles
+        .iter()
+        .map(|&h| *s.physics.scene.bodies[h].position())
+        .collect();
     capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
+    trace(&s, "first GPU frame");
+    ensure!(
+        handles.iter().zip(&poses).all(|(&h, pose)| {
+            let b = &s.physics.scene.bodies[h];
+            b.is_sleeping() && b.position() == pose
+        }),
+        "first GPU frame changed restored rigid rest"
+    );
     let mut terrain_bytes = 0;
     for _ in 0..120 {
         s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+        if handles
+            .iter()
+            .any(|&h| !s.physics.scene.bodies[h].is_sleeping())
+        {
+            trace(&s, "awake after step");
+        }
         ensure!(
             handles
                 .iter()
                 .all(|&h| s.physics.scene.bodies[h].is_sleeping()),
-            "render/environment feedback woke the buried log"
+            "restored rigid body woke during replay at tick {}",
+            s.tick
+        );
+        ensure!(
+            handles
+                .iter()
+                .zip(&poses)
+                .all(|(&h, pose)| s.physics.scene.bodies[h].position() == pose),
+            "restored rigid body moved during replay at tick {}",
+            s.tick
         );
         capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
         terrain_bytes += gpu.terrain_upload_bytes;

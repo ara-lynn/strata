@@ -8,6 +8,51 @@ use strata_native::{
 fn fixture(mat: u8) -> (Simulation, RigidBodyHandle) {
     fixture_raster(mat, None)
 }
+#[test]
+fn generated_fallen_tree_restores_the_same_rigid_geometry() {
+    use strata_native::vegetation::{TreeShape, tree_raster_variant};
+    let raster = tree_raster_variant(160, 239, 160, 137, TreeShape::Forked, false);
+    let (s, h) = fixture_raster(0, Some(raster));
+    let saved = strata_native::save::Snapshot::capture(&s).unwrap();
+    let restored = saved.restore().unwrap();
+    let other = restored
+        .physics
+        .props
+        .iter()
+        .find(|p| p.id == s.physics.props[0].id)
+        .unwrap()
+        .handle;
+    let a = &s.physics.scene.bodies[h];
+    let b = &restored.physics.scene.bodies[other];
+    assert_eq!(a.colliders().len(), b.colliders().len());
+    for (&ha, &hb) in a.colliders().iter().zip(b.colliders()) {
+        let ca = &s.physics.scene.colliders[ha];
+        let cb = &restored.physics.scene.colliders[hb];
+        let pa = ca.position_wrt_parent().unwrap();
+        let pb = cb.position_wrt_parent().unwrap();
+        assert!(
+            (pa.translation - pb.translation).length() * PX < 0.0001,
+            "local geometry changed: {pa:?} -> {pb:?}"
+        );
+        assert!((pa.rotation.angle() - pb.rotation.angle()).abs() < 0.00001);
+        assert_eq!(
+            ca.shape().as_cuboid().unwrap().half_extents,
+            cb.shape().as_cuboid().unwrap().half_extents
+        );
+        assert_eq!(ca.is_sensor(), cb.is_sensor());
+        assert_eq!(ca.density(), cb.density());
+        assert_eq!(ca.user_data, cb.user_data);
+    }
+    println!(
+        "mass {} -> {}; com {:?} -> {:?}",
+        a.mass(),
+        b.mass(),
+        a.center_of_mass(),
+        b.center_of_mass()
+    );
+    assert_eq!(a.mass(), b.mass());
+    assert!((a.center_of_mass() - b.center_of_mass()).length() * PX < 0.0001);
+}
 fn fixture_raster(mat: u8, raster: Option<Raster>) -> (Simulation, RigidBodyHandle) {
     let mut s = Simulation::new(137);
     s.camera = [0.0; 2];
@@ -420,7 +465,7 @@ fn generated_fallen_forked_trees_reach_rest_after_snowfall() {
     }
 }
 
-fn generated_tree_snow_case(seed: u32, shape: usize, capture: bool) {
+fn generated_tree_snow_case(seed: u32, shape: usize, capture: bool) -> Simulation {
     use strata_native::vegetation::{TreeShape, spruce_raster, tree_raster_variant};
     let raster = if shape == 3 {
         spruce_raster(160, 239, 160, seed)
@@ -511,6 +556,59 @@ fn generated_tree_snow_case(seed: u32, shape: usize, capture: bool) {
             .unwrap()
             .write(std::path::Path::new("/tmp/strata-snowfall-rest.strata"))
             .unwrap();
+    }
+    s
+}
+
+#[test]
+fn saved_fallen_tree_and_snow_keep_rest_from_the_first_restored_step() {
+    let original = generated_tree_snow_case(137, 2, false);
+    let p = &original.physics.props[0];
+    let source = original.physics.scene.bodies[p.handle].position();
+    // The established save format stores an f32 angle, not the rotation's cos/sin.
+    let pose = Pose::new(source.translation, source.rotation.angle());
+    assert!(original.physics.scene.bodies[p.handle].is_sleeping());
+    let mut restored = strata_native::save::Snapshot::capture(&original)
+        .unwrap()
+        .restore()
+        .unwrap();
+    restored.free_camera = true;
+    restored.camera = [0.0; 2];
+    restored.weather.enabled = false;
+    restored.snow.enabled = false;
+    restored.wind = 0.0;
+    let h = restored
+        .physics
+        .props
+        .iter()
+        .find(|q| q.id == p.id)
+        .unwrap()
+        .handle;
+    let mass = amount(&original, 21);
+    assert_eq!(*restored.physics.scene.bodies[h].position(), pose);
+    let mut quiet_revision = None;
+    for i in 0..720 {
+        restored.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+        assert!(
+            restored.physics.scene.bodies[h].is_sleeping(),
+            "restored step {i} woke the tree"
+        );
+        assert_eq!(
+            *restored.physics.scene.bodies[h].position(),
+            pose,
+            "restore moved the resting tree at {i}"
+        );
+        assert_eq!(amount(&restored, 21), mass, "restore changed snow volume");
+        if i == 599 {
+            quiet_revision = Some(revision(&restored));
+        }
+        if i >= 600 {
+            assert_eq!(
+                Some(revision(&restored)),
+                quiet_revision,
+                "restored snow churns at {i}"
+            );
+        }
     }
 }
 

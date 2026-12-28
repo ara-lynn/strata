@@ -1,6 +1,123 @@
 use strata_native::{
     fire::Fuel, physics::BodyKind, save::Snapshot, simulation::Simulation, vegetation::tree_raster,
 };
+
+#[test]
+fn saving_after_support_removal_does_not_restore_a_floating_sleeping_object() {
+    use strata_native::{physics::Physics, world::World};
+    let mut s = Simulation::new(137);
+    s.world = World::new(137);
+    s.physics = Physics::new(20.0, 20.0);
+    s.camera = [0.0; 2];
+    s.free_camera = true;
+    s.wind = 0.0;
+    s.weather.enabled = false;
+    s.snow.enabled = false;
+    for cy in 0..3 {
+        for cx in 0..4 {
+            let mut c = s.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.water.fill(0.0);
+            s.world.chunks.insert((cx, cy), c);
+        }
+    }
+    for x in 0..400 {
+        s.world.set(x, 200, 2);
+    }
+    let id = s.physics.spawn(BodyKind::Crate, 150.0, 180.0).unwrap();
+    for _ in 0..300 {
+        s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    let h = s.physics.props.iter().find(|p| p.id == id).unwrap().handle;
+    assert!(s.physics.scene.bodies[h].is_sleeping());
+    for x in 130..171 {
+        if x != 144 {
+            s.world.set(x, 200, 0);
+        }
+    }
+    // No CPU tick between digging and saving: the serialized sleep bit is stale.
+    let mut restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+    restored.free_camera = true;
+    let h = restored
+        .physics
+        .props
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap()
+        .handle;
+    assert!(!restored.physics.scene.bodies[h].is_sleeping());
+    let y = restored.physics.scene.bodies[h].translation().y;
+    for _ in 0..20 {
+        restored.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert!(restored.physics.scene.bodies[h].translation().y > y + 0.5);
+}
+
+#[test]
+fn moving_a_fixed_support_before_saving_invalidates_the_dependents_sleep() {
+    use rapier2d::prelude::*;
+    use strata_native::{
+        physics::{PX, Physics},
+        world::World,
+    };
+    let mut s = Simulation::new(137);
+    s.world = World::new(137);
+    s.physics = Physics::new(20.0, 20.0);
+    s.camera = [0.0; 2];
+    s.free_camera = true;
+    s.wind = 0.0;
+    s.weather.enabled = false;
+    s.snow.enabled = false;
+    for cy in 0..3 {
+        for cx in 0..4 {
+            let mut c = s.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.water.fill(0.0);
+            s.world.chunks.insert((cx, cy), c);
+        }
+    }
+    let support = s.physics.spawn(BodyKind::Beam, 150.0, 200.0).unwrap();
+    let h = s
+        .physics
+        .props
+        .iter()
+        .find(|p| p.id == support)
+        .unwrap()
+        .handle;
+    s.physics.scene.bodies[h].set_body_type(RigidBodyType::Fixed, true);
+    let id = s.physics.spawn(BodyKind::Crate, 150.0, 175.0).unwrap();
+    for _ in 0..300 {
+        s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    let box_h = s.physics.props.iter().find(|p| p.id == id).unwrap().handle;
+    assert!(s.physics.scene.bodies[box_h].is_sleeping());
+    let width = s
+        .physics
+        .props
+        .iter()
+        .find(|p| p.id == support)
+        .unwrap()
+        .size[0];
+    s.physics.scene.bodies[h].set_translation(
+        Vector::new((150.0 + width * 0.5 + 2.0) / PX, 200.0 / PX),
+        true,
+    );
+    let mut restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+    restored.free_camera = true;
+    let h = restored
+        .physics
+        .props
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap()
+        .handle;
+    assert!(!restored.physics.scene.bodies[h].is_sleeping());
+    let y = restored.physics.scene.bodies[h].translation().y;
+    for _ in 0..20 {
+        restored.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+    }
+    assert!(restored.physics.scene.bodies[h].translation().y > y + 0.05);
+}
 #[test]
 fn modified_chunks_water_body_masks_and_fire_survive_restart() {
     let mut s = Simulation::new(137);

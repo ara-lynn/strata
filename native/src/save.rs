@@ -257,7 +257,7 @@ impl Snapshot {
             wind: s.wind,
             weapon: s.weapon,
             chunks: Vec::new(),
-            props: s.physics.saved_props(),
+            props: s.physics.saved_props_for_snapshot(&s.world),
             sleeping_rocks: s
                 .physics
                 .debris_store
@@ -299,7 +299,10 @@ impl Snapshot {
             _archive_directory: s.world.archive.directory.clone(),
         })
     }
-    pub fn restore(mut self) -> Result<Simulation> {
+    pub fn restore(self) -> Result<Simulation> {
+        self.restore_with_contacts(true)
+    }
+    fn restore_with_contacts(mut self, initialize_contacts: bool) -> Result<Simulation> {
         ensure!(
             self.game_id == crate::game_data::initial().manifest.id,
             "save belongs to a different game: {}",
@@ -541,6 +544,10 @@ impl Snapshot {
         s.fire.ash_units = self.ash;
         s.fire.ash_fraction = self.ash_fraction;
         s.water_pours = self.pours;
+        if initialize_contacts && self.generator == GENERATOR_VERSION {
+            s.snow.sync_physics(&mut s.physics);
+            s.physics.initialize_restored_contacts(&s.world, s.camera);
+        }
         Ok(s)
     }
     pub fn write(&self, path: &Path) -> Result<()> {
@@ -584,6 +591,10 @@ impl Snapshot {
         Ok(serde_json::from_slice(&bytes)?)
     }
 }
+
+#[cfg(test)]
+#[path = "restore_bench_checks.rs"]
+mod restore_bench_checks;
 fn checksum(bytes: &[u8]) -> u32 {
     bytes
         .iter()

@@ -33,3 +33,4 @@ pub mod gpu_fields;
 
 pub mod heightfield;
 pub mod ranked_search;
+pub mod restore_contacts;

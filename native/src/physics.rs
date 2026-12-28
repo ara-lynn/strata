@@ -154,6 +154,14 @@ pub struct Prop {
     fluid_load: crate::engine::medium_drag::LoadTracker,
 }
 impl Prop {
+    #[inline]
+    fn flow_rate(&self, mass: f32) -> f32 {
+        self.field_composition.flow_response().linear_drag
+            * (self.field_composition.reference_mass() as f32 / (PX * PX * mass.max(0.0001)))
+            * 0.5
+            * (self.size[0].recip() + self.size[1].recip())
+            * (1.0 - self.fluid_fraction)
+    }
     // Attachment state determines depth independently of creation order.
     // Detached solids share the actor plane; only attached scenery keeps depth.
     pub(crate) fn render_layer(&self) -> i8 {
@@ -353,6 +361,121 @@ impl Physics {
             .map(|p| self.save_prop(p))
             .chain(self.dormant.values().flatten().cloned())
             .collect()
+    }
+    /// A paused edit can change support after the last Rapier step. Do not
+    /// serialize that stale sleep bit as a claim of solved equilibrium.
+    pub(crate) fn saved_props_for_snapshot(&self, world: &World) -> Vec<SavedProp> {
+        let mut checked = HashMap::new();
+        let mut invalid = std::collections::HashSet::new();
+        let halo = self.scene.integration_parameters.prediction_distance() * PX + 1.0;
+        for p in &self.props {
+            let b = &self.scene.bodies[p.handle];
+            if !b.is_enabled() || !b.is_dynamic() || !b.is_sleeping() {
+                continue;
+            }
+            let t = b.center_of_mass() * PX;
+            let pos = [t.x, t.y];
+            if p.last_field_revision != self.fields.revision() || p.last_field_position != pos {
+                let a = self
+                    .fields
+                    .acceleration(pos, p.field_composition.response(), Some(p.id));
+                if (a[0] - p.last_field_acceleration[0]).abs()
+                    + (a[1] - p.last_field_acceleration[1]).abs()
+                    > 0.01
+                {
+                    invalid.insert(p.id);
+                    continue;
+                }
+            }
+            let old_flow = self.flow_loads.get(&p.id);
+            if self
+                .restored_flow_revision
+                .is_some_and(|r| r != self.flows.revision())
+                && old_flow.is_none()
+            {
+                invalid.insert(p.id);
+                continue;
+            }
+            if self.restored_flow_revision != Some(self.flows.revision())
+                && old_flow.is_none_or(|c| c.revision != self.flows.revision() || c.position != pos)
+                && (!self.flows.is_empty() || old_flow.is_some())
+            {
+                let dt = self.scene.integration_parameters.dt;
+                if dt <= 0.0 || !dt.is_finite() {
+                    invalid.insert(p.id);
+                    continue;
+                }
+                let v = b.linvel() * PX;
+                let sample = self.flows.sample(pos, Some(p.id));
+                let a = sample
+                    .delta_velocity([v.x, v.y], p.flow_rate(b.mass()) * dt)
+                    .map(|x| x / dt);
+                let previous = old_flow.map_or([0.0; 2], |c| c.acceleration);
+                if (a[0] - previous[0]).abs() + (a[1] - previous[1]).abs() > 0.01 {
+                    invalid.insert(p.id);
+                    continue;
+                }
+            }
+            let mut valid = b
+                .colliders()
+                .iter()
+                .filter(|&&h| !self.scene.colliders[h].is_sensor())
+                .all(|&h| {
+                    let c = &self.scene.colliders[h];
+                    let pose = *b.position() * *c.position_wrt_parent().unwrap();
+                    let aabb = c.shape().compute_aabb(&pose);
+                    let x0 = ((aabb.mins.x * PX - halo).floor() as i32).div_euclid(32);
+                    let x1 = ((aabb.maxs.x * PX + halo).floor() as i32).div_euclid(32);
+                    let y0 = ((aabb.mins.y * PX - halo).floor() as i32).div_euclid(32);
+                    let y1 = ((aabb.maxs.y * PX + halo).floor() as i32).div_euclid(32);
+                    (y0..=y1).all(|y| {
+                        (x0..=x1).all(|x| {
+                            *checked.entry((x, y)).or_insert_with(|| {
+                                self.tiles
+                                    .get(&(x, y))
+                                    .is_some_and(|t| t.revision == Self::revision(world, x, y))
+                            })
+                        })
+                    })
+                });
+            if valid {
+                valid = b.colliders().iter().all(|&h| {
+                    self.scene
+                        .narrow_phase
+                        .contact_pairs_with(h)
+                        .filter(|pair| pair.has_any_active_contact())
+                        .all(|pair| {
+                            let other = if pair.collider1 == h {
+                                pair.collider2
+                            } else {
+                                pair.collider1
+                            };
+                            let Some(c) = self.scene.colliders.get(other) else {
+                                return false;
+                            };
+                            if c.is_sensor() || !c.is_enabled() {
+                                return false;
+                            }
+                            c.parent().is_none_or(|owner| {
+                                let body = &self.scene.bodies[owner];
+                                body.is_enabled()
+                                    && c.position()
+                                        == &(*body.position() * *c.position_wrt_parent().unwrap())
+                            })
+                        })
+                });
+            }
+            if !valid {
+                invalid.insert(p.id);
+            }
+        }
+        let mut props = self.saved_props();
+        for p in &mut props {
+            if invalid.contains(&p.id) {
+                p.sleeping = false;
+            }
+        }
+        props
     }
     fn near_saved(p: &SavedProp, camera: [f32; 2], margin: f32) -> bool {
         let radius = p.size[0].hypot(p.size[1]) * 0.5
@@ -2407,6 +2530,10 @@ impl Physics {
             .get(&key)
             .map(|c| c.collision_revision[(ty.rem_euclid(4) * 4 + tx.rem_euclid(4)) as usize])
     }
+    pub(crate) fn initialize_restored_contacts(&mut self, world: &World, camera: [f32; 2]) {
+        self.sync_terrain(world, camera, self.scene.integration_parameters.dt);
+        crate::engine::restore_contacts::initialize(&mut self.scene);
+    }
     fn sync_terrain(&mut self, world: &World, camera: [f32; 2], dt: f32) {
         let x0 = (camera[0] as i32 - 96).div_euclid(32);
         let y0 = (camera[1] as i32 - 96).div_euclid(32);
@@ -2927,11 +3054,7 @@ impl Physics {
                 continue;
             }
             // Isotropic perimeter/area approximation, normalized to a one-pixel grain.
-            let rate = p.field_composition.flow_response().linear_drag
-                * (p.field_composition.reference_mass() as f32 / (PX * PX * b.mass().max(0.0001)))
-                * 0.5
-                * (p.size[0].recip() + p.size[1].recip())
-                * (1.0 - p.fluid_fraction);
+            let rate = p.flow_rate(b.mass());
             let t = b.center_of_mass() * PX;
             let pos = [t.x, t.y];
             let old = self.flow_loads.get(&p.id);
