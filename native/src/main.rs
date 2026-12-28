@@ -23,6 +23,7 @@ mod frame_bench;
 mod gas;
 mod gas_checks;
 mod glow_checks;
+mod gpu_flow_checks;
 mod insect_checks;
 mod kikimora_checks;
 mod layer_checks;
@@ -1400,6 +1401,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--skeleton-flow-test") {
         return flora_checks::local_flow();
+    }
+    if std::env::args().any(|a| a == "--gas-flow-test") {
+        return gpu_flow_checks::run();
     }
     if std::env::args().any(|a| a == "--motion-test") {
         return motion_checks::run();

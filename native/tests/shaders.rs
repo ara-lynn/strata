@@ -36,6 +36,10 @@ fn presentation_shader_is_valid() {
 fn gas_shader_is_valid() {
     validate(include_str!("../src/gas.wgsl").into());
 }
+#[test]
+fn flow_shader_is_valid() {
+    validate(include_str!("../src/engine/flow.wgsl").into());
+}
 
 #[test]
 fn skylight_shader_is_valid() {

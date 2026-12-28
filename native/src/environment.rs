@@ -7,6 +7,7 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 use strata_native::{physics::BodyInstance, simulation::Simulation, terrain::CHUNK};
 pub struct GpuEnvironment {
+    pub flows: strata_native::engine::gpu_flows::GpuFlows,
     pub water: GpuWater,
     pub gas: GpuGas,
     pub warning: Option<String>,
@@ -21,8 +22,10 @@ impl GpuEnvironment {
         pixels: &wgpu::Buffer,
     ) -> Self {
         let water = GpuWater::new(device, atlas, bodies, pixels);
-        let gas = GpuGas::new(device, atlas, &water);
+        let flows = strata_native::engine::gpu_flows::GpuFlows::new(device);
+        let gas = GpuGas::new(device, atlas, &water, &flows.texture);
         Self {
+            flows,
             water,
             gas,
             warning: None,
@@ -36,6 +39,7 @@ impl GpuEnvironment {
         self.pending_hydro.clear();
         self.water.reset(device, queue, tick);
         self.gas.reset(device, queue, tick);
+        self.flows.reset();
     }
     /// Explicit fixed-tick environment update, independent of presentation.
     pub fn collect(&mut self, device: &wgpu::Device, sim: &mut Simulation) -> Result<()> {
@@ -140,6 +144,13 @@ impl GpuEnvironment {
                 sim.player.vy,
             ]),
         );
+        let response = &strata_native::game_data::initial().world.gas_flow;
+        if response.smoke.linear_drag > 0.0 || response.flame.linear_drag > 0.0 {
+            let origin = sim.camera.map(|v| (v as i32 - 56).div_euclid(64) * 64);
+            self.flows.prepare(queue, &sim.physics.flows, origin);
+        } else {
+            self.flows.reset();
+        }
         self.gas.prepare(
             queue,
             sim.camera,
@@ -155,12 +166,22 @@ impl GpuEnvironment {
                 &sim.enemies.probes,
                 &sim.spark_water.probes,
             ],
-            [sim.wind, 0.0],
+            if self.flows.active {
+                [
+                    sim.wind,
+                    0.0,
+                    response.smoke.linear_drag,
+                    response.flame.linear_drag,
+                ]
+            } else {
+                [sim.wind, 0.0, 0.0, 0.0]
+            },
         );
     }
     pub fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let mut encoder = device.create_command_encoder(&Default::default());
         self.water.encode(&mut encoder);
+        self.flows.encode(&mut encoder);
         self.gas.encode(&mut encoder);
         queue.submit([encoder.finish()]);
         self.water.request_feedback(device, queue);

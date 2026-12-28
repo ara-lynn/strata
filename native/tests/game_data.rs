@@ -327,3 +327,24 @@ fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
         assert!(GamePack::load(Some(dir.path()), None).is_err());
     }
 }
+#[test]
+fn gpu_gas_response_is_frozen_validated_and_old_worlds_default_to_zero() {
+    let dir = fixture();
+    let current = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(current.world.gas_flow.smoke.linear_drag, 12.0);
+    edit(dir.path(), "world.json", |v| {
+        v.as_object_mut().unwrap().remove("gas_flow");
+    });
+    let old = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(old.world.gas_flow.smoke.linear_drag, 0.0);
+    assert_eq!(old.world.gas_flow.flame.linear_drag, 0.0);
+    edit(
+        dir.path(),
+        "world.json",
+        |v| {
+            v["gas_flow"] =
+                serde_json::json!({"smoke":{"linear_drag":61},"flame":{"linear_drag":8}})
+        },
+    );
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}

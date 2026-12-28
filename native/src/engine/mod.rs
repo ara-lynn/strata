@@ -13,5 +13,7 @@ pub mod drive;
 pub mod liquid_contact;
 
 pub(crate) mod field_index;
+pub mod flow_tiles;
 pub mod flows;
+pub mod gpu_flows;
 pub mod joint_loads;

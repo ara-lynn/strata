@@ -179,3 +179,7 @@ CPU: `./native/run.sh test --locked --offline --test snow`. GPU: `./native/run.s
 ### Поток и скелеты
 
 `./native/run.sh test --test skeleton_flows --test skeleton --test flows` проверяет передачу момента родителям, постоянную нагрузку/покой, исключение owner/невидимых объектов, инкрементальный состав и сохранение. Release `--skeleton-flow-test` — отдельная конечная проверка Metal стоящего дерева и куста; кадры `/tmp/strata-local-flow-before.ppm` и `/tmp/strata-local-flow-after.ppm`. Она не запускает старый `--flora-test`, для которого в бэклоге остаётся отдельный дефект inherited_bend.
+
+### GPU-поле локальных потоков
+
+`./native/run.sh test --test flow_tiles --test shaders --test game_data` проверяет упаковку/границы/старые профили. Release `--gas-flow-test` — конечная проверка Metal: точное CPU/GPU-поле, отрицательные координаты/сдвиги/смена источника, перенос дыма/горячего газа, одинаковый результат при дополнительных кадрах без тика и отсутствие эмиссии в пустоте. Профили `world.gas_flow` вступают в силу после перезапуска.

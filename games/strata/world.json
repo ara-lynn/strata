@@ -48,5 +48,13 @@
     }
   },
   "field_sources": [],
-  "flow_sources": []
+  "flow_sources": [],
+  "gas_flow": {
+    "smoke": {
+      "linear_drag": 12
+    },
+    "flame": {
+      "linear_drag": 8
+    }
+  }
 }

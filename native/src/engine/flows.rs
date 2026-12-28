@@ -45,17 +45,17 @@ impl FlowSample {
     }
 }
 #[derive(Clone, Copy)]
-struct Kernel {
-    position: [f32; 2],
-    inv_radius2: f32,
-    weight: f32,
-    weighted_velocity: [f32; 2],
-    owner: Option<u32>,
+pub struct FlowKernel {
+    pub position: [f32; 2],
+    pub inv_radius2: f32,
+    pub weight: f32,
+    pub weighted_velocity: [f32; 2],
+    pub owner: Option<u32>,
 }
 #[derive(Default)]
 pub struct Flows {
     sources: Vec<FlowSource>,
-    kernels: Vec<Kernel>,
+    kernels: Vec<FlowKernel>,
     index: FieldIndex,
     revision: u64,
 }
@@ -72,12 +72,15 @@ impl Flows {
     pub fn compiled_count(&self) -> usize {
         self.kernels.len()
     }
+    pub fn kernels(&self) -> &[FlowKernel] {
+        &self.kernels
+    }
     pub fn replace(&mut self, mut sources: Vec<FlowSource>) -> Result<()> {
         ensure!(sources.len() <= 128, "too many flow sources");
         sources.sort_unstable_by_key(|s| s.id);
         let mut ids = HashSet::new();
         let mut map = HashMap::new();
-        let mut kernels: Vec<Kernel> = Vec::new();
+        let mut kernels: Vec<FlowKernel> = Vec::new();
         let mut bounds = Vec::new();
         for s in &sources {
             ensure!(
@@ -97,7 +100,7 @@ impl Flows {
             }
             let key = (s.position.map(f32::to_bits), s.radius.to_bits(), s.owner);
             let i = *map.entry(key).or_insert_with(|| {
-                kernels.push(Kernel {
+                kernels.push(FlowKernel {
                     position: s.position,
                     inv_radius2: 1.0 / (s.radius * s.radius),
                     weight: 0.0,

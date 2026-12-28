@@ -22,6 +22,7 @@ pub struct HeatFeedback {
     pub bubble: Option<(u32, f32, f32, [f32; 2])>,
 }
 pub struct GpuGas {
+    flow_history: bool,
     pub field: wgpu::Buffer,
     pub params: wgpu::Buffer,
     scratch: wgpu::Buffer,
@@ -55,6 +56,7 @@ impl GpuGas {
         self.last_tick = tick;
         self.tick = tick;
         self.count = 0;
+        self.flow_history = false;
         self.probe_ids.clear();
         self.origin = [0; 2];
         self.next_origin = [0; 2];
@@ -62,7 +64,12 @@ impl GpuGas {
         e.clear_buffer(&self.field, 0, None);
         queue.submit([e.finish()]);
     }
-    pub fn new(device: &wgpu::Device, atlas: &wgpu::Texture, water: &GpuWater) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        atlas: &wgpu::Texture,
+        water: &GpuWater,
+        flows: &wgpu::Texture,
+    ) -> Self {
         let make = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -116,6 +123,16 @@ impl GpuGas {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gas compute"),
             entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
                 storage(0, true),
                 storage(1, false),
                 wgpu::BindGroupLayoutEntry {
@@ -168,12 +185,17 @@ impl GpuGas {
         let advect = pipeline("advect");
         let query = pipeline("query");
         let view = atlas.create_view(&Default::default());
+        let flow_view = flows.create_view(&Default::default());
         let bind = (0..2)
             .map(|i| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("gas phase"),
                     layout: &layout,
                     entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: wgpu::BindingResource::TextureView(&flow_view),
+                        },
                         wgpu::BindGroupEntry {
                             binding: 0,
                             resource: field.as_entire_binding(),
@@ -224,6 +246,7 @@ impl GpuGas {
             .collect();
         let (tx, rx) = mpsc::channel();
         Self {
+            flow_history: false,
             field,
             params,
             scratch,
@@ -262,13 +285,14 @@ impl GpuGas {
         tick: u64,
         sources: &[GasSource],
         probe_sets: [&[[i32; 4]]; 8],
-        wind: [f32; 2],
+        wind: [f32; 4],
     ) {
         self.next_origin = [
             (camera[0] as i32 - 56).div_euclid(64) * 64,
             (camera[1] as i32 - 56).div_euclid(64) * 64,
         ];
         self.tick = tick;
+        self.flow_history |= wind[2] > 0.0 || wind[3] > 0.0;
         self.count = sources.len().min(256) as u32;
         self.table.fill(GasSource {
             position: [0.0; 4],
@@ -364,11 +388,10 @@ impl GpuGas {
                     1.0 / 60.0
                 },
                 tick as f32,
-                self.count as f32,
+                f32::from(u8::from(self.flow_history)),
                 probes.len() as f32,
             ]));
-            bytes[offset + 32..offset + 48]
-                .copy_from_slice(bytemuck::cast_slice(&[wind[0], wind[1], 0.0, 0.0]));
+            bytes[offset + 32..offset + 48].copy_from_slice(bytemuck::cast_slice(&wind));
         }
         queue.write_buffer(&self.params, 0, &bytes);
     }

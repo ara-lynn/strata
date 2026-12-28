@@ -181,9 +181,17 @@ pub fn legacy_surface() -> &'static SurfaceDef {
 pub fn default_surface() -> SurfaceDef {
     *legacy_surface()
 }
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GasFlow {
+    pub smoke: crate::engine::flows::FlowResponse,
+    pub flame: crate::engine::flows::FlowResponse,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WorldDef {
+    #[serde(default)]
+    pub gas_flow: GasFlow,
     #[serde(default)]
     pub flow_sources: Vec<crate::engine::flows::FlowSource>,
     #[serde(default)]
@@ -447,6 +455,10 @@ impl GamePack {
         ensure!(world.surface.valid(), "invalid biome surface profile");
         crate::engine::fields::Fields::default().replace(world.field_sources.clone())?;
         crate::engine::flows::Flows::default().replace(world.flow_sources.clone())?;
+        ensure!(
+            world.gas_flow.smoke.valid() && world.gas_flow.flame.valid(),
+            "invalid GPU gas flow response"
+        );
         ensure!(
             world.snow_region[0] >= 0
                 && world.snow_region[0] < world.snow_region[1]

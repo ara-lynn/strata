@@ -10,6 +10,7 @@ struct Source {position:vec4<f32>,flow:vec4<f32>};
 @group(0) @binding(7) var<storage,read> probes:array<vec4<i32>>;
 @group(0) @binding(8) var<storage,read_write> feedback:array<vec4<f32>>;
 @group(0) @binding(9) var<uniform> p:Params;
+@group(0) @binding(10) var local_flow:texture_2d<f32>;
 fn loaded(world:vec2<i32>)->bool {
     if any(world<vec2<i32>(0))||world.x>=16384||world.y>=5120{return false;}
     let c=world/128;let tag=tags[(c.y%8)*8+c.x%8];return tag.z==1&&all(tag.xy==c);
@@ -29,10 +30,19 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
     let curl=vec2<f32>(sin(wy*0.1+t*1.9)+sin(wx*0.053-wy*0.067+t),cos(wx*0.1-t*1.3));
     var velocity=current.zw+vec2<f32>(p.wind.x,-12.0-max(0.0,current.y)*24.0)+curl*7.0;
     velocity=clamp(velocity,vec2<f32>(-240),vec2<f32>(240));
+    var flow_delta=vec2<f32>(0);
+    if dt>0.0 && (p.wind.z>0.0||p.wind.w>0.0) {
+        let field=textureLoad(local_flow,world&vec2<i32>(511),0);
+        let rate=mix(p.wind.z,p.wind.w,smoothstep(0.05,0.5,current.y));
+        let strength=rate*dt*field.z;let blend=strength/(1.0+strength);
+        let moved=clamp(velocity+(field.xy-velocity)*blend,vec2<f32>(-240),vec2<f32>(240));
+        flow_delta=moved-velocity;velocity=moved;
+    }
     var origin=old-velocity*dt;
     for(var n=1;n<=4;n++){let point=vec2<i32>(vec2<f32>(world)-velocity*dt*f32(n)/4.0);if blocked(point){origin=old;break;}}
     var gas=sample(origin);gas.x*=exp(-dt*0.85);if gas.y>0.0{gas.y=max(0.0,gas.y-dt*1.8);}else{gas.y=min(0.0,gas.y+dt*0.3);}
     gas.z*=exp(-dt*2.8);gas.w*=exp(-dt*2.8);
+    gas.z+=flow_delta.x;gas.w+=flow_delta.y;
     let bin=sources[256u+(id.y/16u)*32u+id.x/16u].position.xy;
     for(var n=0u;n<u32(bin.y);n++){
         let ri=u32(bin.x)+n;let packed=sources[1280u+ri/8u];let component=ri%8u;var si=0u;
@@ -48,7 +58,7 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
         }
     }
     if wet(world)>0.12 {if gas.y>0.0{if gas.y>0.05{gas.x=max(gas.x,0.3);}gas.y=-min(0.25,gas.y);}gas.z*=0.3;gas.w*=0.3;}
-    if gas.x<0.006{gas=vec4<f32>(0);}next[index]=gas;
+    if gas.x<0.006{gas.x=0.0;gas.y=0.0;if p.time.z==0.0||dot(gas.zw,gas.zw)<0.0001{gas=vec4<f32>(0);}}next[index]=gas;
 }
 // Swept cosmetic contact against the actual filled portion of each liquid cell.
 fn spark_cell(cell:vec2<i32>,path_start:vec2<f32>,path_end:vec2<f32>)->bool {
