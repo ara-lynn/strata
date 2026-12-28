@@ -51,6 +51,7 @@ mod surface_checks;
 mod terrain_speck_checks;
 mod water;
 mod water_checks;
+mod water_column_checks;
 mod water_contact_checks;
 mod water_edge_checks;
 mod water_flow_checks;
@@ -1488,6 +1489,12 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();
+    }
+    if std::env::args().any(|a| a == "--water-column-test") {
+        return water_column_checks::run();
+    }
+    if std::env::args().any(|a| a == "--water-column-bench") {
+        return water_column_checks::bench();
     }
     if std::env::args().any(|a| a == "--water-region-bench") {
         return water_region_checks::bench();

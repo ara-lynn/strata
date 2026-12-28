@@ -96,3 +96,5 @@ open native/target/STRATA.app
 Пропуск пустого решателя воды проверяется командой `./native/run.sh run --release --locked -- --water-idle-test`: побайтное сравнение полей, масок и обратной связи с полным решателем, включая появление воды и паузу.
 
 Проверка пустой текущей области после посещения воды: `./native/run.sh run --release --locked -- --water-region-test`. Парный замер полного пути и GPU-флага: `./native/run.sh run --release --locked -- --water-region-bench`. Последний измеряет отправку/ожидание вычислительной среды, не полное время игрового кадра.
+
+Точность кэша поверхностей воды: `./native/run.sh run --release --locked -- --water-column-test`. Парный замер против полного поиска: `./native/run.sh run --release --locked -- --water-column-bench` — вычислительная среда с ожиданием GPU, без рендера/UI.

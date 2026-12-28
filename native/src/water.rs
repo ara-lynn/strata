@@ -23,6 +23,7 @@ pub const UNIT: u32 = 4096;
 pub const SPLASH_BASE: usize = MAX_BODIES * 2 + 1;
 pub const SPLASH_COUNT: usize = (MAX_BODIES + 1) * 24;
 const SLOTS: usize = 64;
+const SURFACE_COLUMNS: u32 = 512;
 const TILE_BYTES: u64 = AREA as u64 * 4;
 const PHASES: usize = 10;
 const SCHEDULE: [[u32; 3]; PHASES] = [
@@ -47,6 +48,9 @@ pub struct WaterForcing {
     pub radial: Option<f32>,
 }
 pub struct GpuWater {
+    surface_cache_pipeline: wgpu::ComputePipeline,
+    surface_cache_active: bool,
+    pub(crate) reference_column_water_steps: bool,
     activity: strata_native::engine::gpu_activity::GpuActivity,
     pub(crate) reference_region_water_steps: bool,
     contact_water_possible: bool,
@@ -138,7 +142,7 @@ impl GpuWater {
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU authoritative water"),
-            size: TILE_BYTES * SLOTS as u64 * 5,
+            size: TILE_BYTES * SLOTS as u64 * 5 + SURFACE_COLUMNS as u64 * 4,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
@@ -242,10 +246,11 @@ impl GpuWater {
             label: Some("conservative water compute"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}",
                     include_str!("body-common.wgsl"),
                     include_str!("engine/field-response.wgsl"),
                     include_str!("engine/flow-response.wgsl"),
+                    include_str!("engine/first_match.wgsl"),
                     include_str!("water.wgsl")
                 )
                 .into(),
@@ -265,6 +270,7 @@ impl GpuWater {
         let flow_pipeline = make("flow_drive");
         let pour_pipeline = make("pour");
         let level_pipeline = make("connected_surface");
+        let surface_cache_pipeline = make("cache_surfaces");
         let stamp_pipeline = make("stamp");
         let hydro_pipeline = make("buoyancy");
         let serial_hydro_pipeline = make("buoyancy_serial");
@@ -341,6 +347,9 @@ impl GpuWater {
         let (tx, rx) = mpsc::channel();
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
+            surface_cache_pipeline,
+            surface_cache_active: false,
+            reference_column_water_steps: false,
             activity,
             reference_region_water_steps: false,
             contact_water_possible: false,
@@ -606,6 +615,8 @@ impl GpuWater {
         if self.pour_count != 0 {
             queue.write_buffer(&self.pours, 0, bytemuck::cast_slice(&self.queued_pours));
         }
+        self.surface_cache_active = !self.reference_column_water_steps
+            && (self.rect[2] - self.rect[0]) as u32 <= SURFACE_COLUMNS;
         let mut data = [0u8; PHASES * 256];
         for (i, phase) in SCHEDULE.into_iter().enumerate() {
             data[i * 256..i * 256 + 16].copy_from_slice(bytemuck::cast_slice(&self.rect));
@@ -622,7 +633,8 @@ impl GpuWater {
                     | (u32::from(self.reference_full_stamp) << 1)
                     | (u32::from(self.reference_full_exchange) << 2)
                     | (u32::from(forcing.radial.is_some()) << 3)
-                    | (u32::from(!self.reference_region_water_steps) << 4),
+                    | (u32::from(!self.reference_region_water_steps) << 4)
+                    | (u32::from(self.surface_cache_active) << 5),
                 u32::from(player.is_some()) | (u32::from(rising_start) << 1),
             ]));
         }
@@ -759,6 +771,11 @@ impl GpuWater {
             }
             // Disjoint column pairs exchange their surface volume only after
             // verifying a submerged route; this also levels around small hulls.
+            if self.surface_cache_active {
+                pass.set_pipeline(&self.surface_cache_pipeline);
+                pass.set_bind_group(0, &self.bind[0], &[]);
+                pass.dispatch_workgroups(((self.rect[2] - self.rect[0]) as u32).div_ceil(64), 1, 1);
+            }
             pass.set_pipeline(&self.level_pipeline);
             for bind in &self.bind[2..] {
                 pass.set_bind_group(0, bind, &[]);

@@ -11,10 +11,11 @@ fn validate(source: String) {
 #[test]
 fn water_shader_is_valid() {
     validate(format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         include_str!("../src/body-common.wgsl"),
         include_str!("../src/engine/field-response.wgsl"),
         include_str!("../src/engine/flow-response.wgsl"),
+        include_str!("../src/engine/first_match.wgsl"),
         include_str!("../src/water.wgsl")
     ));
 }

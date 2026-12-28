@@ -392,16 +392,42 @@ fn buoyancy_serial(@builtin(global_invocation_id) id:vec3<u32>) {
 // invocation owns two entire columns, so surface writes cannot overlap. The
 // frozen support field proves a flooded route; terrain and hulls are checked
 // against their current masks. No readback or global flood fill is needed.
-fn column_surface(x:i32)->vec2<i32> {
-    for(var y=max(0,p.rect.y);y<p.rect.w;y++){
-        let q=vec2<i32>(x,y);
-        if valid(q)&&!solid(q)&&water[index(q)]>=UNIT/4u {
-            let above=q-vec2<i32>(0,1);
-            if !valid(above)||solid(above)||water[index(above)]>=UNIT/4u{continue;}
-            return q;
-        }
+fn surface_at(q:vec2<i32>)->bool {
+    if !valid(q)||solid(q)||water[index(q)]<UNIT/4u{return false;}
+    let above=q-vec2<i32>(0,1);
+    return valid(above)&&!solid(above)&&water[index(above)]<UNIT/4u;
+}
+fn column_surface_from(x:i32,first:i32)->vec2<i32> {
+    for(var y=max(max(0,p.rect.y),first);y<p.rect.w;y++){
+        let q=vec2<i32>(x,y);if surface_at(q){return q;}
     }
     return vec2<i32>(-1);
+}
+fn column_surface(x:i32)->vec2<i32> {
+    if (p.extra.z&32u)!=0u {
+        let row=bitcast<i32>(water[FIELD*5u+u32(x-p.rect.x)]);
+        if row>=0{return vec2<i32>(x,row);}return vec2<i32>(-1);
+    }
+    return column_surface_from(x,p.rect.y);
+}
+@compute @workgroup_size(64)
+fn cache_surfaces(@builtin(global_invocation_id) id:vec3<u32>) {
+    if idle_region()||id.x>=u32(p.rect.z-p.rect.x){return;}
+    let row=column_surface_from(p.rect.x+i32(id.x),p.rect.y).y;
+    water[FIELD*5u+id.x]=bitcast<u32>(row);
+}
+fn refresh_surface(q:vec2<i32>) {
+    let at=FIELD*5u+u32(q.x-p.rect.x);let previous=bitcast<i32>(water[at]);
+    let changed=vec2<i32>(max(max(0,p.rect.y),q.y),min(p.rect.w-1,q.y+1));
+    if changed.x>changed.y||(previous>=0&&previous<changed.x){return;}
+    var replacement=-1;
+    for(var row=changed.x;row<=changed.y;row++) {
+        if surface_at(vec2<i32>(q.x,row)){replacement=row;break;}
+    }
+    let plan=repair_first_match(previous,changed,replacement);
+    var head=plan.x;
+    if plan.y>=0 {head=column_surface_from(q.x,plan.y).y;}
+    water[at]=bitcast<u32>(head);
 }
 @compute @workgroup_size(64)
 fn connected_surface(@builtin(global_invocation_id) id:vec3<u32>) {
@@ -440,4 +466,8 @@ fn connected_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     let amount=min(min(sv,UNIT-min(UNIT,dv)),u32(min(0.5,abs(ha-hb)*0.5)*f32(UNIT)));
     transport_momentum(si,di,sv,dv,i32(amount));
     water[si]=sv-amount;water[di]=dv+amount;
+    // Paired columns are disjoint in this pass. Only these edits and the rows
+    // immediately below them can change the first eligible surface.
+    if amount>0u&&(p.extra.z&32u)!=0u {refresh_surface(src);refresh_surface(dst);}
+
 }
