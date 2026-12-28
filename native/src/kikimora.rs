@@ -259,6 +259,7 @@ struct Exposure {
     position: [f32; 2],
     heat: f32,
     water: f32,
+    velocity: [f32; 2],
     tick: u64,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -523,10 +524,23 @@ impl Kikimoras {
         }
     }
     pub fn feedback(&mut self, id: u32, position: [f32; 2], heat: f32, water: f32, tick: u64) {
+        self.feedback_current(id, position, heat, water, [0.0; 2], tick);
+    }
+    pub fn feedback_current(
+        &mut self,
+        id: u32,
+        position: [f32; 2],
+        heat: f32,
+        water: f32,
+        velocity: [f32; 2],
+        tick: u64,
+    ) {
         if position
             .into_iter()
             .chain([heat, water])
             .all(f32::is_finite)
+            && velocity.iter().all(|v| v.is_finite() && v.abs() <= 240.001)
+            && self.exposure.get(&id).is_none_or(|old| tick >= old.tick)
         {
             self.exposure.insert(
                 id,
@@ -534,6 +548,7 @@ impl Kikimoras {
                     position,
                     heat,
                     water,
+                    velocity,
                     tick,
                 },
             );
@@ -1079,15 +1094,26 @@ impl Kikimoras {
             }
             body.set_gravity_scale(e.kind.physics().gravity_scale * (1.0 - water * 0.8), false);
             let profile = e.kind.physics();
-            let flow = if profile.flow_resistance > 0.0 && !physics.flows.is_empty() {
+            let liquid = crate::engine::flows::FlowSample {
+                velocity: exposure.map_or([0.0; 2], |s| s.velocity),
+                coverage: if profile.water_resistance > 0.0 {
+                    water
+                } else {
+                    0.0
+                },
+            };
+            let mut flow = if profile.flow_resistance > 0.0 && !physics.flows.is_empty() {
                 let t = body.center_of_mass() * PX;
                 physics.flows.sample([t.x, t.y], None)
             } else {
                 Default::default()
             };
+            flow.coverage *= 1.0 - liquid.coverage;
             let mut delta = field_acceleration.map(|a| a * dt);
-            let driven =
-                field_acceleration != [0.0; 2] || flow.coverage > 0.0 || !e.field_drive.is_zero();
+            let driven = field_acceleration != [0.0; 2]
+                || flow.coverage > 0.0
+                || liquid.coverage > 0.0
+                || !e.field_drive.is_zero();
             if driven {
                 let old = e.field_drive.0;
                 let retained = e.kind == Kind::Hare && !e.grounded && direction == 0.0;
@@ -1101,6 +1127,14 @@ impl Kikimoras {
                 let drag = flow.delta_velocity(
                     [v.x + delta[0], v.y + delta[1]],
                     profile.flow_resistance * dt / body.mass().max(0.0001),
+                );
+                delta[0] += drag[0];
+                delta[1] += drag[1];
+            }
+            if liquid.coverage > 0.0 {
+                let drag = liquid.delta_velocity(
+                    [v.x + delta[0], v.y + delta[1]],
+                    profile.water_resistance * dt / body.mass().max(0.0001),
                 );
                 delta[0] += drag[0];
                 delta[1] += drag[1];

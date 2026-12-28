@@ -1,6 +1,6 @@
 //! Fixed-tick water/gas service. Does not import the renderer or presentation code.
 use crate::{
-    gas::{GpuGas, HeatFeedback},
+    gas::{Feedback, GpuGas, HeatFeedback},
     water::GpuWater,
 };
 use anyhow::Result;
@@ -73,29 +73,53 @@ impl GpuEnvironment {
             .is_some_and(|(tick, _)| tick.saturating_add(delay) <= target)
         {
             for sample in self.pending_heat.pop_first().unwrap().1 {
-                if let Some((id, hit)) = sample.spark {
-                    sim.spark_water.accept(id, hit);
-                } else if let Some((id, position, heat, water)) = sample.enemy {
-                    sim.enemies.feedback(id, position, heat, water, sample.tick);
-                } else if let Some((id, position, heat, water)) = sample.insect {
-                    sim.insects.feedback(id, position, heat, water, sample.tick);
-                } else if let Some((id, hit, point)) = sample.rain {
-                    sim.weather.surface.feedback(id, hit, point, sample.tick);
-                } else if let Some((id, water, surface, flow)) = sample.bubble {
-                    sim.bubbles.feedback_flow(id, water, surface, flow);
-                } else if let Some(chemical) = sample.chemical {
-                    sim.reactive_liquids.accept(chemical);
-                } else if let Some(leaf) = sample.leaf {
-                    sim.leaf_water.accept(strata_native::leaf_water::Sample {
-                        position: leaf.position,
-                        water: sample.water,
-                        surface: leaf.surface,
-                        flow: leaf.flow,
-                        tick: sample.tick,
-                    });
-                } else {
-                    sim.fire
-                        .feedback(sample.id, sample.heat, sample.water, sample.smoke);
+                match sample.payload {
+                    Feedback::Spark(id, hit) => sim.spark_water.accept(id, hit),
+                    Feedback::Enemy {
+                        id,
+                        position,
+                        heat,
+                        water,
+                        velocity,
+                    } => {
+                        sim.enemies.feedback_current(
+                            id,
+                            position,
+                            heat,
+                            water,
+                            velocity,
+                            sample.tick,
+                        );
+                    }
+                    Feedback::Insect {
+                        id,
+                        position,
+                        heat,
+                        water,
+                    } => sim.insects.feedback(id, position, heat, water, sample.tick),
+                    Feedback::Rain(id, hit, point) => {
+                        sim.weather.surface.feedback(id, hit, point, sample.tick)
+                    }
+                    Feedback::Bubble(id, water, surface, flow) => {
+                        sim.bubbles.feedback_flow(id, water, surface, flow)
+                    }
+                    Feedback::Chemical(chemical) => sim.reactive_liquids.accept(chemical),
+                    Feedback::Leaf(leaf, water) => {
+                        sim.leaf_water.accept(strata_native::leaf_water::Sample {
+                            position: leaf.position,
+                            water,
+                            surface: leaf.surface,
+                            flow: leaf.flow,
+                            tick: sample.tick,
+                        })
+                    }
+                    Feedback::PlayerWater(water) => sim.physics.accept_player_current(water),
+                    Feedback::Fire {
+                        id,
+                        heat,
+                        water,
+                        smoke,
+                    } => sim.fire.feedback(id, heat, water, smoke),
                 }
             }
         }

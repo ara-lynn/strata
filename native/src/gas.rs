@@ -3,23 +3,92 @@ use std::{num::NonZeroU64, sync::mpsc};
 
 use crate::water::GpuWater;
 pub const GAS_SIDE: u32 = 512;
-const MAX_PROBES: usize = 4000 + strata_native::spark_water::MAX_PROBES;
+const MAX_PROBES: usize = 4001 + strata_native::spark_water::MAX_PROBES;
 const BYTES: u64 = GAS_SIDE as u64 * GAS_SIDE as u64 * 16;
 pub use strata_native::fire::FireSource as GasSource;
 #[derive(Clone, Copy)]
+pub enum Feedback {
+    Fire {
+        id: u32,
+        heat: f32,
+        water: f32,
+        smoke: f32,
+    },
+    Enemy {
+        id: u32,
+        position: [f32; 2],
+        heat: f32,
+        water: f32,
+        velocity: [f32; 2],
+    },
+    Insect {
+        id: u32,
+        position: [f32; 2],
+        heat: f32,
+        water: f32,
+    },
+    Rain(u32, bool, [f32; 2]),
+    Spark(u32, bool),
+    Bubble(u32, f32, f32, [f32; 2]),
+    Chemical(strata_native::reactive_liquids::WaterContact),
+    Leaf(crate::leaf_feedback::LeafSample, f32),
+    PlayerWater(strata_native::engine::medium_drag::MediumSample),
+}
+#[derive(Clone, Copy)]
 pub struct HeatFeedback {
-    pub enemy: Option<(u32, [f32; 2], f32, f32)>,
-    pub insect: Option<(u32, [f32; 2], f32, f32)>,
-    pub rain: Option<(u32, bool, [f32; 2])>,
-    pub spark: Option<(u32, bool)>,
     pub tick: u64,
-    pub id: u32,
-    pub heat: f32,
-    pub water: f32,
-    pub smoke: f32,
-    pub leaf: Option<crate::leaf_feedback::LeafSample>,
-    pub chemical: Option<strata_native::reactive_liquids::WaterContact>,
-    pub bubble: Option<(u32, f32, f32, [f32; 2])>,
+    pub payload: Feedback,
+}
+impl HeatFeedback {
+    fn decode(meta: [i32; 4], [a, c, d, e]: [f32; 4], tick: u64) -> Self {
+        let id = meta[2] as u32;
+        let position = [meta[0] as f32, meta[1] as f32];
+        let payload = match meta[3] & 255 {
+            7 => Feedback::Spark(id, a > 0.5),
+            6 => Feedback::Enemy {
+                id,
+                position,
+                heat: a,
+                water: c,
+                velocity: [d, e],
+            },
+            5 => Feedback::Insect {
+                id,
+                position,
+                heat: a,
+                water: c,
+            },
+            4 => Feedback::Rain(id, a > 0.5, [c, d]),
+            3 => Feedback::Bubble(id, a, c, [d, e]),
+            2 => Feedback::Chemical(strata_native::reactive_liquids::WaterContact {
+                position: [meta[0], meta[1]],
+                water_position: [c as i32, d as i32],
+                amount: a,
+                tick,
+            }),
+            1 => Feedback::Leaf(
+                crate::leaf_feedback::LeafSample {
+                    position: [meta[0], meta[1]],
+                    surface: c,
+                    flow: [d, e],
+                },
+                a,
+            ),
+            8 => Feedback::PlayerWater(strata_native::engine::medium_drag::MediumSample {
+                position,
+                velocity: [d, e],
+                fraction: a,
+                tick,
+            }),
+            _ => Feedback::Fire {
+                id,
+                heat: a,
+                water: c,
+                smoke: d,
+            },
+        };
+        Self { tick, payload }
+    }
 }
 pub struct GpuGas {
     flow_history: bool,
@@ -357,6 +426,14 @@ impl GpuGas {
         self.probe_ids.clear();
         self.probe_ids
             .extend_from_slice(&probes[..probes.len().min(512)]);
+        if strata_native::game_data::initial().actors[0]
+            .physics()
+            .water_resistance
+            > 0.0
+            && let Some(p) = probes.iter().find(|p| p[2] == 0 && p[3] == 0)
+        {
+            self.probe_ids.push([p[0], p[1], 0, 8]);
+        }
         self.probe_ids
             .extend_from_slice(&leaves[..leaves.len().min(2048)]);
         self.probe_ids
@@ -474,45 +551,7 @@ impl GpuGas {
                         let c = f32::from_le_bytes(b[4..8].try_into().unwrap());
                         let d = f32::from_le_bytes(b[8..12].try_into().unwrap());
                         let e = f32::from_le_bytes(b[12..16].try_into().unwrap());
-                        HeatFeedback {
-                            spark: (meta[3] & 255 == 7).then_some((meta[2] as u32, a > 0.5)),
-                            enemy: (meta[3] == 6).then_some((
-                                meta[2] as u32,
-                                [meta[0] as f32, meta[1] as f32],
-                                a,
-                                c,
-                            )),
-                            insect: (meta[3] == 5).then_some((
-                                meta[2] as u32,
-                                [meta[0] as f32, meta[1] as f32],
-                                a,
-                                c,
-                            )),
-                            tick,
-                            id: meta[2] as u32,
-                            heat: if meta[3] == 0 { a } else { 0.0 },
-                            water: if meta[3] == 0 { c } else { a },
-                            smoke: if meta[3] == 0 { d } else { 0.0 },
-                            rain: (meta[3] & 255 == 4).then_some((meta[2] as u32, a > 0.5, [c, d])),
-                            bubble: (meta[3] == 3).then_some((meta[2] as u32, a, c, [d, e])),
-                            chemical: (meta[3] == 2).then_some(
-                                strata_native::reactive_liquids::WaterContact {
-                                    position: [meta[0], meta[1]],
-                                    water_position: [c as i32, d as i32],
-                                    amount: a,
-                                    tick,
-                                },
-                            ),
-                            leaf: if meta[3] == 1 {
-                                Some(crate::leaf_feedback::LeafSample {
-                                    position: [meta[0], meta[1]],
-                                    surface: c,
-                                    flow: [d, e],
-                                })
-                            } else {
-                                None
-                            },
-                        }
+                        HeatFeedback::decode(meta, [a, c, d, e], tick)
                     })
                     .collect();
                 drop(data);
@@ -535,5 +574,65 @@ impl GpuGas {
             out.extend(result.map_err(anyhow::Error::msg)?);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+    #[test]
+    fn feedback_is_compact_and_preserves_protocol_routes() {
+        assert!(std::mem::size_of::<HeatFeedback>() <= 64);
+        println!(
+            "HeatFeedback: {} bytes",
+            std::mem::size_of::<HeatFeedback>()
+        );
+        let decode =
+            |kind| HeatFeedback::decode([10, 20, -1, kind], [1.0, 2.0, 3.0, 4.0], 9).payload;
+        assert!(matches!(
+            decode(0),
+            Feedback::Fire {
+                id: u32::MAX,
+                heat: 1.0,
+                water: 2.0,
+                smoke: 3.0
+            }
+        ));
+        assert!(matches!(decode(1), Feedback::Leaf(_, 1.0)));
+        assert!(
+            matches!(decode(2), Feedback::Chemical(s) if s.position==[10,20] && s.water_position==[2,3] && s.amount==1.0 && s.tick==9)
+        );
+        assert!(matches!(
+            decode(3),
+            Feedback::Bubble(u32::MAX, 1.0, 2.0, [3.0, 4.0])
+        ));
+        assert!(matches!(
+            decode(4 | (127 << 8)),
+            Feedback::Rain(u32::MAX, true, [2.0, 3.0])
+        ));
+        assert!(matches!(
+            decode(5),
+            Feedback::Insect {
+                id: u32::MAX,
+                position: [10.0, 20.0],
+                heat: 1.0,
+                water: 2.0
+            }
+        ));
+        assert!(matches!(
+            decode(6),
+            Feedback::Enemy {
+                id: u32::MAX,
+                velocity: [3.0, 4.0],
+                ..
+            }
+        ));
+        assert!(matches!(
+            decode(7 | (2047 << 20)),
+            Feedback::Spark(u32::MAX, true)
+        ));
+        assert!(
+            matches!(decode(8), Feedback::PlayerWater(s) if s.position==[10.0,20.0] && s.velocity==[3.0,4.0] && s.fraction==1.0 && s.tick==9)
+        );
     }
 }

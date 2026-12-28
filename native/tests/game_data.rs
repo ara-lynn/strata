@@ -277,12 +277,17 @@ fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
     assert_eq!(current.actors[0].physics().mass, 70.0);
     assert_eq!(current.actors[0].physics().gravity_scale, 650.0 / 1200.0);
     assert_eq!(current.actors[0].physics().flow_resistance, 35.0);
+    assert_eq!(current.actors[0].physics().water_resistance, 280.0);
     edit(dir.path(), "actors.json", |v| {
         for a in v["actors"].as_array_mut().unwrap() {
             a["physics"]
                 .as_object_mut()
                 .unwrap()
                 .remove("flow_resistance");
+            a["physics"]
+                .as_object_mut()
+                .unwrap()
+                .remove("water_resistance");
         }
     });
     let prior = GamePack::load(Some(dir.path()), None).unwrap();
@@ -290,7 +295,7 @@ fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
         prior
             .actors
             .iter()
-            .all(|a| a.physics().flow_resistance == 0.0)
+            .all(|a| a.physics().flow_resistance == 0.0 && a.physics().water_resistance == 0.0)
     );
     edit(dir.path(), "actors.json", |v| {
         for a in v["actors"].as_array_mut().unwrap() {
@@ -301,6 +306,7 @@ fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
     for (a, b) in old.actors.iter().zip(&current.actors) {
         let mut expected = *b.physics();
         expected.flow_resistance = 0.0;
+        expected.water_resistance = 0.0;
         assert_eq!(a.physics(), &expected);
     }
     edit(
@@ -323,6 +329,13 @@ fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
         edit(dir.path(), "actors.json", |v| {
             v["actors"][0]["physics"]["field_decay"] = 8.into();
             v["actors"][0]["physics"]["flow_resistance"] = bad.into();
+        });
+        assert!(GamePack::load(Some(dir.path()), None).is_err());
+    }
+    for bad in [-1.0, 10001.0] {
+        edit(dir.path(), "actors.json", |v| {
+            v["actors"][0]["physics"]["flow_resistance"] = 35.into();
+            v["actors"][0]["physics"]["water_resistance"] = bad.into();
         });
         assert!(GamePack::load(Some(dir.path()), None).is_err());
     }

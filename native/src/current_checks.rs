@@ -146,3 +146,192 @@ pub fn run() -> Result<()> {
     );
     Ok(())
 }
+
+fn actor_scene() -> (strata_native::simulation::Simulation, u32) {
+    let mut sim = audit_checks::scene(0);
+    sim.free_camera = false;
+    sim.teleport(180.0, 202.0);
+    sim.camera = [0.0; 2];
+    let id = sim
+        .enemies
+        .spawn_kind(strata_native::kikimora::Kind::Kikimora, [250.0, 200.0])
+        .unwrap();
+    sim.enemies
+        .entities
+        .iter_mut()
+        .find(|e| e.id == id)
+        .unwrap()
+        .hurt = 10.0;
+    (sim, id)
+}
+fn actor_query(gpu: &mut Renderer) -> Result<()> {
+    gpu.reset_world(0);
+    let (mut sim, id) = actor_scene();
+    sim.tick = 1;
+    sim.enemies.before_physics(
+        &sim.world,
+        &mut sim.physics,
+        None,
+        sim.camera,
+        1,
+        1.0 / 60.0,
+    );
+    sim.enemies
+        .after_physics(&sim.world, &sim.physics, None, sim.camera, 1);
+    sim.fire.probes = vec![[180, 210, 0, 0], [180, 203, -1, 0]];
+    gpu.synchronize_environment(&mut sim)?;
+    let field = 64 * AREA;
+    let vx = vec![120.0f32; field];
+    let vy = vec![0.0f32; field];
+    gpu.queue.write_buffer(
+        &gpu.environment.water.buffer,
+        (field * 4) as u64,
+        bytemuck::cast_slice(&vx),
+    );
+    gpu.queue.write_buffer(
+        &gpu.environment.water.buffer,
+        (field * 8) as u64,
+        bytemuck::cast_slice(&vy),
+    );
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    gpu.environment.gas.encode(&mut encoder);
+    gpu.queue.submit([encoder.finish()]);
+    gpu.environment
+        .gas
+        .request_feedback(&gpu.device, &gpu.queue);
+    wait(gpu)?;
+    sim.tick = 2;
+    gpu.collect_environment(&mut sim)?;
+    ensure!(
+        sim.fire.player_water == 1.0 && sim.fire.player_heat == 0.0 && sim.fire.player_smoke == 0.0,
+        "current query corrupted player thermal feedback"
+    );
+    sim.enemies.before_physics(
+        &sim.world,
+        &mut sim.physics,
+        None,
+        sim.camera,
+        3,
+        1.0 / 60.0,
+    );
+    sim.physics.step(
+        &sim.world,
+        &mut sim.player,
+        strata_native::physics::PhysicsStep {
+            camera: sim.camera,
+            direction: 0.0,
+            jump: false,
+            free_camera: false,
+            tick: 3,
+            dt: 1.0 / 60.0,
+        },
+    );
+    sim.enemies
+        .after_physics(&sim.world, &sim.physics, None, sim.camera, 3);
+    let e = sim.enemies.entities.iter().find(|e| e.id == id).unwrap();
+    ensure!(
+        (sim.player.vx - 7.5).abs() < 0.01 && (e.velocity[0] - 7.5).abs() < 0.01,
+        "actor GPU velocity feedback lost: player={} enemy={}",
+        sim.player.vx,
+        e.velocity[0]
+    );
+    println!(
+        "PASS actor query: authoritative GPU 120px/s → 7.5px/s first-step impulse, player/enemy, thermal route unchanged"
+    );
+    Ok(())
+}
+
+fn actor_coupled(
+    gpu: &mut Renderer,
+    direction: f32,
+    counter: bool,
+    repeats: bool,
+) -> Result<[f32; 8]> {
+    gpu.reset_world(0);
+    let (mut sim, id) = actor_scene();
+    sim.physics.flows.replace(vec![FlowSource {
+        id: 1,
+        position: [210.0, 210.0],
+        radius: 400.0,
+        velocity: [120.0 * direction, 0.0],
+        influence: 1.0,
+        owner: None,
+    }])?;
+    let initial: f64 = sim
+        .world
+        .chunks
+        .values()
+        .flat_map(|c| &c.water)
+        .map(|v| f64::from(*v))
+        .sum();
+    let input = Input {
+        left: counter && direction > 0.0,
+        right: counter && direction < 0.0,
+        ..Default::default()
+    };
+    for _ in 0..90 {
+        while !gpu.environment_ready(&mut sim)? {
+            wait(gpu)?;
+        }
+        sim.step(&input, [0.0; 2], 1.0 / 60.0);
+        sim.camera = [0.0; 2];
+        gpu.advance_environment(&mut sim)?;
+        wait(gpu)?;
+        if repeats {
+            for _ in 0..3 {
+                gpu.advance_environment(&mut sim)?;
+            }
+        }
+    }
+    let e = sim.enemies.entities.iter().find(|e| e.id == id).unwrap();
+    let dx = sim.player.x - 180.0;
+    let ex = e.position[0] - 250.0;
+    ensure!(
+        dx * direction * if counter { -1.0 } else { 1.0 } > 4.0,
+        "player failed drift/counter-steering: {dx}"
+    );
+    ensure!(ex * direction > 4.0, "ground actor failed drift: {ex}");
+    let state = [
+        sim.player.x,
+        sim.player.y,
+        sim.player.vx,
+        sim.player.vy,
+        e.position[0],
+        e.position[1],
+        e.velocity[0],
+        e.velocity[1],
+    ];
+    gpu.environment
+        .water
+        .flush(&gpu.device, &gpu.queue, &mut sim.world)?;
+    let after: f64 = sim
+        .world
+        .chunks
+        .values()
+        .flat_map(|c| &c.water)
+        .map(|v| f64::from(*v))
+        .sum();
+    ensure!(initial == after, "actor current changed water volume");
+    Ok(state)
+}
+pub fn actors() -> Result<()> {
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    actor_query(&mut gpu)?;
+    let right = actor_coupled(&mut gpu, 1.0, false, false)?;
+    let left = actor_coupled(&mut gpu, -1.0, false, false)?;
+    let counter = actor_coupled(&mut gpu, 1.0, true, false)?;
+    let repeated = actor_coupled(&mut gpu, 1.0, false, true)?;
+    ensure!(
+        right == repeated,
+        "presentation frames changed actor water dynamics: {right:?} vs {repeated:?}"
+    );
+    println!(
+        "GPU ACTOR CURRENT PASS: player shift {:.2}/{:.2}px, enemy {:.2}/{:.2}px, counter-swim {:.2}px · presentation parity · exact volume",
+        right[0] - 180.0,
+        left[0] - 180.0,
+        right[4] - 250.0,
+        left[4] - 250.0,
+        counter[0] - 180.0
+    );
+    Ok(())
+}

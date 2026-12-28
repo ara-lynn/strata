@@ -1,5 +1,41 @@
 //! Relative medium motion with a deadband for stable supported loads.
 //! Units, response rates and tolerances belong to the calling adapter.
+#[derive(Clone, Copy, Debug)]
+pub struct MediumSample {
+    pub position: [f32; 2],
+    pub velocity: [f32; 2],
+    pub fraction: f32,
+    pub tick: u64,
+}
+impl MediumSample {
+    pub fn valid(self) -> bool {
+        self.position.iter().all(|v| v.is_finite())
+            && self.velocity.iter().all(|v| v.is_finite())
+            && self.fraction.is_finite()
+            && (0.0..=1.0).contains(&self.fraction)
+    }
+    pub fn at(
+        self,
+        position: [f32; 2],
+        tick: u64,
+        max_age: u64,
+        range: f32,
+    ) -> super::flows::FlowSample {
+        if self.valid()
+            && tick >= self.tick
+            && tick - self.tick <= max_age
+            && (self.position[0] - position[0]).abs() + (self.position[1] - position[1]).abs()
+                <= range
+        {
+            super::flows::FlowSample {
+                velocity: self.velocity,
+                coverage: self.fraction.min(1.0),
+            }
+        } else {
+            Default::default()
+        }
+    }
+}
 #[derive(Clone, Copy, Default)]
 pub struct LoadTracker {
     accepted: [f32; 2],

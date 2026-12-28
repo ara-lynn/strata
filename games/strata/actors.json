@@ -55,7 +55,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 35
+        "flow_resistance": 35,
+        "water_resistance": 280
       }
     },
     {
@@ -114,7 +115,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 32
+        "flow_resistance": 32,
+        "water_resistance": 220
       }
     },
     {
@@ -173,7 +175,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 55
+        "flow_resistance": 55,
+        "water_resistance": 440
       }
     },
     {
@@ -232,7 +235,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 24
+        "flow_resistance": 24,
+        "water_resistance": 72
       }
     },
     {
@@ -291,7 +295,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 28
+        "flow_resistance": 28,
+        "water_resistance": 200
       }
     },
     {
@@ -350,7 +355,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 6
+        "flow_resistance": 6,
+        "water_resistance": 16
       }
     },
     {
@@ -409,7 +415,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 30
+        "flow_resistance": 30,
+        "water_resistance": 168
       }
     },
     {
@@ -468,7 +475,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 4
+        "flow_resistance": 4,
+        "water_resistance": 0
       }
     },
     {
@@ -527,7 +535,8 @@
           "magnetic": 0.0
         },
         "field_decay": 8.0,
-        "flow_resistance": 4
+        "flow_resistance": 4,
+        "water_resistance": 0
       }
     }
   ]

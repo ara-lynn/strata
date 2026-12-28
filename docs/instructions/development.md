@@ -194,3 +194,10 @@ Release `--water-flow-test`: один шаг по CPU-эталону, правы
 - `./native/run.sh test --locked --offline --test medium_drag --test floating_rest`: перенос, смена направления, исключение двойной нагрузки полностью погружённого тела, сон у стены, пробуждение при снятии воды, отклонение плохого/старого ответа и устойчивое всплытие.
 - `./native/run.sh run --release --locked --offline -- --current-test`: обе компоненты скорости в реальном GPU-ответе, стенка, serial/parallel, движение ящика вправо/влево и точный объём.
 - `--audit-bench`: теперь отдельно измеряет сухие и мокрые тела 80×80…256×240, median из 7 dispatch/submit/GPU wait; это изолированный kernel, не бюджет полного кадра.
+
+
+### Течение для игрока и AI
+
+- `./native/run.sh test --locked --offline --test actor_currents --test actor_flows --test game_data`: масса/погружение/управление, отсутствие двойной нагрузки, стена, устаревшие пробы/телепорт, наземные виды, старые пакеты.
+- `./native/run.sh test --locked --offline --bin strata-native feedback_tests -- --nocapture`: протокол всех категорий и размер компактного CPU-ответа.
+- `./native/run.sh run --release --locked --offline -- --actor-current-test`: фактическая GPU-скорость для игрока/AI, течение в обе стороны, движение против него, дополнительные кадры, точный объём. Профиль water_resistance находится в `games/strata/actors.json`, требует перезапуска.

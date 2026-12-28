@@ -1455,6 +1455,9 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--current-test") {
         return current_checks::run();
     }
+    if std::env::args().any(|a| a == "--actor-current-test") {
+        return current_checks::actors();
+    }
     if std::env::args().any(|a| a == "--flora-test") {
         return flora_checks::run();
     }

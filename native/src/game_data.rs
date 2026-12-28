@@ -58,6 +58,8 @@ pub struct ActorPhysics {
     /// Aggregate linear resistance of the whole actor, in mass units / second.
     #[serde(default)]
     pub flow_resistance: f32,
+    #[serde(default)]
+    pub water_resistance: f32,
     pub mass: f32,
     pub gravity_scale: f32,
     pub field_response: crate::engine::material::FieldResponse,
@@ -67,6 +69,8 @@ impl ActorPhysics {
     fn valid(self) -> bool {
         self.flow_resistance.is_finite()
             && (0.0..=10000.0).contains(&self.flow_resistance)
+            && self.water_resistance.is_finite()
+            && (0.0..=10000.0).contains(&self.water_resistance)
             && self.mass.is_finite()
             && (0.01..=10000.0).contains(&self.mass)
             && self.gravity_scale.is_finite()

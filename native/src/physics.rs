@@ -206,6 +206,7 @@ struct FlowLoad {
     acceleration: [f32; 2],
 }
 pub struct Physics {
+    player_water_motion: Option<crate::engine::medium_drag::MediumSample>,
     pub flows: crate::engine::flows::Flows,
     flow_loads: HashMap<u32, FlowLoad>,
     flow_generation: u32,
@@ -2055,6 +2056,7 @@ impl Physics {
         );
         scene.bodies[player].recompute_mass_properties_from_colliders(&scene.colliders);
         Self {
+            player_water_motion: None,
             flows: Default::default(),
             flow_loads: Default::default(),
             flow_generation: 0,
@@ -2216,6 +2218,7 @@ impl Physics {
         self.scene.bodies[self.player].set_linvel(Vector::new(x / PX, y / PX), true);
     }
     pub fn teleport_player(&mut self, x: f32, y: f32) {
+        self.player_water_motion = None;
         self.player_field_drive = Default::default();
         let b = &mut self.scene.bodies[self.player];
         b.set_translation(Vector::new(x / PX, (y + 9.5) / PX), true);
@@ -2568,6 +2571,16 @@ impl Physics {
             b.set_linvel(v, true);
         }
     }
+    pub fn accept_player_current(&mut self, sample: crate::engine::medium_drag::MediumSample) {
+        if sample.valid()
+            && sample.velocity.iter().all(|v| v.abs() <= 240.001)
+            && self
+                .player_water_motion
+                .is_none_or(|old| sample.tick >= old.tick)
+        {
+            self.player_water_motion = Some(sample);
+        }
+    }
     pub fn step(&mut self, world: &World, player: &mut Player, step: PhysicsStep) {
         let PhysicsStep {
             camera,
@@ -2621,6 +2634,12 @@ impl Physics {
             0.0
         };
         let profile = crate::game_data::initial().actors[0].physics();
+        let water = self
+            .player_water_motion
+            .filter(|_| profile.water_resistance > 0.0)
+            .map_or(Default::default(), |s| {
+                s.at([player.x, player.y + 8.0], tick, 6, 24.0)
+            });
         let field_acceleration = if !free_camera && !self.fields.is_empty() {
             let t = self.scene.bodies[self.player].center_of_mass() * PX;
             self.fields
@@ -2628,15 +2647,17 @@ impl Physics {
         } else {
             [0.0; 2]
         };
-        let flow = if !free_camera && profile.flow_resistance > 0.0 && !self.flows.is_empty() {
+        let mut flow = if !free_camera && profile.flow_resistance > 0.0 && !self.flows.is_empty() {
             let t = self.scene.bodies[self.player].center_of_mass() * PX;
             self.flows.sample([t.x, t.y], None)
         } else {
             Default::default()
         };
+        flow.coverage *= 1.0 - water.coverage;
         let driven = !free_camera
             && (field_acceleration != [0.0; 2]
                 || flow.coverage > 0.0
+                || water.coverage > 0.0 && profile.water_resistance > 0.0
                 || self.player_field_drive.0 != 0.0);
         let mut field_command = 0.0;
         let mut applied_delta = field_acceleration.map(|a| a * dt);
@@ -2675,6 +2696,15 @@ impl Physics {
                     let delta = flow.delta_velocity(
                         [v.x + applied_delta[0], v.y + applied_delta[1]],
                         profile.flow_resistance * dt / b.mass().max(0.0001),
+                    );
+                    applied_delta[0] += delta[0];
+                    applied_delta[1] += delta[1];
+                }
+                if water.coverage > 0.0 && profile.water_resistance > 0.0 {
+                    let v = b.linvel() * PX;
+                    let delta = water.delta_velocity(
+                        [v.x + applied_delta[0], v.y + applied_delta[1]],
+                        profile.water_resistance * dt / b.mass().max(0.0001),
                     );
                     applied_delta[0] += delta[0];
                     applied_delta[1] += delta[1];
