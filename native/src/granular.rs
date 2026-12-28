@@ -16,13 +16,28 @@ pub fn deposit(
         .is_some_and(crate::reactive_liquids::solid_material)
         || physics.cell_overlap(x, y);
     let noise = Noise(world.terrain.seed);
-    let mut best = None;
-    let mut score = f32::MAX;
-    for dy in -5i32..=2 {
-        for dx in -3i32..=3 {
-            if embedded && dy > 0 {
-                continue;
-            }
+    let mut minimum = crate::engine::ranked_search::Minimum::new();
+    for dy in (-5i32..=2).rev() {
+        if embedded && dy > 0 {
+            continue;
+        }
+        for dx in [0i32, -1, 1, -2, 2, -3, 3] {
+            let ordinal = ((dy + 5) * 7 + dx + 3) as usize;
+            // No incumbent means no pruning: defer ranking until a valid site exists.
+            let pending = if minimum.is_empty() {
+                None
+            } else {
+                let base = dx.abs() as f32 * 0.9 + dy.abs() as f32 * 0.35 - dy as f32 * 1.25;
+                if !minimum.can_improve(base, ordinal) {
+                    continue;
+                }
+                let value =
+                    base + (noise.hash(x + dx, (y + dy) ^ tick as i32) % 101) as f32 * 0.001;
+                if !minimum.can_improve(value, ordinal) {
+                    continue;
+                }
+                Some(value)
+            };
             let xx = x + dx;
             let yy = y + dy;
             if world.get(xx, yy) != Some(0) || physics.cell_overlap(xx, yy) {
@@ -66,14 +81,14 @@ pub fn deposit(
             if !reachable {
                 continue;
             }
-            let value = dx.abs() as f32 * 0.9 + dy.abs() as f32 * 0.35 - dy as f32 * 1.25
-                + (noise.hash(xx, yy ^ (tick as i32)) % 101) as f32 * 0.001;
-            if value < score {
-                score = value;
-                best = Some((xx, yy));
-            }
+            let value = pending.unwrap_or_else(|| {
+                dx.abs() as f32 * 0.9 + dy.abs() as f32 * 0.35 - dy as f32 * 1.25
+                    + (noise.hash(xx, yy ^ tick as i32) % 101) as f32 * 0.001
+            });
+            minimum.offer(value, ordinal, (xx, yy));
         }
     }
+    let best = minimum.get();
     if let Some((x, y)) = best {
         world.set(x, y, mat)
     } else {
@@ -110,3 +125,7 @@ pub fn downhill(
     }
     None
 }
+
+#[cfg(test)]
+#[path = "deposit_checks.rs"]
+mod deposit_checks;
