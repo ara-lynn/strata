@@ -56,6 +56,7 @@ mod water_edge_checks;
 mod water_flow_checks;
 mod water_pass_checks;
 mod water_refraction_checks;
+mod water_region_checks;
 mod wave_checks;
 mod weather_force_checks;
 use anyhow::Result;
@@ -1487,6 +1488,12 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();
+    }
+    if std::env::args().any(|a| a == "--water-region-bench") {
+        return water_region_checks::bench();
+    }
+    if std::env::args().any(|a| a == "--water-region-test") {
+        return water_region_checks::run();
     }
     if std::env::args().any(|a| a == "--water-idle-test") {
         return water_pass_checks::empty();

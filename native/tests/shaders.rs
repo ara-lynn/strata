@@ -76,3 +76,8 @@ fn glow_blur_shader_is_valid() {
 fn radial_basis_shader_is_valid() {
     validate(include_str!("../src/engine/field.wgsl").into());
 }
+
+#[test]
+fn exact_grid_activity_shader_is_valid() {
+    validate(include_str!("../src/engine/gpu_activity.wgsl").into());
+}

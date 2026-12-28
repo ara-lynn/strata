@@ -47,6 +47,8 @@ pub struct WaterForcing {
     pub radial: Option<f32>,
 }
 pub struct GpuWater {
+    activity: strata_native::engine::gpu_activity::GpuActivity,
+    pub(crate) reference_region_water_steps: bool,
     contact_water_possible: bool,
     // A dry checkpoint may still contain momentum that the normal stamp must decay.
     restored_momentum_possible: bool,
@@ -103,6 +105,9 @@ pub struct GpuWater {
     last_hydro_tick: u64,
 }
 impl GpuWater {
+    pub(crate) fn diagnostic_activity(&self) -> (&wgpu::Buffer, u64) {
+        (&self.support, TILE_BYTES * SLOTS as u64 * 5)
+    }
     pub fn possible_contact_water(&self) -> bool {
         self.contact_water_possible
     }
@@ -147,8 +152,10 @@ impl GpuWater {
         });
         let support = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("immutable water support snapshot"),
-            size: TILE_BYTES * SLOTS as u64 * 5,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            size: TILE_BYTES * SLOTS as u64 * 5 + 16,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -329,9 +336,13 @@ impl GpuWater {
                 })
             })
             .collect();
+        let activity =
+            strata_native::engine::gpu_activity::GpuActivity::new(device, &buffer, &tags, &support);
         let (tx, rx) = mpsc::channel();
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
+            activity,
+            reference_region_water_steps: false,
             contact_water_possible: false,
             restored_momentum_possible: false,
             reference_empty_water_steps: false,
@@ -610,7 +621,8 @@ impl GpuWater {
                 u32::from(self.reference_fixed_buoyancy)
                     | (u32::from(self.reference_full_stamp) << 1)
                     | (u32::from(self.reference_full_exchange) << 2)
-                    | (u32::from(forcing.radial.is_some()) << 3),
+                    | (u32::from(forcing.radial.is_some()) << 3)
+                    | (u32::from(!self.reference_region_water_steps) << 4),
                 u32::from(player.is_some()) | (u32::from(rising_start) << 1),
             ]));
         }
@@ -625,6 +637,25 @@ impl GpuWater {
             ]));
         }
         queue.write_buffer(&self.params, 0, &data);
+        if !self.reference_region_water_steps
+            && (self.contact_water_possible
+                || self.restored_momentum_possible
+                || self.reference_empty_water_steps)
+        {
+            self.activity.prepare(
+                queue,
+                strata_native::engine::gpu_activity::Query {
+                    rect: self.rect,
+                    grid: [128, 8, (AREA * SLOTS) as u32, 5],
+                    bounds: [
+                        strata_native::terrain::WIDTH,
+                        strata_native::terrain::HEIGHT,
+                        (AREA * SLOTS * 5) as i32,
+                        0,
+                    ],
+                },
+            );
+        }
     }
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let steps = self.desired_tick.saturating_sub(self.last_tick).min(8);
@@ -680,6 +711,9 @@ impl GpuWater {
             pass.set_pipeline(&self.pour_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
             pass.dispatch_workgroups(gx, gy, 1);
+        }
+        if solve_steps != 0 && !self.reference_region_water_steps {
+            self.activity.encode(encoder, &self.support);
         }
         for _ in 0..solve_steps {
             if self.flow_enabled {

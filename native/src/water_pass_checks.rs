@@ -147,6 +147,7 @@ pub fn empty() -> Result<()> {
             }
             gpu.reset_world(137);
             gpu.environment.water.reference_empty_water_steps = old;
+            gpu.environment.water.reference_region_water_steps = old;
             let skipped = gpu.environment.water.empty_steps_skipped;
             for n in 0..12 {
                 s.tick = 137 + n;

@@ -24,6 +24,7 @@ fn valid(pos:vec2<i32>)->bool {
 fn solid(pos:vec2<i32>)->bool {return textureLoad(materials,pos%1024,0).r!=0u||dynamic_mask[index(pos)]!=0u;}
 fn liquid(pos:vec2<i32>)->f32 {if !valid(pos){return 0.0;}return min(1.0,f32(water[index(pos)])/f32(UNIT));}
 const FIELD:u32=1048576u;
+fn idle_region()->bool {return (p.extra.z&16u)!=0u&&support[FIELD*5u]==0u;}
 fn velocity(i:u32)->vec2<f32>{return vec2<f32>(bitcast<f32>(water[FIELD+i]),bitcast<f32>(water[FIELD*2u+i]));}
 fn old_velocity(pos:vec2<i32>)->vec2<f32>{if !valid(pos){return vec2<f32>(0);}let i=index(pos);return vec2<f32>(bitcast<f32>(support[FIELD+i]),bitcast<f32>(support[FIELD*2u+i]));}
 fn transport_momentum(ia:u32,ib:u32,va:u32,vb:u32,transfer:i32){
@@ -167,6 +168,7 @@ fn pour(@builtin(global_invocation_id) id:vec3<u32>) {
 }
 @compute @workgroup_size(8,8)
 fn exchange(@builtin(global_invocation_id) id:vec3<u32>) {
+    if idle_region(){return;}
     let vertical=p.mode.x==0u;let stride=i32(p.mode.y);
     var offset=vec2<i32>(id.xy);
     if (p.extra.z&4u)==0u {
@@ -336,6 +338,7 @@ fn neighbour_height(pos:vec2<i32>,fallback:f32)->f32 {
 }
 @compute @workgroup_size(8,8)
 fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
+    if idle_region(){return;}
     let pos=p.rect.xy+vec2<i32>(id.xy);if any(pos>=p.rect.zw)||!valid(pos){return;}
     let i=index(pos);
     if !free_surface(pos) {water[FIELD*3u+i]=0u;water[FIELD*4u+i]=0u;return;}
@@ -402,6 +405,7 @@ fn column_surface(x:i32)->vec2<i32> {
 }
 @compute @workgroup_size(64)
 fn connected_surface(@builtin(global_invocation_id) id:vec3<u32>) {
+    if idle_region(){return;}
     let stride=i32(p.mode.y);let lane=i32(id.x);
     let x=p.rect.x+lane+(lane& ~(stride-1))+stride*i32(p.mode.z);
     if x<p.rect.x||x+stride>=p.rect.z{return;}

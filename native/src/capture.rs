@@ -99,6 +99,15 @@ pub fn read_storage(
     source: &wgpu::Buffer,
     size: u64,
 ) -> Result<Vec<u8>> {
+    read_storage_range(device, queue, source, 0, size)
+}
+pub fn read_storage_range(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    source: &wgpu::Buffer,
+    offset: u64,
+    size: u64,
+) -> Result<Vec<u8>> {
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("diagnostic storage readback"),
         size,
@@ -106,7 +115,7 @@ pub fn read_storage(
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(source, 0, &read, 0, size);
+    encoder.copy_buffer_to_buffer(source, offset, &read, 0, size);
     queue.submit([encoder.finish()]);
     let (tx, rx) = std::sync::mpsc::channel();
     read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
