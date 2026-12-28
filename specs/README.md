@@ -10,6 +10,7 @@
 - [CODE-004: каталог материалов и объектов](code/content-catalog.md).
 - [CODE-005: граница движка и игры](code/engine-and-game.md).
 - [CODE-006: модель вещества, материалов и взаимодействий](code/material-model.md) — целевой контракт и [бэклог MAT](../docs/backlog/material-model.md).
+- [CODE-007: силы, поля, импульсы и сцепление](code/forces-and-fields.md) — целевой контракт и [бэклог FRC](../docs/backlog/forces-and-fields.md).
 
 ## Механики
 
