@@ -210,6 +210,47 @@ pub fn settling(path: &std::path::Path) -> Result<()> {
     );
     let image = capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
     capture::write_ppm("/tmp/strata-settling-rest.ppm", 800, 600, &image)?;
+    let resting: Vec<_> = handles
+        .iter()
+        .map(|&h| {
+            let id = s.physics.props.iter().find(|p| p.handle == h).unwrap().id;
+            (id, *s.physics.scene.bodies[h].position())
+        })
+        .collect();
+    for visit in 0..3 {
+        s.camera = [4000.0, 0.0];
+        s.step(&Default::default(), [4380.0, 100.0], 1.0 / 60.0);
+        capture::read_frame(&mut gpu, &mut s, [4380.0, 100.0])?;
+        ensure!(
+            resting
+                .iter()
+                .all(|(id, _)| !s.physics.props.iter().any(|p| p.id == *id)),
+            "tree was not unloaded"
+        );
+        s.camera = [0.0; 2];
+        for tick in 0..120 {
+            s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+            capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
+            for (id, pose) in &resting {
+                let p = s
+                    .physics
+                    .props
+                    .iter()
+                    .find(|p| p.id == *id)
+                    .ok_or_else(|| anyhow::anyhow!("streamed tree did not return"))?;
+                let b = &s.physics.scene.bodies[p.handle];
+                let recorded =
+                    rapier2d::prelude::Pose::new(pose.translation, pose.rotation.angle());
+                ensure!(
+                    b.is_sleeping() && *b.position() == recorded,
+                    "camera return {visit} tick {tick} changed rigid rest"
+                );
+            }
+        }
+    }
+    println!(
+        "GPU streaming rest PASS: 3 camera returns, 120 rendered steps each, exact pose and sleep"
+    );
     println!(
         "GPU settling PASS: 120 rendered steps, buried log asleep, {terrain_bytes} terrain bytes uploaded"
     );

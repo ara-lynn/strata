@@ -887,7 +887,8 @@ impl Simulation {
                 aim[0] - self.player.x,
             );
         }
-        self.physics.stream_bodies(self.camera);
+        self.physics
+            .stream_bodies_in_world(&self.world, self.camera);
         self.physics.stream_grains(&mut self.grains, self.camera);
         if self.tick.is_multiple_of(15) {
             self.physics

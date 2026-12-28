@@ -98,8 +98,8 @@ pub fn run() -> Result<()> {
             if scenario == "forest travel" {
                 sim.camera[0] += 1.2;
             }
+            sim.physics.stream_bodies_in_world(&sim.world, sim.camera);
             sim.world.stream(sim.camera);
-            sim.physics.stream_bodies(sim.camera);
             let streamed = Instant::now();
             let bodies_before = sim.physics.props.len();
             let aim = [sim.camera[0] + 220.0, sim.camera[1] + 150.0];

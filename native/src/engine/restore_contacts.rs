@@ -3,6 +3,33 @@
 use rapier2d::prelude::*;
 use std::collections::{HashMap, VecDeque};
 
+/// Exact primitive collider layout used to validate a retained support. Unknown
+/// shapes deliberately return None instead of treating a matching AABB as identity.
+#[derive(Clone, PartialEq)]
+pub struct CollisionLayout(Vec<(Pose, Primitive)>);
+#[derive(Clone, PartialEq)]
+enum Primitive {
+    Ball(f32),
+    Cuboid(Vector),
+}
+pub fn collision_layout(scene: &PhysicsWorld, handle: RigidBodyHandle) -> Option<CollisionLayout> {
+    let b = scene.bodies.get(handle)?;
+    let mut forms = Vec::new();
+    for &h in b.colliders() {
+        let c = &scene.colliders[h];
+        if c.is_sensor() || !c.is_enabled() {
+            continue;
+        }
+        let shape = if let Some(s) = c.shape().as_ball() {
+            Primitive::Ball(s.radius)
+        } else {
+            Primitive::Cuboid(c.shape().as_cuboid()?.half_extents)
+        };
+        forms.push((*c.position_wrt_parent()?, shape));
+    }
+    Some(CollisionLayout(forms))
+}
+
 #[derive(Default, Debug)]
 pub struct Report {
     pub preserved: usize,
@@ -16,6 +43,16 @@ fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 pub fn initialize(scene: &mut PhysicsWorld) -> Report {
+    initialize_inner(scene, None)
+}
+/// Prepare one streamed batch without manually resleeping existing bodies.
+pub fn initialize_selected(scene: &mut PhysicsWorld, candidates: &[RigidBodyHandle]) -> Report {
+    if candidates.is_empty() {
+        return Report::default();
+    }
+    initialize_inner(scene, Some(candidates))
+}
+fn initialize_inner(scene: &mut PhysicsWorld, candidates: Option<&[RigidBodyHandle]>) -> Report {
     // Their support graphs need separate reconstruction. Leave those scenes on
     // the normal cold pipeline rather than consuming notifications incompletely.
     if scene.multibody_joints.iter().next().is_some()
@@ -47,14 +84,41 @@ pub fn initialize(scene: &mut PhysicsWorld) -> Report {
         .enumerate()
         .map(|(i, (h, _))| (*h, i))
         .collect();
-    scene.detect_collisions(&(), &());
+    if candidates.is_some() {
+        // The normal pipeline's explicit zero-time path registers new bodies and
+        // maintains persistent islands before updating contacts. CollisionPipeline
+        // alone does not register new island members in an already running scene.
+        let mut params = scene.integration_parameters;
+        params.dt = 0.0;
+        scene.physics_pipeline.step(
+            scene.gravity,
+            &params,
+            &mut scene.islands,
+            &mut scene.broad_phase,
+            &mut scene.narrow_phase,
+            &mut scene.bodies,
+            &mut scene.colliders,
+            &mut scene.impulse_joints,
+            &mut scene.multibody_joints,
+            &mut scene.soft_bodies,
+            &mut scene.ccd_solver,
+            &(),
+            &(),
+        );
+    } else {
+        scene.detect_collisions(&(), &());
+    }
     let mut parent: Vec<_> = (0..dynamic.len()).collect();
     let mut supported = vec![false; dynamic.len()];
     let mut support_edges = vec![Vec::new(); dynamic.len()];
     let mut quiet = vec![true; dynamic.len()];
     for &(h, sleeping) in &states {
         if let Some(&i) = dynamic.get(&h) {
-            quiet[i] = sleeping;
+            quiet[i] = if candidates.is_none_or(|c| c.contains(&h)) {
+                sleeping
+            } else {
+                scene.bodies[h].is_sleeping()
+            };
         }
     }
     let mut link = |a: Option<RigidBodyHandle>,
@@ -160,7 +224,10 @@ pub fn initialize(scene: &mut PhysicsWorld) -> Report {
         // Indexing mutably also registers bodies for the next physics pipeline:
         // collision-only detection consumed their original creation notifications.
         let b = &mut scene.bodies[h];
-        if sleeping && let Some(&i) = dynamic.get(&h) {
+        if sleeping
+            && candidates.is_none_or(|c| c.contains(&h))
+            && let Some(&i) = dynamic.get(&h)
+        {
             let r = root(&mut parent, i);
             if eligible[r] {
                 b.sleep();

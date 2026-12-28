@@ -561,6 +561,29 @@ fn generated_tree_snow_case(seed: u32, shape: usize, capture: bool) -> Simulatio
 }
 
 #[test]
+fn streamed_fallen_tree_and_snow_keep_rest_when_camera_returns() {
+    let mut s = generated_tree_snow_case(137, 2, false);
+    let id = s.physics.props[0].id;
+    let before = *s.physics.scene.bodies[s.physics.props[0].handle].position();
+    let pose = Pose::new(before.translation, before.rotation.angle());
+    let mass = amount(&s, 21);
+    for visit in 0..3 {
+        s.camera = [4000.0, 0.0];
+        s.step(&Default::default(), [4380.0, 100.0], 1.0 / 60.0);
+        assert!(!s.physics.props.iter().any(|p| p.id == id));
+        s.camera = [0.0; 2];
+        for tick in 0..120 {
+            s.step(&Default::default(), [380.0, 100.0], 1.0 / 60.0);
+            let h = s.physics.props.iter().find(|p| p.id == id).unwrap().handle;
+            let b = &s.physics.scene.bodies[h];
+            assert!(b.is_sleeping(), "visit {visit} tick {tick} woke the tree");
+            assert_eq!(*b.position(), pose, "camera return moved the tree");
+            assert_eq!(amount(&s, 21), mass, "streaming changed snow volume");
+        }
+    }
+}
+
+#[test]
 fn saved_fallen_tree_and_snow_keep_rest_from_the_first_restored_step() {
     let original = generated_tree_snow_case(137, 2, false);
     let p = &original.physics.props[0];

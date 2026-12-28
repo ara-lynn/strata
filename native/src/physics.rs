@@ -216,6 +216,23 @@ struct FlowLoad {
     sample: crate::engine::flows::FlowSample,
     acceleration: [f32; 2],
 }
+struct StreamTile {
+    key: (i32, i32),
+    solid: [u32; 32],
+    resident: bool,
+}
+// Runtime-only evidence of an unchanged streamed equilibrium, never serialized.
+struct StreamPartner {
+    id: u32,
+    position: [f32; 2],
+    angle: f32,
+    layout: crate::engine::restore_contacts::CollisionLayout,
+}
+struct StreamRest {
+    terrain: Vec<StreamTile>,
+    partners: Vec<StreamPartner>,
+    gravity: Vector,
+}
 pub struct Physics {
     player_water_motion: Option<crate::engine::medium_drag::MediumSample>,
     pub flows: crate::engine::flows::Flows,
@@ -228,6 +245,8 @@ pub struct Physics {
     pub scene: PhysicsWorld,
     pub props: Vec<Prop>,
     dormant: crate::shared_map::SharedMap<crate::world::Key, Vec<SavedProp>>,
+    stream_rest: HashMap<u32, StreamRest>,
+    pending_stream_rest: Vec<(u32, StreamRest)>,
     pub player: RigidBodyHandle,
     terrain_needed: Vec<(i32, i32)>,
     terrain_seen: std::collections::HashSet<(i32, i32)>,
@@ -295,6 +314,8 @@ impl Physics {
         id
     }
     pub fn delete_prop(&mut self, id: u32) -> bool {
+        self.stream_rest.remove(&id);
+        self.pending_stream_rest.retain(|(queued, _)| *queued != id);
         let Some(index) = self.props.iter().position(|p| p.id == id) else {
             for bodies in self.dormant.values_mut() {
                 if let Some(i) = bodies.iter().position(|p| p.id == id) {
@@ -364,111 +385,118 @@ impl Physics {
     }
     /// A paused edit can change support after the last Rapier step. Do not
     /// serialize that stale sleep bit as a claim of solved equilibrium.
-    pub(crate) fn saved_props_for_snapshot(&self, world: &World) -> Vec<SavedProp> {
-        let mut checked = HashMap::new();
-        let mut invalid = std::collections::HashSet::new();
+    fn snapshot_sleep_valid(
+        &self,
+        p: &Prop,
+        world: &World,
+        checked: &mut HashMap<(i32, i32), bool>,
+    ) -> bool {
+        let b = &self.scene.bodies[p.handle];
         let halo = self.scene.integration_parameters.prediction_distance() * PX + 1.0;
-        for p in &self.props {
-            let b = &self.scene.bodies[p.handle];
-            if !b.is_enabled() || !b.is_dynamic() || !b.is_sleeping() {
-                continue;
-            }
-            let t = b.center_of_mass() * PX;
-            let pos = [t.x, t.y];
-            if p.last_field_revision != self.fields.revision() || p.last_field_position != pos {
-                let a = self
-                    .fields
-                    .acceleration(pos, p.field_composition.response(), Some(p.id));
-                if (a[0] - p.last_field_acceleration[0]).abs()
-                    + (a[1] - p.last_field_acceleration[1]).abs()
-                    > 0.01
-                {
-                    invalid.insert(p.id);
-                    continue;
-                }
-            }
-            let old_flow = self.flow_loads.get(&p.id);
-            if self
-                .restored_flow_revision
-                .is_some_and(|r| r != self.flows.revision())
-                && old_flow.is_none()
+        let t = b.center_of_mass() * PX;
+        let pos = [t.x, t.y];
+        if p.last_field_revision != self.fields.revision() || p.last_field_position != pos {
+            let a = self
+                .fields
+                .acceleration(pos, p.field_composition.response(), Some(p.id));
+            if (a[0] - p.last_field_acceleration[0]).abs()
+                + (a[1] - p.last_field_acceleration[1]).abs()
+                > 0.01
             {
-                invalid.insert(p.id);
-                continue;
-            }
-            if self.restored_flow_revision != Some(self.flows.revision())
-                && old_flow.is_none_or(|c| c.revision != self.flows.revision() || c.position != pos)
-                && (!self.flows.is_empty() || old_flow.is_some())
-            {
-                let dt = self.scene.integration_parameters.dt;
-                if dt <= 0.0 || !dt.is_finite() {
-                    invalid.insert(p.id);
-                    continue;
-                }
-                let v = b.linvel() * PX;
-                let sample = self.flows.sample(pos, Some(p.id));
-                let a = sample
-                    .delta_velocity([v.x, v.y], p.flow_rate(b.mass()) * dt)
-                    .map(|x| x / dt);
-                let previous = old_flow.map_or([0.0; 2], |c| c.acceleration);
-                if (a[0] - previous[0]).abs() + (a[1] - previous[1]).abs() > 0.01 {
-                    invalid.insert(p.id);
-                    continue;
-                }
-            }
-            let mut valid = b
-                .colliders()
-                .iter()
-                .filter(|&&h| !self.scene.colliders[h].is_sensor())
-                .all(|&h| {
-                    let c = &self.scene.colliders[h];
-                    let pose = *b.position() * *c.position_wrt_parent().unwrap();
-                    let aabb = c.shape().compute_aabb(&pose);
-                    let x0 = ((aabb.mins.x * PX - halo).floor() as i32).div_euclid(32);
-                    let x1 = ((aabb.maxs.x * PX + halo).floor() as i32).div_euclid(32);
-                    let y0 = ((aabb.mins.y * PX - halo).floor() as i32).div_euclid(32);
-                    let y1 = ((aabb.maxs.y * PX + halo).floor() as i32).div_euclid(32);
-                    (y0..=y1).all(|y| {
-                        (x0..=x1).all(|x| {
-                            *checked.entry((x, y)).or_insert_with(|| {
-                                self.tiles
-                                    .get(&(x, y))
-                                    .is_some_and(|t| t.revision == Self::revision(world, x, y))
-                            })
-                        })
-                    })
-                });
-            if valid {
-                valid = b.colliders().iter().all(|&h| {
-                    self.scene
-                        .narrow_phase
-                        .contact_pairs_with(h)
-                        .filter(|pair| pair.has_any_active_contact())
-                        .all(|pair| {
-                            let other = if pair.collider1 == h {
-                                pair.collider2
-                            } else {
-                                pair.collider1
-                            };
-                            let Some(c) = self.scene.colliders.get(other) else {
-                                return false;
-                            };
-                            if c.is_sensor() || !c.is_enabled() {
-                                return false;
-                            }
-                            c.parent().is_none_or(|owner| {
-                                let body = &self.scene.bodies[owner];
-                                body.is_enabled()
-                                    && c.position()
-                                        == &(*body.position() * *c.position_wrt_parent().unwrap())
-                            })
-                        })
-                });
-            }
-            if !valid {
-                invalid.insert(p.id);
+                return false;
             }
         }
+        let old_flow = self.flow_loads.get(&p.id);
+        if self
+            .restored_flow_revision
+            .is_some_and(|r| r != self.flows.revision())
+            && old_flow.is_none()
+        {
+            return false;
+        }
+        if self.restored_flow_revision != Some(self.flows.revision())
+            && old_flow.is_none_or(|c| c.revision != self.flows.revision() || c.position != pos)
+            && (!self.flows.is_empty() || old_flow.is_some())
+        {
+            let dt = self.scene.integration_parameters.dt;
+            if dt <= 0.0 || !dt.is_finite() {
+                return false;
+            }
+            let v = b.linvel() * PX;
+            let sample = self.flows.sample(pos, Some(p.id));
+            let a = sample
+                .delta_velocity([v.x, v.y], p.flow_rate(b.mass()) * dt)
+                .map(|x| x / dt);
+            let previous = old_flow.map_or([0.0; 2], |c| c.acceleration);
+            if (a[0] - previous[0]).abs() + (a[1] - previous[1]).abs() > 0.01 {
+                return false;
+            }
+        }
+        let mut valid = b
+            .colliders()
+            .iter()
+            .filter(|&&h| !self.scene.colliders[h].is_sensor())
+            .all(|&h| {
+                let c = &self.scene.colliders[h];
+                let pose = *b.position() * *c.position_wrt_parent().unwrap();
+                let aabb = c.shape().compute_aabb(&pose);
+                let x0 = ((aabb.mins.x * PX - halo).floor() as i32).div_euclid(32);
+                let x1 = ((aabb.maxs.x * PX + halo).floor() as i32).div_euclid(32);
+                let y0 = ((aabb.mins.y * PX - halo).floor() as i32).div_euclid(32);
+                let y1 = ((aabb.maxs.y * PX + halo).floor() as i32).div_euclid(32);
+                (y0..=y1).all(|y| {
+                    (x0..=x1).all(|x| {
+                        *checked.entry((x, y)).or_insert_with(|| {
+                            self.tiles
+                                .get(&(x, y))
+                                .is_some_and(|t| t.revision == Self::revision(world, x, y))
+                        })
+                    })
+                })
+            });
+        if valid {
+            valid = b.colliders().iter().all(|&h| {
+                self.scene
+                    .narrow_phase
+                    .contact_pairs_with(h)
+                    .filter(|pair| pair.has_any_active_contact())
+                    .all(|pair| {
+                        let other = if pair.collider1 == h {
+                            pair.collider2
+                        } else {
+                            pair.collider1
+                        };
+                        let Some(c) = self.scene.colliders.get(other) else {
+                            return false;
+                        };
+                        if c.is_sensor() || !c.is_enabled() {
+                            return false;
+                        }
+                        c.parent().is_none_or(|owner| {
+                            let body = &self.scene.bodies[owner];
+                            body.is_enabled()
+                                && c.position()
+                                    == &(*body.position() * *c.position_wrt_parent().unwrap())
+                        })
+                    })
+            });
+        }
+        valid
+    }
+    pub(crate) fn saved_props_for_snapshot(&self, world: &World) -> Vec<SavedProp> {
+        let mut checked = HashMap::new();
+        let invalid: std::collections::HashSet<_> = self
+            .props
+            .iter()
+            .filter_map(|p| {
+                let b = &self.scene.bodies[p.handle];
+                (b.is_enabled()
+                    && b.is_dynamic()
+                    && b.is_sleeping()
+                    && !self.snapshot_sleep_valid(p, world, &mut checked))
+                .then_some(p.id)
+            })
+            .collect();
         let mut props = self.saved_props();
         for p in &mut props {
             if invalid.contains(&p.id) {
@@ -502,6 +530,12 @@ impl Physics {
         Ok(())
     }
     pub fn stream_bodies(&mut self, camera: [f32; 2]) {
+        self.stream_bodies_inner(None, camera);
+    }
+    pub fn stream_bodies_in_world(&mut self, world: &World, camera: [f32; 2]) {
+        self.stream_bodies_inner(Some(world), camera);
+    }
+    fn stream_bodies_inner(&mut self, world: Option<&World>, camera: [f32; 2]) {
         let held = self.grab_info().map(|g| g.0);
         let ids: Vec<_> = self
             .props
@@ -520,9 +554,25 @@ impl Physics {
             })
             .take(16)
             .collect();
-        for id in ids {
-            let saved = self.saved_prop(id).unwrap();
+        // Capture the whole batch before removal can invalidate a partner's contacts.
+        let outgoing: Vec<_> = ids
+            .into_iter()
+            .map(|id| {
+                (
+                    id,
+                    world.and_then(|world| self.capture_stream_rest(id, world)),
+                )
+            })
+            .collect();
+        for (id, rest) in outgoing {
+            let mut saved = self.saved_prop(id).unwrap();
+            if rest.is_none() {
+                saved.sleeping = false;
+            }
             self.delete_prop(id);
+            if let Some(rest) = rest {
+                self.stream_rest.insert(id, rest);
+            }
             let key =
                 crate::world::World::location(saved.position[0] as i32, saved.position[1] as i32).0;
             self.dormant.entry(key).or_default().push(saved);
@@ -532,7 +582,18 @@ impl Physics {
         for bodies in self.dormant.values_mut() {
             let mut i = 0;
             while i < bodies.len() && waking.len() < available {
-                if Self::near_saved(&bodies[i], camera, 160.0) {
+                if !Self::near_saved(&bodies[i], camera, 160.0) {
+                    i += 1;
+                    continue;
+                }
+                let ready = self.stream_rest.get(&bodies[i].id).is_none_or(|rest| {
+                    world.is_none_or(|w| {
+                        rest.terrain.iter().all(|tile| {
+                            !tile.resident || Self::revision(w, tile.key.0, tile.key.1).is_some()
+                        })
+                    })
+                });
+                if ready {
                     waking.push(bodies.swap_remove(i));
                 } else {
                     i += 1;
@@ -543,12 +604,153 @@ impl Physics {
             }
         }
         self.dormant.retain(|_, v| !v.is_empty());
-        for p in waking {
+        for mut p in waking {
+            let rest = self.stream_rest.remove(&p.id).filter(|_| world.is_some());
+            if rest.is_none() {
+                p.sleeping = false;
+            }
             if self.restore_prop(p.clone()).is_err() {
+                if let Some(rest) = rest {
+                    self.stream_rest.insert(p.id, rest);
+                }
                 let key =
                     crate::world::World::location(p.position[0] as i32, p.position[1] as i32).0;
                 self.dormant.entry(key).or_default().push(p);
+            } else if let Some(rest) = rest {
+                self.pending_stream_rest.push((p.id, rest));
             }
+        }
+    }
+    fn capture_stream_rest(&self, id: u32, world: &World) -> Option<StreamRest> {
+        let p = self.props.iter().find(|p| p.id == id)?;
+        let b = &self.scene.bodies[p.handle];
+        if !b.is_enabled()
+            || !b.is_dynamic()
+            || !b.is_sleeping()
+            || !self.fields.is_empty()
+            || !self.flows.is_empty()
+        {
+            return None;
+        }
+        let mut checked = HashMap::new();
+        if !self.snapshot_sleep_valid(p, world, &mut checked) {
+            return None;
+        }
+        let mut partners: Vec<StreamPartner> = Vec::new();
+        for &h in b.colliders() {
+            for pair in self
+                .scene
+                .narrow_phase
+                .contact_pairs_with(h)
+                .filter(|p| p.has_any_active_contact())
+            {
+                let other = if pair.collider1 == h {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                if let Some(owner) = self.scene.colliders[other].parent() {
+                    if owner == p.handle {
+                        continue;
+                    }
+                    let q = self.props.iter().find(|q| q.handle == owner)?;
+                    if partners.iter().any(|partner| partner.id == q.id) {
+                        continue;
+                    }
+                    let body = &self.scene.bodies[owner];
+                    let t = body.translation() * PX;
+                    partners.push(StreamPartner {
+                        id: q.id,
+                        position: [t.x, t.y],
+                        angle: body.rotation().angle(),
+                        layout: crate::engine::restore_contacts::collision_layout(
+                            &self.scene,
+                            owner,
+                        )?,
+                    });
+                }
+            }
+        }
+        partners.sort_by_key(|p| p.id);
+        partners.dedup_by_key(|p| p.id);
+        Some(StreamRest {
+            terrain: checked
+                .keys()
+                .map(|&(x, y)| {
+                    let mut solid = [0u32; 32];
+                    for &[rx, ry, rw, rh] in &self.tiles[&(x, y)].rects {
+                        let bits = (u32::MAX >> (32 - rw as u32)) << rx;
+                        for row in &mut solid[ry as usize..(ry + rh) as usize] {
+                            *row |= bits;
+                        }
+                    }
+                    StreamTile {
+                        key: (x, y),
+                        solid,
+                        resident: Self::revision(world, x, y).is_some(),
+                    }
+                })
+                .collect(),
+            partners,
+            gravity: self.scene.gravity,
+        })
+    }
+    fn stream_tile_unchanged(tile: &StreamTile, world: &World) -> bool {
+        let mut materials = [0; 32];
+        tile.solid.iter().enumerate().all(|(y, &expected)| {
+            world.material_row(
+                tile.key.0 * 32,
+                tile.key.1 * 32 + y as i32,
+                &mut materials,
+                2,
+            );
+            let actual = materials.iter().enumerate().fold(0u32, |mask, (x, &mat)| {
+                mask | (u32::from(crate::reactive_liquids::solid_material(mat)) << x)
+            });
+            actual == expected
+        })
+    }
+    fn initialize_streamed_contacts(&mut self, world: &World) {
+        if self.pending_stream_rest.is_empty() {
+            return;
+        }
+        let mut candidates = Vec::new();
+        for (id, rest) in std::mem::take(&mut self.pending_stream_rest) {
+            let Some(p) = self.props.iter().find(|p| p.id == id) else {
+                continue;
+            };
+            let valid = self.fields.is_empty()
+                && self.flows.is_empty()
+                && self.scene.gravity == rest.gravity
+                && rest
+                    .terrain
+                    .iter()
+                    .all(|tile| Self::stream_tile_unchanged(tile, world))
+                && rest.partners.iter().all(|partner| {
+                    self.props
+                        .iter()
+                        .find(|p| p.id == partner.id)
+                        .is_some_and(|p| {
+                            let b = &self.scene.bodies[p.handle];
+                            let t = b.translation() * PX;
+                            b.is_enabled()
+                                && [t.x, t.y] == partner.position
+                                && b.rotation().angle() == partner.angle
+                                && crate::engine::restore_contacts::collision_layout(
+                                    &self.scene,
+                                    p.handle,
+                                )
+                                .is_some_and(|layout| layout == partner.layout)
+                        })
+                });
+            if valid {
+                candidates.push(p.handle);
+            } else {
+                self.scene.bodies[p.handle].wake_up(true);
+            }
+        }
+        if !candidates.is_empty() {
+            crate::engine::restore_contacts::initialize_selected(&mut self.scene, &candidates);
         }
     }
     pub fn restore_prop(&mut self, p: SavedProp) -> anyhow::Result<()> {
@@ -2201,6 +2403,8 @@ impl Physics {
             scene,
             props: Vec::new(),
             dormant: Default::default(),
+            stream_rest: Default::default(),
+            pending_stream_rest: Vec::new(),
             player,
             tiles: HashMap::new(),
             terrain_needed: Vec::new(),
@@ -2765,6 +2969,7 @@ impl Physics {
         );
         self.scene.integration_parameters.dt = dt;
         self.scene.bodies[self.player].set_enabled(!free_camera);
+        self.initialize_streamed_contacts(world);
         let grounded = [-3.0, 0.0, 3.0].iter().any(|dx| {
             world.solid(
                 (player.x + dx).floor() as i32,

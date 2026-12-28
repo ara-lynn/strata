@@ -193,3 +193,53 @@ fn a_free_joint_cannot_turn_an_unsupported_body_into_a_frozen_anchor() {
         assert!(scene.bodies[h].translation().y < 4.9);
     }
 }
+
+#[test]
+fn selected_restore_does_not_resleep_or_classify_existing_bodies() {
+    use strata_native::engine::restore_contacts::initialize_selected;
+    let mut scene = PhysicsWorld::new();
+    floor(&mut scene, false);
+    let existing =
+        scene.insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(5.0, 1.0)));
+    scene.insert_collider(ColliderBuilder::cuboid(0.5, 0.5), Some(existing));
+    let returned = body(&mut scene, 1.0, true);
+    let report = initialize_selected(&mut scene, &[returned]);
+    assert_eq!(report.preserved, 1);
+    assert_eq!(report.woken, 0);
+    assert!(!scene.bodies[existing].is_sleeping());
+    assert!(scene.bodies[returned].is_sleeping());
+    assert_eq!(initialize_selected(&mut scene, &[]).preserved, 0);
+    for _ in 0..12 {
+        scene.step();
+    }
+    assert!(scene.bodies[returned].is_sleeping());
+}
+
+#[test]
+fn selected_zero_time_preparation_preserves_an_active_bodys_motion_and_forces() {
+    use strata_native::engine::restore_contacts::initialize_selected;
+    let mut scene = PhysicsWorld::new();
+    floor(&mut scene, false);
+    let existing = body(&mut scene, 5.0, false);
+    scene.bodies[existing].set_linvel(Vector::new(2.0, 3.0), true);
+    scene.bodies[existing].set_angvel(0.7, true);
+    scene.bodies[existing].add_force(Vector::new(4.0, 6.0), true);
+    scene.step(); // The manager must already own a live persistent island graph.
+    let (pose, velocity, omega, force) = {
+        let b = &scene.bodies[existing];
+        (*b.position(), b.linvel(), b.angvel(), b.user_force())
+    };
+    let returned = body(&mut scene, 1.0, true);
+    let dt = scene.integration_parameters.dt;
+    assert_eq!(initialize_selected(&mut scene, &[returned]).preserved, 1);
+    let b = &scene.bodies[existing];
+    assert_eq!(*b.position(), pose);
+    assert_eq!(b.linvel(), velocity);
+    assert_eq!(b.angvel(), omega);
+    assert_eq!(b.user_force(), force);
+    assert!(!b.is_sleeping());
+    assert_eq!(scene.integration_parameters.dt, dt);
+    scene.step();
+    assert!(scene.bodies[returned].is_sleeping());
+    assert_ne!(*scene.bodies[existing].position(), pose);
+}
