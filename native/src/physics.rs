@@ -2591,9 +2591,18 @@ impl Physics {
         } else {
             [0.0; 2]
         };
-        let driven =
-            !free_camera && (field_acceleration != [0.0; 2] || self.player_field_drive.0 != 0.0);
+        let flow = if !free_camera && profile.flow_resistance > 0.0 && !self.flows.is_empty() {
+            let t = self.scene.bodies[self.player].center_of_mass() * PX;
+            self.flows.sample([t.x, t.y], None)
+        } else {
+            Default::default()
+        };
+        let driven = !free_camera
+            && (field_acceleration != [0.0; 2]
+                || flow.coverage > 0.0
+                || self.player_field_drive.0 != 0.0);
         let mut field_command = 0.0;
+        let mut applied_delta = field_acceleration.map(|a| a * dt);
         {
             let b = &mut self.scene.bodies[self.player];
             if !free_camera {
@@ -2624,8 +2633,17 @@ impl Physics {
                 b.set_linvel(v, true);
                 b.reset_forces(false);
                 lava_motion.apply(b, actor_lava, dt);
-                if field_acceleration != [0.0; 2] {
-                    b.add_force(Vector::from(field_acceleration) * (b.mass() / PX), false);
+                if flow.coverage > 0.0 {
+                    let v = b.linvel() * PX;
+                    let delta = flow.delta_velocity(
+                        [v.x + applied_delta[0], v.y + applied_delta[1]],
+                        profile.flow_resistance * dt / b.mass().max(0.0001),
+                    );
+                    applied_delta[0] += delta[0];
+                    applied_delta[1] += delta[1];
+                }
+                if applied_delta != [0.0; 2] && dt > 0.0 {
+                    b.add_force(Vector::from(applied_delta) * (b.mass() / (PX * dt)), false);
                 }
                 if grounded && direction != 0.0 {
                     let nx = player.x + direction * 1.5;
@@ -2732,7 +2750,7 @@ impl Physics {
             let v = b.linvel() * PX;
             if driven {
                 self.player_field_drive
-                    .finish(v.x, field_command, field_acceleration[0] * dt);
+                    .finish(v.x, field_command, applied_delta[0]);
                 if self.player_field_drive.0.abs() < 0.01 {
                     self.player_field_drive.0 = 0.0;
                 }

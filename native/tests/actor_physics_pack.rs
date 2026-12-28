@@ -33,6 +33,7 @@ fn custom_actor_mass_gravity_and_response_reach_real_rapier_bodies() {
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     data["actors"][0]["physics"]["mass"] = 123.into();
     data["actors"][0]["physics"]["gravity_scale"] = 0.into();
+    data["actors"][0]["physics"]["flow_resistance"] = 0.into();
     data["actors"][3]["physics"]["mass"] = 99.into();
     data["actors"][3]["physics"]["gravity_scale"] = 0.into();
     data["actors"][3]["physics"]["field_response"]["magnetic"] = 1.into();
@@ -98,5 +99,32 @@ fn custom_actor_mass_gravity_and_response_reach_real_rapier_bodies() {
             .bodies
             .iter()
             .any(|(_, b)| b.user_data != 0 && (b.mass() - 99.0).abs() < 0.001)
+    );
+    p.fields.replace(vec![]).unwrap();
+    p.flows
+        .replace(vec![strata_native::engine::flows::FlowSource {
+            id: 1,
+            position: [150.0, 110.0],
+            radius: 300.0,
+            velocity: [200.0, 0.0],
+            influence: 1.0,
+            owner: None,
+        }])
+        .unwrap();
+    p.step(
+        &w,
+        &mut player,
+        PhysicsStep {
+            camera: [0.0; 2],
+            direction: 0.0,
+            jump: false,
+            free_camera: false,
+            tick: 2,
+            dt: 1.0 / 60.0,
+        },
+    );
+    assert_eq!(
+        player.vx, 0.0,
+        "zero game-defined resistance must ignore local flow"
     );
 }

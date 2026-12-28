@@ -173,3 +173,5 @@ CPU: `./native/run.sh test --locked --offline --test snow`. GPU: `./native/run.s
 ## Локальные потоки и тушение искр
 
 `./native/run.sh test --test flows --test spark_water --test fields --test catalog` проверяет отклик/сон/сохранение и контакты CPU-воды. Release `--field-bench` теперь также сравнивает поток + сопротивление с полным перебором. Metal `--spark-test` проверяет тушение при быстром пересечении тонкого слоя GPU-воды и отсутствие подводного свечения, помимо прежних отскоков. Все режимы конечные, без запуска игрового окна. Пределы/настройка источников — [игровой пакет](../../games/strata/README.md#локальные-потоки-среды).
+
+`./native/run.sh test --test actor_flows --test actor_fields --test actor_physics_pack --test game_data` проверяет подключение локальных потоков к управлению/массе актёров, однократность воздействия, стену и старые пакеты. Сопротивление настраивается в `actors.json::physics.flow_resistance`, вступает в силу после перезапуска.

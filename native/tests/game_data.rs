@@ -276,6 +276,22 @@ fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
     let current = GamePack::load(Some(dir.path()), None).unwrap();
     assert_eq!(current.actors[0].physics().mass, 70.0);
     assert_eq!(current.actors[0].physics().gravity_scale, 650.0 / 1200.0);
+    assert_eq!(current.actors[0].physics().flow_resistance, 35.0);
+    edit(dir.path(), "actors.json", |v| {
+        for a in v["actors"].as_array_mut().unwrap() {
+            a["physics"]
+                .as_object_mut()
+                .unwrap()
+                .remove("flow_resistance");
+        }
+    });
+    let prior = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(
+        prior
+            .actors
+            .iter()
+            .all(|a| a.physics().flow_resistance == 0.0)
+    );
     edit(dir.path(), "actors.json", |v| {
         for a in v["actors"].as_array_mut().unwrap() {
             a.as_object_mut().unwrap().remove("physics");
@@ -283,7 +299,9 @@ fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
     });
     let old = GamePack::load(Some(dir.path()), None).unwrap();
     for (a, b) in old.actors.iter().zip(&current.actors) {
-        assert_eq!(a.physics(), b.physics());
+        let mut expected = *b.physics();
+        expected.flow_resistance = 0.0;
+        assert_eq!(a.physics(), &expected);
     }
     edit(
         dir.path(),
@@ -301,4 +319,11 @@ fn actor_physics_defaults_and_validation_keep_old_packets_compatible() {
         v["actors"][0]["physics"]["field_decay"] = (-1).into();
     });
     assert!(GamePack::load(Some(dir.path()), None).is_err());
+    for bad in [-1.0, 10001.0] {
+        edit(dir.path(), "actors.json", |v| {
+            v["actors"][0]["physics"]["field_decay"] = 8.into();
+            v["actors"][0]["physics"]["flow_resistance"] = bad.into();
+        });
+        assert!(GamePack::load(Some(dir.path()), None).is_err());
+    }
 }

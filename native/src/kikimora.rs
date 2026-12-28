@@ -864,12 +864,26 @@ impl Kikimoras {
                 crate::raven::step(e, world, physics, handle, player, dt);
                 // Flying steering already retains velocity. Add only this step's impulse,
                 // rather than accumulating it again through persistent hit knockback.
-                if field_acceleration != [0.0; 2] {
-                    let b = &mut physics.scene.bodies[handle];
-                    b.apply_impulse(
-                        Vector::from(field_acceleration) * (b.mass() * dt / PX),
-                        true,
+                let mut delta = field_acceleration.map(|a| a * dt);
+                let profile = e.kind.physics();
+                if profile.flow_resistance > 0.0
+                    && !physics.flows.is_empty()
+                    && !e.flight.as_ref().is_some_and(|f| f.landed)
+                {
+                    let b = &physics.scene.bodies[handle];
+                    let t = b.center_of_mass() * PX;
+                    let v = b.linvel() * PX;
+                    let flow = physics.flows.sample([t.x, t.y], None);
+                    let drag = flow.delta_velocity(
+                        [v.x + delta[0], v.y + delta[1]],
+                        profile.flow_resistance * dt / b.mass().max(0.0001),
                     );
+                    delta[0] += drag[0];
+                    delta[1] += drag[1];
+                }
+                if delta != [0.0; 2] {
+                    let b = &mut physics.scene.bodies[handle];
+                    b.apply_impulse(Vector::from(delta) * (b.mass() / PX), true);
                 }
                 continue;
             }
@@ -1064,7 +1078,16 @@ impl Kikimoras {
                 v.y *= (-5.0 * water * dt).exp();
             }
             body.set_gravity_scale(e.kind.physics().gravity_scale * (1.0 - water * 0.8), false);
-            let driven = field_acceleration != [0.0; 2] || !e.field_drive.is_zero();
+            let profile = e.kind.physics();
+            let flow = if profile.flow_resistance > 0.0 && !physics.flows.is_empty() {
+                let t = body.center_of_mass() * PX;
+                physics.flows.sample([t.x, t.y], None)
+            } else {
+                Default::default()
+            };
+            let mut delta = field_acceleration.map(|a| a * dt);
+            let driven =
+                field_acceleration != [0.0; 2] || flow.coverage > 0.0 || !e.field_drive.is_zero();
             if driven {
                 let old = e.field_drive.0;
                 let retained = e.kind == Kind::Hare && !e.grounded && direction == 0.0;
@@ -1073,21 +1096,30 @@ impl Kikimoras {
                     .field_drive
                     .begin((-e.kind.physics().field_decay * dt).exp());
                 v.x = command + carry;
+            }
+            if flow.coverage > 0.0 {
+                let drag = flow.delta_velocity(
+                    [v.x + delta[0], v.y + delta[1]],
+                    profile.flow_resistance * dt / body.mass().max(0.0001),
+                );
+                delta[0] += drag[0];
+                delta[1] += drag[1];
+            }
+            if driven {
+                let command = v.x - e.field_drive.0;
+                // v contains the decayed carry, including in the hare's inertial mode.
                 self.active
                     .iter_mut()
                     .find(|a| a.id == e.id)
                     .unwrap()
-                    .field_step = Some((command, field_acceleration[0] * dt));
+                    .field_step = Some((command, delta[0]));
             }
             body.set_linvel(
                 v / PX,
                 direction != 0.0 || !e.grounded || e.knockback[0].abs() > 0.1 || driven,
             );
-            if field_acceleration != [0.0; 2] {
-                body.apply_impulse(
-                    Vector::from(field_acceleration) * (body.mass() * dt / PX),
-                    true,
-                );
+            if delta != [0.0; 2] {
+                body.apply_impulse(Vector::from(delta) * (body.mass() / PX), true);
             }
         }
     }

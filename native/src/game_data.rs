@@ -55,6 +55,9 @@ pub struct ActorDef {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ActorPhysics {
+    /// Aggregate linear resistance of the whole actor, in mass units / second.
+    #[serde(default)]
+    pub flow_resistance: f32,
     pub mass: f32,
     pub gravity_scale: f32,
     pub field_response: crate::engine::material::FieldResponse,
@@ -62,7 +65,9 @@ pub struct ActorPhysics {
 }
 impl ActorPhysics {
     fn valid(self) -> bool {
-        self.mass.is_finite()
+        self.flow_resistance.is_finite()
+            && (0.0..=10000.0).contains(&self.flow_resistance)
+            && self.mass.is_finite()
             && (0.01..=10000.0).contains(&self.mass)
             && self.gravity_scale.is_finite()
             && (0.0..=8.0).contains(&self.gravity_scale)
