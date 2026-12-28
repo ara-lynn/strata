@@ -13,6 +13,7 @@ pub mod drive;
 pub mod liquid_contact;
 
 pub mod chain;
+pub mod chain_rest;
 pub(crate) mod field_index;
 pub mod flow_tiles;
 pub mod flows;

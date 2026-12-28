@@ -58,6 +58,7 @@ pub struct Flows {
     kernels: Vec<FlowKernel>,
     index: FieldIndex,
     revision: u64,
+    content_stamp: u64,
 }
 impl Flows {
     pub fn is_empty(&self) -> bool {
@@ -69,6 +70,11 @@ impl Flows {
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// Portable cache context, compiled on edits; not a security fingerprint.
+    pub fn content_stamp(&self) -> u64 {
+        self.content_stamp
+    }
+
     pub fn compiled_count(&self) -> usize {
         self.kernels.len()
     }
@@ -117,6 +123,22 @@ impl Flows {
         }
         let index = FieldIndex::build(bounds, 16384)?;
         if sources != self.sources {
+            self.content_stamp = if sources.is_empty() {
+                0
+            } else {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                sources.len().hash(&mut h);
+                for s in &sources {
+                    s.id.hash(&mut h);
+                    s.position.map(f32::to_bits).hash(&mut h);
+                    s.radius.to_bits().hash(&mut h);
+                    s.velocity.map(f32::to_bits).hash(&mut h);
+                    s.influence.to_bits().hash(&mut h);
+                    s.owner.hash(&mut h);
+                }
+                h.finish()
+            };
             self.sources = sources;
             self.kernels = kernels;
             self.index = index;

@@ -52,6 +52,12 @@ fn clear(w: &mut World) {
     }
 }
 pub fn run() -> Result<()> {
+    render_check(false)
+}
+pub fn rest() -> Result<()> {
+    render_check(true)
+}
+fn render_check(check_rest: bool) -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     for mode in ["attract", "repel", "flow"] {
         let mut s = Simulation::new(137);
@@ -97,7 +103,14 @@ pub fn run() -> Result<()> {
             }])?;
         } else {
             s.physics.fields.replace(vec![RadialSource {
-                position: [350.0, 130.0],
+                position: [
+                    350.0,
+                    if check_rest && mode == "repel" {
+                        -60.0
+                    } else {
+                        130.0
+                    },
+                ],
                 strength: if mode == "attract" { 600.0 } else { -600.0 },
                 ..radial(1, 1)
             }])?;
@@ -140,6 +153,81 @@ pub fn run() -> Result<()> {
             600,
             &after,
         )?;
+        if check_rest {
+            // Different lengths converge at different rates; wait for the actual gate.
+            let mut rest_tick = 960;
+            while rest_tick < 6000 && !s.vegetation.chains.iter().all(FlexibleBody::is_sleeping) {
+                s.vegetation.step_with_forces(
+                    &s.world,
+                    &player,
+                    s.camera,
+                    rest_tick,
+                    0.0,
+                    ForceSources {
+                        fields: &s.physics.fields,
+                        flows: &s.physics.flows,
+                    },
+                );
+                rest_tick += 1;
+            }
+            ensure!(
+                s.vegetation.chains.iter().all(FlexibleBody::is_sleeping),
+                "{mode} chains did not sleep by {rest_tick}"
+            );
+            let frozen = capture::read_frame(&mut gpu, &mut s, [380.0, 250.0])?;
+            let counts: Vec<_> = s
+                .vegetation
+                .chains
+                .iter()
+                .map(|c| (c.field_queries(), c.flow_queries(), c.simulated_steps()))
+                .collect();
+            for tick in rest_tick..rest_tick + 120 {
+                s.vegetation.step_with_forces(
+                    &s.world,
+                    &player,
+                    s.camera,
+                    tick,
+                    0.0,
+                    ForceSources {
+                        fields: &s.physics.fields,
+                        flows: &s.physics.flows,
+                    },
+                );
+            }
+            ensure!(
+                counts
+                    == s.vegetation
+                        .chains
+                        .iter()
+                        .map(|c| (c.field_queries(), c.flow_queries(), c.simulated_steps()))
+                        .collect::<Vec<_>>(),
+                "sleep churn"
+            );
+            ensure!(
+                frozen == capture::read_frame(&mut gpu, &mut s, [380.0, 250.0])?,
+                "sleep changed rendered pixels"
+            );
+            s.vegetation.blast(220.0, 110.0, 70.0);
+            for tick in rest_tick + 120..rest_tick + 150 {
+                s.vegetation.step_with_forces(
+                    &s.world,
+                    &player,
+                    s.camera,
+                    tick,
+                    0.0,
+                    ForceSources {
+                        fields: &s.physics.fields,
+                        flows: &s.physics.flows,
+                    },
+                );
+            }
+            let awake = capture::read_frame(&mut gpu, &mut s, [380.0, 250.0])?;
+            let changed = frozen.iter().zip(&awake).filter(|(a, b)| a != b).count();
+            ensure!(changed > 50, "blast did not visibly wake {mode} vines");
+            println!(
+                "GPU CHAIN REST {mode} PASS: settled tick {rest_tick} · exact frozen frame · zero physics/queries for 120 ticks · blast wake {changed} changed RGB components"
+            );
+        }
         println!(
             "GPU CHAIN {mode} PASS: {changed} changed RGB pixels · fixed roots · finite nodes · lit one-pixel stems/leaves"
         );
@@ -148,6 +236,7 @@ pub fn run() -> Result<()> {
 }
 pub fn bench() -> Result<()> {
     use std::{hint::black_box, time::Instant};
+    let reference = std::env::args().any(|a| a == "--reference-chain-rest");
     let mut w = World::new(137);
     clear(&mut w);
     w.set(100, 59, 2);
@@ -171,46 +260,76 @@ pub fn bench() -> Result<()> {
             for _ in 0..128 {
                 v.chains.push(FlexibleBody::vine(100.0, 60.0, 16));
             }
+            let step = |v: &mut Vegetation, tick: u64| {
+                let sources = ForceSources {
+                    fields: &fields,
+                    flows: &flows,
+                };
+                if reference {
+                    v.step_reference(
+                        &w,
+                        &player,
+                        [0.0; 2],
+                        tick,
+                        if active { 15.0 } else { 0.0 },
+                        sources,
+                    );
+                } else {
+                    v.step_with_forces(
+                        &w,
+                        &player,
+                        [0.0; 2],
+                        tick,
+                        if active { 15.0 } else { 0.0 },
+                        sources,
+                    );
+                }
+            };
             let warm = if active { 120 } else { 1800 };
             for tick in 0..warm {
-                v.step_with_forces(
-                    &w,
-                    &player,
-                    [0.0; 2],
-                    tick,
-                    if active { 15.0 } else { 0.0 },
-                    ForceSources {
-                        fields: &fields,
-                        flows: &flows,
-                    },
-                );
+                step(&mut v, tick);
             }
             let counts = |v: &Vegetation| {
                 v.chains
                     .iter()
-                    .map(|c| (c.field_queries(), c.flow_queries()))
-                    .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
+                    .map(|c| {
+                        (
+                            c.field_queries(),
+                            c.flow_queries(),
+                            c.simulated_steps(),
+                            c.sleeping_steps(),
+                        )
+                    })
+                    .fold((0, 0, 0, 0), |(a, b, e, f), (c, d, g, h)| {
+                        (a + c, b + d, e + g, f + h)
+                    })
             };
             let before = counts(&v);
             let mut times = Vec::with_capacity(300);
             for tick in warm..warm + 300 {
                 let start = Instant::now();
-                v.step_with_forces(
-                    black_box(&w),
-                    black_box(&player),
-                    [0.0; 2],
-                    tick,
-                    if active { 15.0 } else { 0.0 },
-                    ForceSources {
-                        fields: &fields,
-                        flows: &flows,
-                    },
-                );
+                step(black_box(&mut v), black_box(tick));
                 black_box(&v);
                 times.push(start.elapsed().as_secs_f64() * 1000.0);
             }
             let after = counts(&v);
             ensure!(v.valid(), "benchmark invalid chain");
+            if !reference && !active {
+                ensure!(
+                    after.0 == before.0 && after.1 == before.1 && after.2 == before.2,
+                    "calm physics did not stop"
+                );
+            }
+            if reference || active {
+                ensure!(after.3 == before.3, "reference/wind unexpectedly slept");
+            }
+            println!(
+                "reference={reference} sleeping={} simulated={} skipped={}",
+                v.chains.iter().filter(|c| c.is_sleeping()).count(),
+                after.2 - before.2,
+                after.3 - before.3
+            );
+
             times.sort_by(f64::total_cmp);
             let max_link = v
                 .chains

@@ -54,6 +54,42 @@ impl Node {
             .chain(self.previous)
             .all(|v| v.is_finite() && v.abs() <= 1e6)
     }
+    /// Inelastic point contact: remove normal motion, keep tangential sliding.
+    pub fn sweep_slide(
+        &mut self,
+        origin: [f32; 2],
+        skin: f32,
+        mut solid: impl FnMut([i32; 2]) -> bool,
+    ) {
+        let mut from = origin;
+        for _ in 0..2 {
+            let Some(hit) = super::grid_traversal::trace(from, self.position, &mut solid) else {
+                return;
+            };
+            if hit.normal == [0.0; 2] {
+                self.position = origin;
+                self.previous = origin;
+                return;
+            }
+            let contact = std::array::from_fn(|a| hit.point[a] + hit.normal[a] * skin);
+            if solid(contact.map(|v| v.floor() as i32)) {
+                self.position = origin;
+                self.previous = origin;
+                return;
+            }
+            for (a, &normal) in hit.normal.iter().enumerate() {
+                if normal != 0.0 {
+                    self.position[a] = contact[a];
+                    self.previous[a] = contact[a];
+                }
+            }
+            from = contact;
+        }
+        if super::grid_traversal::trace(from, self.position, &mut solid).is_some() {
+            self.position = from;
+            self.previous = from;
+        }
+    }
 }
 #[derive(Clone, Copy, Default)]
 pub struct NodeForcing {

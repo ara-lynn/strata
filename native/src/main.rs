@@ -1419,6 +1419,9 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--spark-test") {
         return spark_checks::run();
     }
+    if std::env::args().any(|a| a == "--chain-rest-test") {
+        return chain_checks::rest();
+    }
     if std::env::args().any(|a| a == "--chain-force-test") {
         return chain_checks::run();
     }

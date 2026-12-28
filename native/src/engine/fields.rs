@@ -78,6 +78,7 @@ pub struct Fields {
     compiled: Vec<RadialSource>,
     index: super::field_index::FieldIndex,
     revision: u64,
+    content_stamp: u64,
     acceleration_channel: bool,
     magnetic_channel: bool,
 }
@@ -131,6 +132,11 @@ impl Fields {
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// Portable cache context, compiled on edits; not a security fingerprint.
+    pub fn content_stamp(&self) -> u64 {
+        self.content_stamp
+    }
+
     /// Validation/index construction precedes publication. Failure keeps the old registry.
     pub fn replace(&mut self, mut sources: Vec<RadialSource>) -> Result<()> {
         ensure!(sources.len() <= MAX_SOURCES, "too many field sources");
@@ -173,6 +179,23 @@ impl Fields {
             self.magnetic_channel = sources
                 .iter()
                 .any(|s| s.channel == Channel::Magnetic && s.strength != 0.0);
+            self.content_stamp = if sources.is_empty() {
+                0
+            } else {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                sources.len().hash(&mut h);
+                for s in &sources {
+                    s.id.hash(&mut h);
+                    s.position.map(f32::to_bits).hash(&mut h);
+                    s.radius.to_bits().hash(&mut h);
+                    s.core_radius.to_bits().hash(&mut h);
+                    s.strength.to_bits().hash(&mut h);
+                    (s.channel as u8).hash(&mut h);
+                    s.owner.hash(&mut h);
+                }
+                h.finish()
+            };
             self.sources = sources;
             self.compiled = compiled;
             self.index = index;
