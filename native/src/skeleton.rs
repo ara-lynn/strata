@@ -21,6 +21,20 @@ struct Skin {
     ids: [usize; 2],
     weight: f32,
 }
+#[derive(Clone, Default)]
+struct FlowState {
+    active: bool,
+    previous: Vec<[f32; 2]>,
+    loads: Vec<crate::engine::joint_loads::JointLoad>,
+    torque: Vec<f32>,
+    force: Vec<[f32; 2]>,
+    last_tick: Option<u64>,
+    source_revision: u64,
+    pose_revision: u64,
+    body_pose: [f32; 3],
+    zero_velocity: bool,
+    queries: u64,
+}
 #[derive(Clone)]
 pub struct RestCollider {
     pub handle: ColliderHandle,
@@ -30,6 +44,18 @@ pub struct RestCollider {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Skeleton {
+    #[serde(skip)]
+    flow: FlowState,
+    #[serde(skip)]
+    flow_mass: Vec<f32>,
+    #[serde(skip)]
+    flow_resistance: Vec<f32>,
+    #[serde(skip)]
+    pose_revision: u64,
+    #[serde(skip)]
+    torque_scratch: Vec<f32>,
+    #[serde(skip)]
+    touching_scratch: Vec<bool>,
     pub bones: Vec<Bone>,
     #[serde(skip)]
     pub grid: Vec<[f32; 2]>,
@@ -241,6 +267,9 @@ impl Skeleton {
             .map_or(0, |(i, _)| i)
     }
     pub fn bind(&mut self, r: &Raster) {
+        self.flow = Default::default();
+        self.flow_mass = vec![0.0; self.bones.len()];
+        self.flow_resistance = vec![0.0; self.bones.len()];
         self.size = [r.width as f32, r.height as f32];
         self.dims = [r.width.div_ceil(4) + 1, r.height.div_ceil(4) + 1];
         self.skin.clear();
@@ -292,6 +321,14 @@ impl Skeleton {
             let skin = &self.skin[(i / r.width / 4) * self.dims[0] + (i % r.width / 4)];
             self.bones[skin.ids[0]].mass += mass * skin.weight;
             self.bones[skin.ids[1]].mass += mass * (1.0 - skin.weight);
+            let drag = crate::catalog::get()
+                .material_profile(mat)
+                .flow_response
+                .linear_drag;
+            for (bone, weight) in [(skin.ids[0], skin.weight), (skin.ids[1], 1.0 - skin.weight)] {
+                self.flow_mass[bone] += mass * weight;
+                self.flow_resistance[bone] += mass * weight * drag;
+            }
         }
         if self.folds.len() != self.skin.len()
             || !self.fold_axis.iter().all(|v| v.is_finite())
@@ -321,6 +358,7 @@ impl Skeleton {
         transforms
     }
     pub fn pose(&mut self) {
+        self.pose_revision = self.pose_revision.wrapping_add(1);
         self.fold_stamp = None;
         self.fold_settled = false;
         let t = self.transforms(1.0);
@@ -483,8 +521,117 @@ impl Skeleton {
             false
         }
     }
+    /// Cached material coupling; leaf edits never require rebinding the entire skin.
+    pub fn material_changed(&mut self, width: usize, index: usize, from: u8, to: u8) {
+        let mass = |mat| match mat {
+            8 | 15 => 18.0 / 256.0,
+            14 => 0.001,
+            _ => 0.0,
+        };
+        let delta_mass = mass(to) - mass(from);
+        let delta_drag = mass(to)
+            * crate::catalog::get()
+                .material_profile(to)
+                .flow_response
+                .linear_drag
+            - mass(from)
+                * crate::catalog::get()
+                    .material_profile(from)
+                    .flow_response
+                    .linear_drag;
+        let Some(skin) = self
+            .skin
+            .get((index / width / 4) * self.dims[0] + (index % width / 4))
+        else {
+            return;
+        };
+        for (bone, weight) in [(skin.ids[0], skin.weight), (skin.ids[1], 1.0 - skin.weight)] {
+            self.flow_mass[bone] = (self.flow_mass[bone] + delta_mass * weight).max(0.0);
+            self.flow_resistance[bone] =
+                (self.flow_resistance[bone] + delta_drag * weight).max(0.0);
+        }
+        self.flow.last_tick = None;
+    }
+    pub fn flow_active(&self) -> bool {
+        self.flow.active
+    }
+    pub fn flow_queries(&self) -> u64 {
+        self.flow.queries
+    }
+    pub fn prepare_flow(
+        &mut self,
+        flows: &crate::engine::flows::Flows,
+        pose: Pose,
+        owner: u32,
+        tick: u64,
+    ) {
+        let centre = pose.translation * PX;
+        let radius = self.size[0].hypot(self.size[1]) * 0.5 + self.extent;
+        if flows.is_empty() || !flows.intersects_circle([centre.x, centre.y], radius, Some(owner)) {
+            self.flow.active = false;
+            self.flow.last_tick = None;
+            return;
+        }
+        let body_pose = [centre.x, centre.y, pose.rotation.angle()];
+        if self.flow.active
+            && self.flow.zero_velocity
+            && self.flow.source_revision == flows.revision()
+            && self.flow.pose_revision == self.pose_revision
+            && self.flow.body_pose == body_pose
+            && self.flow.last_tick == tick.checked_sub(1)
+        {
+            self.flow.last_tick = Some(tick);
+            return;
+        }
+        let count = self.bones.len();
+        self.flow.loads.resize(count, Default::default());
+        self.flow.torque.resize(count, 0.0);
+        self.flow.force.resize(count, [0.0; 2]);
+        self.flow.previous.resize(count, [0.0; 2]);
+        let consecutive = self.flow.active && self.flow.last_tick == tick.checked_sub(1);
+        self.flow.zero_velocity = true;
+        for i in 0..count {
+            let b = &self.bones[i];
+            let point = self.bend(b.b);
+            let anchor = self.bend(b.a);
+            let world = pose.transform_point(Vector::from(point) / PX) * PX;
+            let world = [world.x, world.y];
+            let v = if consecutive {
+                std::array::from_fn(|a| (world[a] - self.flow.previous[i][a]) * 60.0)
+            } else {
+                [0.0; 2]
+            };
+            self.flow.zero_velocity &= v == [0.0; 2];
+            self.flow.previous[i] = world;
+            let mass = self.flow_mass.get(i).copied().unwrap_or(0.0);
+            let resistance = self.flow_resistance.get(i).copied().unwrap_or(0.0);
+            let mut force = Vector::ZERO;
+            if i > 0 && mass > 0.0 && resistance > 0.0 {
+                let sample = flows.sample(world, Some(owner));
+                self.flow.queries = self.flow.queries.wrapping_add(1);
+                let length = (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]).max(1.0);
+                let geometry = 0.5 * (length.recip() + (2.0 * b.radius).max(1.0).recip());
+                let delta = sample.delta_velocity(v, resistance * geometry / (mass * 60.0));
+                // Convert physical load into the legacy angular-spring units,
+                // using the same scale as the existing gravity adapter.
+                force = pose.rotation.inverse() * Vector::from(delta) * (mass * 60.0 * 0.001875);
+            }
+            self.flow.loads[i] = crate::engine::joint_loads::JointLoad {
+                parent: b.parent,
+                anchor,
+                point,
+                force: [force.x, force.y],
+            };
+        }
+        self.flow.active = true;
+        self.flow.source_revision = flows.revision();
+        self.flow.pose_revision = self.pose_revision;
+        self.flow.body_pose = body_pose;
+        self.flow.last_tick = Some(tick);
+    }
     pub fn step(&mut self, wind: [f32; 2], gravity: [f32; 2], loads: &[[f32; 2]], shake: f32) {
-        let mut torque = vec![0.0; self.bones.len()];
+        self.torque_scratch.resize(self.bones.len(), 0.0);
+        self.torque_scratch.fill(0.0);
         self.load_filter.resize(self.bones.len(), [0.0; 2]);
         // Contact impulses fluctuate as the solver switches individual wood pixels.
         // Treat them as a sustained load, not a new kick every frame.
@@ -497,7 +644,8 @@ impl Skeleton {
                 }
             }
         }
-        let mut touching = vec![false; self.bones.len()];
+        self.touching_scratch.resize(self.bones.len(), false);
+        self.touching_scratch.fill(false);
         // Each external force propagates through all of its parent joints.
         for (i, b) in self.bones.iter().enumerate().skip(1) {
             let length = (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
@@ -512,15 +660,29 @@ impl Skeleton {
             let mut id = i;
             while id != NONE && id != 0 {
                 let lever = sub(b.b, self.bones[id].a);
-                torque[id] += (lever[0] * force[1] - lever[1] * force[0]) * 0.016;
-                touching[id] |= self.load_filter[i][0].hypot(self.load_filter[i][1]) > 0.01;
+                self.torque_scratch[id] += (lever[0] * force[1] - lever[1] * force[0]) * 0.016;
+                self.touching_scratch[id] |=
+                    self.load_filter[i][0].hypot(self.load_filter[i][1]) > 0.01;
                 id = self.bones[id].parent;
             }
         }
+        if self.flow.active {
+            crate::engine::joint_loads::reduce(
+                &self.flow.loads,
+                &mut self.flow.torque,
+                &mut self.flow.force,
+            );
+            for (t, f) in self.torque_scratch.iter_mut().zip(&self.flow.torque) {
+                *t += f * 0.016;
+            }
+        }
+        let mut changed = false;
         for (i, b) in self.bones.iter_mut().enumerate().skip(1) {
+            let before = b.angle;
             let stiffness = 65.0 + b.radius.powi(3) * 45.0;
-            let force = torque[i].clamp(-45.0, 45.0) + shake * ((i as f32 * 1.73).sin()) * 200.0;
-            let damping = 2.0 * stiffness.sqrt() * if touching[i] { 2.0 } else { 0.8 };
+            let force = self.torque_scratch[i].clamp(-45.0, 45.0)
+                + shake * ((i as f32 * 1.73).sin()) * 200.0;
+            let damping = 2.0 * stiffness.sqrt() * if self.touching_scratch[i] { 2.0 } else { 0.8 };
             // Implicit damped spring: the previous explicit kick/pose feedback
             // could add energy whenever two deforming collider sets touched.
             let dt = 1.0 / 240.0;
@@ -537,9 +699,12 @@ impl Skeleton {
                     b.velocity = 0.0;
                 }
             }
+            changed |= b.angle != before;
         }
         self.shed_cooldown = self.shed_cooldown.saturating_sub(1);
-        self.pose();
+        if changed {
+            self.pose();
+        }
     }
     pub fn update_colliders(&self, scene: &mut PhysicsWorld) {
         for c in &self.colliders {

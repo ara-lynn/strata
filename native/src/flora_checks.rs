@@ -7,6 +7,82 @@ use strata_native::{
     simulation::Simulation,
     vegetation::{TreeShape, tree_raster_variant},
 };
+/// Independent of the older inherited-bend diagnostic.
+pub fn local_flow() -> Result<()> {
+    let mut gpu = pollster::block_on(Renderer::new(None))?;
+    let mut s = Simulation::new(137);
+    s.physics = Physics::new(30.0, 261.0);
+    s.camera = [0.0; 2];
+    s.free_camera = true;
+    s.night = false;
+    s.weather.enabled = false;
+    s.map_metadata.far_plan.generated = true;
+    s.map_metadata.far_plan.ground = Some(Default::default());
+    for cy in 0..3 {
+        for cx in 0..4 {
+            let mut c = s.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.background.fill(0);
+            c.anchors.fill(0);
+            c.water.fill(0.0);
+            s.world.chunks.insert((cx, cy), c);
+        }
+    }
+    for x in 0..512 {
+        for y in 280..300 {
+            s.world.set(x, y, 10);
+        }
+    }
+    let r = tree_raster_variant(170, 280, 170, 137, TreeShape::Forked, false);
+    s.physics.make_tree(r, [170.0, 280.0], false).unwrap();
+    let r = strata_native::vegetation::shrub_raster(285, 280, 65, 173);
+    s.physics.make_tree(r, [285.0, 280.0], true).unwrap();
+    for tick in 0..600 {
+        s.physics.step_skeletons([0.0; 2], tick, 0.0, &[]);
+    }
+    let before = capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
+    s.physics
+        .flows
+        .replace(vec![strata_native::engine::flows::FlowSource {
+            id: 1,
+            position: [210.0, 180.0],
+            radius: 250.0,
+            velocity: [700.0, 0.0],
+            influence: 1.0,
+            owner: None,
+        }])?;
+    for tick in 600..1000 {
+        s.physics.step_skeletons([0.0; 2], tick, 0.0, &[]);
+    }
+    let after = capture::read_frame(&mut gpu, &mut s, [380.0, 100.0])?;
+    let changed = before
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<3>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    ensure!(
+        changed > 100,
+        "local flow did not visibly deform the tree and shrub: {changed}"
+    );
+    ensure!(
+        s.physics.props.iter().all(|p| p
+            .skeleton
+            .as_ref()
+            .unwrap()
+            .bones
+            .iter()
+            .all(|b| b.angle.is_finite() && b.angle.abs() <= 0.16)),
+        "unbounded joint angle"
+    );
+    capture::write_ppm("/tmp/strata-local-flow-before.ppm", 800, 600, &before)?;
+    capture::write_ppm("/tmp/strata-local-flow-after.ppm", 800, 600, &after)?;
+    println!(
+        "GPU SKELETON FLOW PASS: {changed} changed pixels · rooted tree and foreground shrub · bounded hierarchy · rendered skin"
+    );
+    Ok(())
+}
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     let mut s = Simulation::new(137);

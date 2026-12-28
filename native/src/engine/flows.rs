@@ -151,4 +151,15 @@ impl Flows {
             FlowSample::default()
         }
     }
+    /// Conservative object-level rejection before sampling its joints. No allocation.
+    pub fn intersects_circle(&self, p: [f32; 2], radius: f32, target: Option<u32>) -> bool {
+        self.sources.iter().any(|k| {
+            if k.influence == 0.0 || (k.owner.is_some() && k.owner == target) {
+                return false;
+            }
+            let dx = p[0] - k.position[0];
+            let dy = p[1] - k.position[1];
+            dx * dx + dy * dy <= (radius + k.radius) * (radius + k.radius)
+        })
+    }
 }

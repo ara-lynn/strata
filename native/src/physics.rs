@@ -766,6 +766,14 @@ impl Physics {
                     let leaf_color = r.colors.get(i).copied().unwrap_or(0);
                     let covered = r.cells[i] == 15;
                     let old = crate::catalog::get().material(r.cells[i]);
+                    if let Some(rig) = &mut p.skeleton {
+                        rig.material_changed(
+                            r.width,
+                            i,
+                            r.cells[i],
+                            if r.cells[i] == 15 { 8 } else { 0 },
+                        );
+                    }
                     p.field_composition.add_profile(
                         -f64::from(old.density),
                         crate::catalog::get().material_profile(r.cells[i]),
@@ -1083,6 +1091,9 @@ impl Physics {
                     if x >= 0 && y >= 0 && (x as usize) < r.width && (y as usize) < r.height {
                         let i = y as usize * r.width + x as usize;
                         if r.cells[i] == 14 {
+                            if let Some(rig) = &mut p.skeleton {
+                                rig.material_changed(r.width, i, 14, 0);
+                            }
                             let m = crate::catalog::get().material(14);
                             p.field_composition.add_profile(
                                 -f64::from(m.density),
@@ -1591,6 +1602,7 @@ impl Physics {
                 rig.fold_against(&self.scene, p.handle, self.player, stamp);
                 continue;
             }
+            rig.prepare_flow(&self.flows, *body.position(), p.id, tick);
             let local_wind = inv
                 * Vector::new(
                     wind * (1.0 + (tick as f32 * 0.031 + p.id as f32).sin() * 0.45),
@@ -1638,7 +1650,11 @@ impl Physics {
                 hash.wrapping_add(id.wrapping_mul(0x9e3779b97f4a7c15))
             }) ^ peers.len() as u64;
             if rig.rest_contacts(
-                quiet && !peers.is_empty() && wind.abs() < 0.1 && shake.abs() < 0.0001,
+                quiet
+                    && !peers.is_empty()
+                    && wind.abs() < 0.1
+                    && shake.abs() < 0.0001
+                    && !rig.flow_active(),
                 signature,
             ) {
                 continue;
