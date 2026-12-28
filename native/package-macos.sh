@@ -25,9 +25,13 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+mkdir -p "$bundle/Contents/Resources/games"
+cp -R ../games/strata "$bundle/Contents/Resources/games/"
 mkdir -p "$bundle/Contents/Resources/config"
-cp config/materials.json config/objects.json "$bundle/Contents/Resources/config/"
+cp ../games/strata/catalog/materials.json ../games/strata/catalog/objects.json "$bundle/Contents/Resources/config/"
+mkdir -p "$bundle/Contents/Resources/tools"
+cp tools/import-atlas.mjs tools/import-guide.mjs "$bundle/Contents/Resources/tools/"
 mkdir -p "$bundle/Contents/Resources/Licenses"
-cp assets/Cantarell-LICENSE.txt "$bundle/Contents/Resources/Licenses/Cantarell.txt"
+cp ../engine-data/ui/Cantarell-LICENSE.txt "$bundle/Contents/Resources/Licenses/Cantarell.txt"
 codesign --force --sign - "$bundle"
 echo "$bundle"

@@ -18,36 +18,19 @@ impl Weapon {
         Self::Pickaxe,
         Self::Dynamite,
     ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Launcher => "Ракетница",
-            Self::Grenade => "Граната",
-            Self::MachineGun => "Автомат",
-            Self::Flamethrower => "Огнемёт",
-            Self::Shovel => "Лопата",
-            Self::Pickaxe => "Кирка",
-            Self::Dynamite => "Динамит",
-        }
+    pub fn name(self) -> String {
+        crate::game_data::live().weapons[self as usize].name.clone()
     }
     pub fn cooldown(self) -> f32 {
-        match self {
-            Self::Launcher => 0.65,
-            Self::Grenade => 0.7,
-            Self::MachineGun => 0.085,
-            Self::Flamethrower => 0.016,
-            Self::Shovel => 0.22,
-            Self::Pickaxe => 0.3,
-            Self::Dynamite => 0.45,
-        }
+        crate::game_data::live().weapons[self as usize].cooldown
     }
     pub fn blast_radius(self) -> f32 {
-        match self {
-            Self::Grenade => 32.0,
-            Self::Dynamite => 48.0,
-            Self::Launcher => 20.0,
-            Self::MachineGun => 2.6,
-            _ => 0.0,
-        }
+        crate::game_data::live().weapons[self as usize].blast_radius
+    }
+    pub fn projectile(self) -> (f32, f32) {
+        let data = crate::game_data::live();
+        let w = &data.weapons[self as usize];
+        (w.projectile_speed, w.projectile_lifetime)
     }
     pub fn cycle(self, delta: i32) -> Self {
         let index = Self::ALL.iter().position(|&x| x == self).unwrap() as i32;

@@ -27,45 +27,83 @@ struct Column {
     layers: Vec<(f64, f64)>,
     ceilings: Vec<f64>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Terrain {
     pub seed: u32,
     n: Noise,
     d: Noise,
     version: u32,
+    surface_profile: &'static crate::game_data::SurfaceDef,
+    surface_heights: std::sync::Arc<[i32]>,
 }
 impl Terrain {
     pub fn new(seed: u32) -> Self {
-        Self {
+        Self::configured(
+            seed,
+            GENERATOR_VERSION,
+            &crate::game_data::initial().world.surface,
+        )
+    }
+    fn configured(
+        seed: u32,
+        version: u32,
+        surface_profile: &'static crate::game_data::SurfaceDef,
+    ) -> Self {
+        let mut terrain = Self {
             seed,
             n: Noise(seed),
             d: Noise(seed ^ 0x51f15e),
-            version: GENERATOR_VERSION,
-        }
+            version,
+            surface_profile,
+            surface_heights: std::sync::Arc::from([]),
+        };
+        terrain.surface_heights = (0..WIDTH).map(|x| terrain.calculate_surface(x)).collect();
+        terrain
     }
     pub fn with_version(seed: u32, version: u32) -> Option<Self> {
-        matches!(version, 2 | 3 | GENERATOR_VERSION).then_some(Self {
-            version,
-            ..Self::new(seed)
+        matches!(version, 2 | 3 | GENERATOR_VERSION).then(|| {
+            Self::configured(
+                seed,
+                version,
+                if version < 4 {
+                    crate::game_data::legacy_surface()
+                } else {
+                    &crate::game_data::initial().world.surface
+                },
+            )
         })
     }
-    pub fn surface(self, x: i32) -> i32 {
+    pub fn surface(&self, x: i32) -> i32 {
+        if let Some(value) = self.surface_heights.get(x as usize) {
+            *value
+        } else {
+            self.calculate_surface(x)
+        }
+    }
+    fn calculate_surface(&self, x: i32) -> i32 {
         let x = x as f64;
-        let biome = self.n.sample(x * 0.0009, 81.0);
+        let p = self.surface_profile;
+        let biome = self.n.sample(x * p.biome_scale, 81.0);
         let forest = || {
-            156.0
+            p.base_height
                 + SKY as f64
-                + self.n.fbm(x * 0.0018, 5.0, 2) * 15.0
-                + self.n.sample(x * 0.006, 19.0) * 3.0
-                + self.d.sample(x * 0.035, 13.0) * 0.65
+                + self.n.fbm(x * p.forest_fbm.scale, p.forest_fbm.y, 2) * p.forest_fbm.amplitude
+                + self.n.sample(x * p.forest_detail.scale, p.forest_detail.y)
+                    * p.forest_detail.amplitude
+                + self.d.sample(x * p.forest_micro.scale, p.forest_micro.y)
+                    * p.forest_micro.amplitude
         };
-        let clearing = || 156.0 + SKY as f64 + self.n.sample(x * 0.003, 8.0) * 3.0;
+        let clearing = || {
+            p.base_height
+                + SKY as f64
+                + self.n.sample(x * p.clearing.scale, p.clearing.y) * p.clearing.amplitude
+        };
         let y = if self.version == 2 {
             if biome > -0.12 { forest() } else { clearing() }
         } else {
             // A hard biome switch moved every geological horizon at once.
             // Blend before quantisation, independent of chunk coordinates.
-            let t = ((biome + 0.20) / 0.16).clamp(0.0, 1.0);
+            let t = ((biome - p.blend_start) / p.blend_width).clamp(0.0, 1.0);
             if t == 0.0 {
                 clearing()
             } else if t == 1.0 {
@@ -77,7 +115,10 @@ impl Terrain {
         };
         y.floor() as i32
     }
-    fn column(self, x: i32) -> Column {
+    pub fn surface_profile(&self) -> crate::game_data::SurfaceDef {
+        *self.surface_profile
+    }
+    fn column(&self, x: i32) -> Column {
         let s = self.surface(x);
         let x = x as f64;
         let n = self.n;
@@ -124,7 +165,7 @@ impl Terrain {
             ceilings,
         }
     }
-    fn material(self, x: i32, y: i32, c: &Column) -> u8 {
+    fn material(&self, x: i32, y: i32, c: &Column) -> u8 {
         if y < c.s {
             return 0;
         }
@@ -147,7 +188,7 @@ impl Terrain {
             2
         }
     }
-    fn cave(self, x: i32, y: i32, c: &Column) -> bool {
+    fn cave(&self, x: i32, y: i32, c: &Column) -> bool {
         let depth = y - c.s;
         if depth < 22 || y >= HEIGHT - 24 {
             return false;
@@ -176,7 +217,7 @@ impl Terrain {
         }
         false
     }
-    fn entrance(self, x: i32, y: i32, s: i32) -> bool {
+    fn entrance(&self, x: i32, y: i32, s: i32) -> bool {
         for centre in [
             560,
             (WIDTH as f64 * 0.18).floor() as i32,
@@ -196,10 +237,10 @@ impl Terrain {
         }
         false
     }
-    pub fn generate(self, cx: i32, cy: i32) -> Chunk {
+    pub fn generate(&self, cx: i32, cy: i32) -> Chunk {
         self.generate_at(cx * CHUNK, cy * CHUNK)
     }
-    fn generate_at(self, ox: i32, oy: i32) -> Chunk {
+    fn generate_at(&self, ox: i32, oy: i32) -> Chunk {
         let mut out = Chunk {
             may_have_lava: false,
             cells: vec![0; AREA],

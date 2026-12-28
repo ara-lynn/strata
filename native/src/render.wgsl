@@ -593,13 +593,12 @@ if !tile_reference{break;}}}
     // before foreground bodies, building facades and atmospheric fire.
     for(var n=0u;n<u32(p.enemy_info.x);n++) {
         let e=p.enemies[n];let kind=min(7u,u32(e.data.z));
-        let sizes=array<vec2<i32>,8>(vec2<i32>(20,28),vec2<i32>(28,40),vec2<i32>(22,14),vec2<i32>(28,40),vec2<i32>(16,16),vec2<i32>(32,20),vec2<i32>(18,18),vec2<i32>(24,18));
-        let heights=array<i32,8>(21,32,8,30,9,12,6,6);let bases=array<u32,8>(0u,15680u,47040u,55664u,87024u,94192u,112112u,121184u);
-        let size=sizes[kind];var q=vec2<i32>(world-floor(e.data.xy))+vec2<i32>(size.x/2,size.y-heights[kind]);
+        let sprite_layout=catalog_actor_geometry[kind+1u];let size=vec2<i32>(sprite_layout.xy);
+        var q=vec2<i32>(world-floor(e.data.xy))+vec2<i32>(catalog_actor_body[kind+1u].zw);
         if any(q<vec2<i32>(0))||any(q>=size){continue;}
-        let code=u32(e.data.w);let frame=code&31u;if frame>=28u{continue;}
+        let code=u32(e.data.w);let frame=code&31u;if frame>=sprite_layout.z{continue;}
         if (code&32u)!=0u{q.x=size.x-1-q.x;}
-        let rgba=actor_atlas[u32(p.actor.y)*56u+bases[kind]+frame*u32(size.x*size.y)+u32(q.y*size.x+q.x)];
+        let rgba=actor_atlas[sprite_layout.w+frame*u32(size.x*size.y)+u32(q.y*size.x+q.x)];
         if (rgba>>24u)==0u{continue;}
         var tint=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;
         tint=mix(tint,vec3<f32>(0.65,0.15,0.025),e.motion.y*0.32);
@@ -608,10 +607,11 @@ if !tile_reference{break;}}}
         color=mix(color,tint*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),alpha);
         emission*=1.0-alpha;blocked=blocked||alpha>0.5;
     }
-    let actor_pixel=vec2<i32>(world-floor(p.player.xy)+vec2<f32>(10,5));
-    if all(actor_pixel>=vec2<i32>(0))&&all(actor_pixel<vec2<i32>(20,28)){
+    let guide=catalog_actor_geometry[0];
+    let actor_pixel=vec2<i32>(world-floor(p.player.xy)+catalog_actor_body[0].zw);
+    if all(actor_pixel>=vec2<i32>(0))&&all(actor_pixel<vec2<i32>(guide.xy)){
       let frame=u32(p.actor.x);let row=select(0u,1u,p.actor.w<0.0);
-      let rgba=actor_atlas[(u32(actor_pixel.y)+row*28u)*u32(p.actor.y)+frame*20u+u32(actor_pixel.x)];
+      let rgba=actor_atlas[(u32(actor_pixel.y)+row*guide.y)*u32(p.actor.y)+frame*guide.x+u32(actor_pixel.x)];
       if rgba!=0u{emission=vec3<f32>(0);blocked=true;let body=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;color=body*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15));}
     }
     let hand=p.player.xy+vec2<f32>(0,9);let direction=select(vec2<f32>(sign(p.actor.w),0),normalize(p.aim.xy-hand+vec2<f32>(0.001)),abs(p.actor.w)>1.5);let swing=select(0.0,sin(p.hud.z/0.2*3.14159)*1.2,p.hud.y==4.0||p.hud.y==5.0);let axis=vec2<f32>(direction.x*cos(swing)-direction.y*sin(swing),direction.x*sin(swing)+direction.y*cos(swing));let weapon_delta=world-hand;let along=dot(weapon_delta,axis);let across=dot(weapon_delta,vec2<f32>(-axis.y,axis.x));

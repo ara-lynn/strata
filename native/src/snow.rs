@@ -14,7 +14,10 @@ pub const MAX_FLAKES: usize = 4096;
 pub const START: i32 = 768;
 pub const END: i32 = 1536;
 pub fn region(x: i32) -> bool {
-    (START..END).contains(&x)
+    {
+        let r = crate::game_data::initial().world.snow_region;
+        (r[0]..r[1]).contains(&x)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Flake {

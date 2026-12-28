@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "weapons": [
+    {
+      "id": "Launcher",
+      "name": "Ракетница",
+      "cooldown": 0.65,
+      "blast_radius": 20,
+      "projectile_speed": 210,
+      "projectile_lifetime": 4
+    },
+    {
+      "id": "Grenade",
+      "name": "Граната",
+      "cooldown": 0.7,
+      "blast_radius": 32,
+      "projectile_speed": 125,
+      "projectile_lifetime": 2
+    },
+    {
+      "id": "MachineGun",
+      "name": "Автомат",
+      "cooldown": 0.085,
+      "blast_radius": 2.6,
+      "projectile_speed": 460,
+      "projectile_lifetime": 4
+    },
+    {
+      "id": "Flamethrower",
+      "name": "Огнемёт",
+      "cooldown": 0.016,
+      "blast_radius": 0,
+      "projectile_speed": 0,
+      "projectile_lifetime": 0
+    },
+    {
+      "id": "Shovel",
+      "name": "Лопата",
+      "cooldown": 0.22,
+      "blast_radius": 0,
+      "projectile_speed": 0,
+      "projectile_lifetime": 0
+    },
+    {
+      "id": "Pickaxe",
+      "name": "Кирка",
+      "cooldown": 0.3,
+      "blast_radius": 0,
+      "projectile_speed": 0,
+      "projectile_lifetime": 0
+    },
+    {
+      "id": "Dynamite",
+      "name": "Динамит",
+      "cooldown": 0.45,
+      "blast_radius": 48,
+      "projectile_speed": 0,
+      "projectile_lifetime": 0
+    }
+  ]
+}

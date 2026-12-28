@@ -2,3 +2,5 @@
 pub mod cell_contacts;
 pub mod region_cache;
 pub mod terrain_mesh;
+
+pub mod fs_events;

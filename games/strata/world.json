@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "generator": "strata_v4",
+  "default_seed": 137,
+  "spawn_x": 43,
+  "snow_region": [
+    768,
+    1536
+  ],
+  "starter_objects": [
+    {
+      "kind": "Crate",
+      "x": 92
+    },
+    {
+      "kind": "Rock",
+      "x": 145
+    },
+    {
+      "kind": "Beam",
+      "x": 210
+    }
+  ],
+  "surface": {
+    "base_height": 156.0,
+    "biome_scale": 0.0009,
+    "blend_start": -0.2,
+    "blend_width": 0.16,
+    "forest_fbm": {
+      "scale": 0.0018,
+      "y": 5.0,
+      "amplitude": 15.0
+    },
+    "forest_detail": {
+      "scale": 0.006,
+      "y": 19.0,
+      "amplitude": 3.0
+    },
+    "forest_micro": {
+      "scale": 0.035,
+      "y": 13.0,
+      "amplitude": 0.65
+    },
+    "clearing": {
+      "scale": 0.003,
+      "y": 8.0,
+      "amplitude": 3.0
+    }
+  }
+}

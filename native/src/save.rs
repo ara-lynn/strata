@@ -15,6 +15,9 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
+fn legacy_game_id() -> String {
+    "strata".into()
+}
 const MAGIC: &[u8; 12] = b"STRATA-SAVE\0";
 const MAX_FILE: u64 = 512 * 1024 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
@@ -114,6 +117,10 @@ pub(crate) struct SavedChunk {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default = "legacy_game_id")]
+    game_id: String,
+    #[serde(default = "crate::game_data::default_surface")]
+    surface_profile: crate::game_data::SurfaceDef,
     #[serde(default)]
     enemies: crate::kikimora::Kikimoras,
     #[serde(default)]
@@ -216,6 +223,8 @@ impl Snapshot {
             "water checkpoint is not complete"
         );
         let header = Self {
+            game_id: crate::game_data::initial().manifest.id.clone(),
+            surface_profile: s.world.terrain.surface_profile(),
             enemies: s.enemies.clone(),
             insects: s.insects.clone(),
             map_metadata: s.map_metadata.clone(),
@@ -279,14 +288,21 @@ impl Snapshot {
         })
     }
     pub fn restore(mut self) -> Result<Simulation> {
+        ensure!(
+            self.game_id == crate::game_data::initial().manifest.id,
+            "save belongs to a different game: {}",
+            self.game_id
+        );
+        ensure!(
+            self.surface_profile == crate::game_data::initial().world.surface,
+            "world biome profile differs from the save; use its original game package or create a new map"
+        );
         ensure!(self.snow.valid(), "invalid snow state");
         ensure!(self.insects.valid(), "invalid insect state");
         ensure!(self.enemies.valid(), "invalid enemy state");
         self.enemies.clear_runtime();
-        ensure!(
-            crate::terrain::Terrain::with_version(self.seed, self.generator).is_some(),
-            "unsupported terrain generator"
-        );
+        let previous_terrain = crate::terrain::Terrain::with_version(self.seed, self.generator)
+            .context("unsupported terrain generator")?;
         ensure!(
             self.player
                 .into_iter()
@@ -350,9 +366,7 @@ impl Snapshot {
                 collision_revision: [1; 16],
             };
             if self.generator != GENERATOR_VERSION {
-                let old = crate::terrain::Terrain::with_version(self.seed, self.generator)
-                    .unwrap()
-                    .generate(c.key.0, c.key.1);
+                let old = previous_terrain.generate(c.key.0, c.key.1);
                 let new = s.world.terrain.generate(c.key.0, c.key.1);
                 for i in 0..AREA {
                     // Rebase generated cells, never a dug hole, placed material,
@@ -384,7 +398,7 @@ impl Snapshot {
             s.world.restore_chunk(c.key, chunk, self.camera)?;
         }
         if self.generator != GENERATOR_VERSION {
-            let old = crate::terrain::Terrain::with_version(self.seed, self.generator).unwrap();
+            let old = &previous_terrain;
             for root in &mut self.roots {
                 let x = root.x as i32;
                 if (root.y - old.surface(x) as f32).abs() < 0.5
@@ -552,10 +566,15 @@ fn checksum(bytes: &[u8]) -> u32 {
         .fold(2166136261, |h, b| (h ^ *b as u32).wrapping_mul(16777619))
 }
 pub fn default_path() -> PathBuf {
-    dirs::data_dir()
+    let base = dirs::data_dir()
         .map(|dir| dir.join("STRATA"))
-        .unwrap_or_else(|| PathBuf::from("saves"))
-        .join("world.strata")
+        .unwrap_or_else(|| PathBuf::from("saves"));
+    let id = &crate::game_data::initial().manifest.id;
+    if id == "strata" {
+        base.join("world.strata")
+    } else {
+        base.join("games").join(id).join("world.strata")
+    }
 }
 
 pub fn legacy_path() -> PathBuf {

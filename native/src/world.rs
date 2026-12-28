@@ -21,6 +21,7 @@ pub struct World {
 impl World {
     pub fn new(seed: u32) -> Self {
         let terrain = Terrain::new(seed);
+        let worker_terrain = terrain.clone();
         let (tx, rx) = mpsc::channel::<Key>();
         let (result, ready) = mpsc::channel();
         let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -32,7 +33,10 @@ impl World {
                     if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                         break;
                     }
-                    if result.send((key, terrain.generate(key.0, key.1))).is_err() {
+                    if result
+                        .send((key, worker_terrain.generate(key.0, key.1)))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -114,7 +118,7 @@ impl World {
                         _ => {}
                     }
                 }
-                let terrain = self.terrain;
+                let terrain = &self.terrain;
                 self.chunks
                     .entry((cx, cy))
                     .or_insert_with(|| terrain.generate(cx, cy));

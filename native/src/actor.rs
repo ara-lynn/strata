@@ -6,12 +6,7 @@ pub const FRAMES: usize = 26;
 pub const WIDTH: usize = FRAME_WIDTH * FRAMES;
 pub const HEIGHT: usize = FRAME_HEIGHT * 2;
 pub fn atlas() -> Vec<u32> {
-    include_bytes!("../assets/guide.rgba")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
-        .collect()
+    crate::game_data::atlas(0)
 }
 #[derive(Default)]
 pub struct Animation {

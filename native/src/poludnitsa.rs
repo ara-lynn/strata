@@ -6,24 +6,10 @@ pub const FOOT_ADJUST: [u8; 28] = [0; 28];
 pub const ATTACK_DURATION: f32 = 0.75;
 pub const WINDUP: f32 = 0.10;
 pub fn settings() -> crate::kikimora::Settings {
-    crate::kikimora::Settings {
-        health: 70.0,
-        speed: 28.0,
-        notice_radius: 190.0,
-        damage: 16.0,
-        attack_cooldown: 1.5,
-        jump_speed: 150.0,
-        attack_range: 60.0,
-        lunge_speed: 200.0,
-    }
+    crate::game_data::actor_defaults("poludnitsa")
 }
 pub fn atlas() -> Vec<u32> {
-    include_bytes!("../assets/poludnitsa.rgba")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
-        .collect()
+    crate::game_data::atlas(4)
 }
 pub fn blade(position: [f32; 2], right: bool, age: f32) -> Option<[[f32; 2]; 2]> {
     if !(0.16..0.54).contains(&age) {

@@ -5,24 +5,10 @@ pub const FOOT_ADJUST: [u8; 28] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 pub fn atlas() -> Vec<u32> {
-    include_bytes!("../assets/wolf.rgba")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
-        .collect()
+    crate::game_data::atlas(6)
 }
 pub fn settings() -> crate::kikimora::Settings {
-    crate::kikimora::Settings {
-        health: 65.0,
-        speed: 48.0,
-        notice_radius: 180.0,
-        damage: 10.0,
-        attack_cooldown: 1.3,
-        jump_speed: 145.0,
-        attack_range: 50.0,
-        lunge_speed: 190.0,
-    }
+    crate::game_data::actor_defaults("wolf")
 }
 
 use crate::{

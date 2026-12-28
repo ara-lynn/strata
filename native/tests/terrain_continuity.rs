@@ -17,7 +17,7 @@ fn biome_boundaries_and_chunk_seams_have_no_surface_cliffs() {
     assert_eq!(old.surface(317) - old.surface(316), -6);
 }
 
-fn cave_edges(terrain: Terrain, x: i32) -> Vec<i32> {
+fn cave_edges(terrain: &Terrain, x: i32) -> Vec<i32> {
     let surface = terrain.surface(x);
     let mut edges = Vec::new();
     let mut last = 2;
@@ -39,8 +39,8 @@ fn cave_edges(terrain: Terrain, x: i32) -> Vec<i32> {
 fn geological_horizons_do_not_jump_with_biome_switches() {
     let terrain = Terrain::new(137);
     for x in [317, 2094, 8190, 12115] {
-        let a = cave_edges(terrain, x - 1);
-        let b = cave_edges(terrain, x);
+        let a = cave_edges(&terrain, x - 1);
+        let b = cave_edges(&terrain, x);
         assert!(!a.is_empty() && !b.is_empty());
         for &y in a.iter().chain(&b) {
             let other = if a.contains(&y) { &b } else { &a };

@@ -95,7 +95,11 @@ impl App {
     fn open_path(&self) -> PathBuf {
         let path = self.save_destination();
         let legacy = save::legacy_path();
-        if path == save::default_path() && !path.exists() && legacy.is_file() {
+        if strata_native::game_data::initial().manifest.id == "strata"
+            && path == save::default_path()
+            && !path.exists()
+            && legacy.is_file()
+        {
             legacy
         } else {
             path

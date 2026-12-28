@@ -40,7 +40,7 @@ impl FarGround {
                 as i32,
         )
     }
-    fn generate(terrain: Terrain, objects: &[FarObject]) -> Self {
+    fn generate(terrain: &Terrain, objects: &[FarObject]) -> Self {
         let end = (crate::terrain::WIDTH as f32 * PARALLAX) as i32;
         let mut xs: Vec<_> = (0..=end).step_by(8).chain(std::iter::once(end)).collect();
         // Explicit root knots guarantee contact even between the regular samples.
@@ -83,7 +83,8 @@ pub struct FarPlan {
     pub objects: Vec<FarObject>,
 }
 impl FarPlan {
-    pub fn ensure(&mut self, terrain: Terrain) {
+    pub fn ensure(&mut self, terrain: impl std::borrow::Borrow<Terrain>) {
+        let terrain = terrain.borrow();
         if self.generated {
             // Upgrade maps made before the far plane acquired its own terrain.
             if self.ground.is_none() {

@@ -3,8 +3,11 @@
 // upper Guide appearance (authored facing left): idle, jump, 14 walking poses and 10 action poses.
 import {readFileSync,writeFileSync} from 'node:fs';
 import {inflateSync} from 'node:zlib';
-const pngURL=new URL('../assets/guide.png',import.meta.url);
-const outputURL=new URL('../assets/guide.rgba',import.meta.url);
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const gameURL=process.argv[2]?pathToFileURL(resolve(process.argv[2])+'/'):new URL('../../games/strata/',import.meta.url);
+const pngURL=new URL('assets/guide.png',gameURL);
+const outputURL=new URL('assets/guide.rgba',gameURL);
 const png=readFileSync(pngURL);let chunks=[],width,height;
 for(let i=8;i<png.length;){const n=png.readUInt32BE(i),tag=png.toString('ascii',i+4,i+8);
  if(tag==='IHDR'){width=png.readUInt32BE(i+8);height=png.readUInt32BE(i+12);if(png[i+16]!==8||png[i+17]!==6||png[i+20]!==0)throw Error('Expected 8-bit non-interlaced RGBA PNG');}

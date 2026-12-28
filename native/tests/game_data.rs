@@ -1,0 +1,189 @@
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+use strata_native::{
+    content_reload::{Event, Watcher},
+    game_data::GamePack,
+};
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../games/strata"),
+        dir.path(),
+    );
+    dir
+}
+fn edit(root: &Path, file: &str, change: impl FnOnce(&mut serde_json::Value)) {
+    let path = root.join(file);
+    let mut value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut value);
+    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+fn wait(watcher: &Watcher) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        if let Some(event) = watcher.poll() {
+            return event;
+        }
+        assert!(Instant::now() < deadline, "content worker did not respond");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+#[test]
+fn embedded_and_external_packages_preserve_pixels_layout_and_parameters() {
+    let dir = fixture();
+    let embedded = GamePack::load(None, None).unwrap();
+    let external = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(embedded.live_compatible(&external));
+    assert_eq!(embedded.live.atlas, external.live.atlas);
+    assert_eq!(external.actors[0].frame, [20, 28]);
+    assert_eq!(external.actors[2].body, [14.0, 32.0]);
+    assert_eq!(external.live.weapons[2].projectile_speed, 460.0);
+    assert_eq!(external.world.snow_region, [768, 1536]);
+}
+#[test]
+fn physical_or_geometry_changes_require_restart_but_weapon_and_pixels_are_live() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    edit(dir.path(), "weapons.json", |v| {
+        v["weapons"][0]["cooldown"] = 0.4.into()
+    });
+    let path = dir.path().join("assets/fox.rgba");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[0] ^= 64;
+    std::fs::write(path, bytes).unwrap();
+    let changed = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(base.live_compatible(&changed));
+    assert_ne!(base.live.atlas, changed.live.atlas);
+    assert_eq!(base.live.weapons[0].cooldown, 0.65);
+    edit(dir.path(), "catalog/materials.json", |v| {
+        v["materials"][2]["density"] = 95.into()
+    });
+    assert!(!base.live_compatible(&GamePack::load(Some(dir.path()), None).unwrap()));
+}
+#[test]
+fn worker_reloads_without_render_loop_io_rejects_bad_data_and_recovers() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "weapons.json", |v| {
+        v["weapons"][0]["cooldown"] = 0.31.into()
+    });
+    match wait(&watcher) {
+        Event::Ready(data) => assert_eq!(data.weapons[0].cooldown, 0.31),
+        _ => panic!("valid edit must become live"),
+    }
+    std::fs::write(dir.path().join("weapons.json"), b"{incomplete").unwrap();
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+    assert_eq!(base.live.weapons[0].cooldown, 0.65);
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../games/strata/weapons.json"),
+        dir.path().join("weapons.json"),
+    )
+    .unwrap();
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Ready(_)));
+    edit(dir.path(), "actors.json", |v| {
+        v["actors"][1]["body"][0] = 12.into()
+    });
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::RestartRequired));
+}
+#[test]
+fn invalid_paths_atlas_lengths_and_duplicate_weapons_are_rejected() {
+    let dir = fixture();
+    edit(dir.path(), "game.json", |v| {
+        v["actors"] = "../actors.json".into()
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    let dir = fixture();
+    edit(dir.path(), "actors.json", |v| {
+        v["actors"][3]["body"] = serde_json::json!([4, 50])
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    let dir = fixture();
+    std::fs::write(dir.path().join("assets/fox.rgba"), [0; 4]).unwrap();
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    let dir = fixture();
+    edit(dir.path(), "weapons.json", |v| {
+        v["weapons"][0]["id"] = "Grenade".into()
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}
+#[cfg(unix)]
+#[test]
+fn resource_symlinks_cannot_escape_the_selected_game() {
+    let dir = fixture();
+    let outside = tempfile::NamedTempFile::new().unwrap();
+    let path = dir.path().join("assets/fox.rgba");
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(outside.path(), path).unwrap();
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+}
+#[test]
+fn game_check_selects_an_external_package_without_changing_the_executable() {
+    let dir = fixture();
+    edit(dir.path(), "game.json", |v| {
+        v["id"] = "example_game".into();
+        v["name"] = "Example game".into();
+    });
+    edit(dir.path(), "weapons.json", |v| {
+        v["weapons"][0]["name"] = "Example weapon".into()
+    });
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_strata-native"))
+        .arg("--game-check")
+        .arg("--game-dir")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("GAME PASS: example_game"));
+}
+#[test]
+fn save_identity_keeps_legacy_maps_compatible_and_rejects_another_game() {
+    let sim = strata_native::simulation::Simulation::new(137);
+    let snapshot = strata_native::save::Snapshot::capture(&sim).unwrap();
+    let mut value = serde_json::to_value(snapshot).unwrap();
+    value.as_object_mut().unwrap().remove("game_id");
+    value.as_object_mut().unwrap().remove("surface_profile");
+    serde_json::from_value::<strata_native::save::Snapshot>(value.clone())
+        .unwrap()
+        .restore()
+        .unwrap();
+    value["game_id"] = "another_game".into();
+    assert!(
+        serde_json::from_value::<strata_native::save::Snapshot>(value.clone())
+            .unwrap()
+            .restore()
+            .is_err()
+    );
+    value["game_id"] = "strata".into();
+    let mut profile = strata_native::game_data::default_surface();
+    profile.base_height += 1.0;
+    value["surface_profile"] = serde_json::to_value(profile).unwrap();
+    assert!(
+        serde_json::from_value::<strata_native::save::Snapshot>(value)
+            .unwrap()
+            .restore()
+            .is_err()
+    );
+}

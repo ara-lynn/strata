@@ -8,6 +8,7 @@ mod bubble_checks;
 mod canopy_checks;
 mod capture;
 mod cloud_checks;
+mod content_checks;
 mod editor_checks;
 mod editor_ui;
 mod environment;
@@ -131,13 +132,14 @@ struct App {
     pending_test: bool,
     editor_region: Option<(i32, i32)>,
     occluded: bool,
+    content_reload: strata_native::content_reload::Watcher,
 }
 impl App {
     fn new() -> Self {
         Self {
             window: None,
             renderer: None,
-            sim: Simulation::new(137),
+            sim: Simulation::new(strata_native::game_data::initial().world.default_seed),
             input: Input::default(),
             cursor: PhysicalPosition::new(400.0, 300.0),
             last: Instant::now(),
@@ -166,6 +168,21 @@ impl App {
             pending_test: false,
             editor_region: None,
             occluded: false,
+            content_reload: strata_native::content_reload::Watcher::start(),
+        }
+    }
+    fn poll_content(&mut self) {
+        use strata_native::content_reload::Event;
+        while let Some(event) = self.content_reload.poll() {
+            match event {
+                Event::Ready(data) => {
+                    if let Some(renderer)=self.renderer.as_ref() {renderer.reload_actor_atlas(&data.atlas);}
+                    strata_native::game_data::install_live(data);
+                    self.status="Игровые ресурсы и оружие обновлены".into();
+                }
+                Event::RestartRequired => self.status="Игровые данные проверены; для физики, геометрии или генерации нужен перезапуск".into(),
+                Event::Failed(error) => self.status=format!("Ресурсы не обновлены: {error}"),
+            }
         }
     }
     fn paint(&mut self) {
@@ -239,6 +256,7 @@ impl App {
             self.last = Instant::now();
             return;
         }
+        self.poll_content();
         let begin = Instant::now();
         let dt = begin.duration_since(self.last).as_secs_f32().min(0.1);
         self.last = begin;
@@ -276,7 +294,7 @@ impl App {
         if self.report.elapsed() >= Duration::from_secs(1) {
             let fps = self.frames as f64 / self.report.elapsed().as_secs_f64();
             let cpu = self.cpu_ms / self.frames.max(1) as f64;
-            self.window.as_ref().unwrap().set_title(&format!("STRATA · {} · {fps:.0} FPS · CPU {cpu:.2} ms · {} · HP {:.0} · {} чанков · {} · G поднять/опустить · Z/X оружие · Q динамит · E дверь · B дом · 6 светильник · Ctrl/Cmd+S сохранить · Ctrl/Cmd+O загрузить · {}",self.map_name(),self.sim.weapon.name(),self.sim.hp,self.sim.world.chunks.len(),self.tool.label(),self.status));
+            self.window.as_ref().unwrap().set_title(&format!("{} · {} · {fps:.0} FPS · CPU {cpu:.2} ms · {} · HP {:.0} · {} чанков · {} · G поднять/опустить · Z/X оружие · Q динамит · E дверь · B дом · 6 светильник · Ctrl/Cmd+S сохранить · Ctrl/Cmd+O загрузить · {}",strata_native::game_data::initial().manifest.name,self.map_name(),self.sim.weapon.name(),self.sim.hp,self.sim.world.chunks.len(),self.tool.label(),self.status));
             self.report = Instant::now();
             self.frames = 0;
             self.cpu_ms = 0.0;
@@ -294,7 +312,7 @@ impl ApplicationHandler for App {
             let w = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
-                        .with_title("STRATA native — Rust + wgpu")
+                        .with_title(&strata_native::game_data::initial().manifest.name)
                         .with_inner_size(LogicalSize::new(1280.0, 860.0))
                         .with_min_inner_size(LogicalSize::new(1000.0, 800.0)),
                 )?,
@@ -501,6 +519,7 @@ impl ApplicationHandler for App {
                             self.sim.weather.enabled = !self.sim.weather.enabled
                         }
                         KeyCode::KeyN if down && !event.repeat => self.sim.night = !self.sim.night,
+                        KeyCode::F10 if down && !event.repeat => self.content_reload.request(),
                         KeyCode::F11 if down && !event.repeat => {
                             if let Some(w) = &self.window {
                                 w.set_fullscreen(if w.fullscreen().is_some() {
@@ -1228,20 +1247,33 @@ fn light_test() -> Result<()> {
 mod ember_checks;
 mod object_checks;
 fn main() -> Result<()> {
+    let game_dir = strata_native::game_data::discover()?;
     let config_dir = strata_native::catalog::discover()?;
-    strata_native::catalog::initialize(config_dir.as_deref())?;
-    if std::env::args().any(|a| a == "--config-check") {
+    strata_native::game_data::initialize(game_dir.as_deref(), config_dir.as_deref())?;
+    strata_native::catalog::initialize(None)?;
+    if std::env::args().any(|a| a == "--config-check" || a == "--game-check") {
         let catalog = strata_native::catalog::get();
+        let game = strata_native::game_data::initial();
+        println!(
+            "GAME PASS: {} · {} · {} sprite atlases",
+            game.manifest.id,
+            game.manifest.name,
+            game.actors.len()
+        );
         println!(
             "CATALOG PASS: {} materials, {} object presets; {}",
             catalog.materials.len(),
             catalog.presets.len(),
             config_dir
                 .as_deref()
+                .or(game_dir.as_deref())
                 .map_or_else(|| "embedded defaults".into(), |p| p.display().to_string())
         );
         println!("stone density: {:.3}", catalog.material(2).density);
         return Ok(());
+    }
+    if std::env::args().any(|a| a == "--content-test") {
+        return content_checks::run();
     }
     if std::env::args().any(|a| a == "--catalog-bench") {
         return frame_bench::catalog_bench();

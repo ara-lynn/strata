@@ -1203,7 +1203,7 @@ pub fn build(
             let x = (w - 7.0 * (width + 6.0)) * 0.5 + i as f32 * (width + 6.0);
             f.button(
                 Rect::new(x, h - 70.0, width, 32.0),
-                weapon.name(),
+                &weapon.name(),
                 Action::Weapon(i),
                 sim.weapon == weapon,
                 true,
@@ -1261,7 +1261,7 @@ impl UiRenderer {
                 .and_then(|bytes| FontArc::try_from_vec(bytes).ok())
         })
         .unwrap_or_else(|| {
-            FontArc::try_from_slice(include_bytes!("../assets/Cantarell-Regular.ttf"))
+            FontArc::try_from_slice(include_bytes!("../../engine-data/ui/Cantarell-Regular.ttf"))
                 .expect("bundled fallback font")
         });
         let font_texture = device.create_texture(&wgpu::TextureDescriptor {

@@ -16,12 +16,7 @@ const TAG: u128 = 0x6b696b696d6f7261u128 << 64;
 pub const BODY_WIDTH: f32 = 10.0;
 pub const BODY_HEIGHT: f32 = 21.0;
 pub fn atlas() -> Vec<u32> {
-    include_bytes!("../assets/kikimora.rgba")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
-        .collect()
+    crate::game_data::atlas(1)
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -37,16 +32,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self {
-            health: 64.0,
-            speed: 25.0,
-            notice_radius: 150.0,
-            damage: 8.0,
-            attack_cooldown: 1.2,
-            jump_speed: 205.0,
-            attack_range: 40.0,
-            lunge_speed: 0.0,
-        }
+        crate::game_data::actor_defaults("kikimora")
     }
 }
 impl Settings {
@@ -96,43 +82,22 @@ impl Kind {
         matches!(self, Self::Poludnitsa | Self::Wolf)
     }
     pub fn horizontal(self) -> bool {
-        matches!(self, Self::Fox | Self::Wolf | Self::Raven | Self::Magpie)
+        self.definition().horizontal
+    }
+    fn definition(self) -> &'static crate::game_data::ActorDef {
+        &crate::game_data::initial().actors[self as usize + 1]
     }
     pub fn foot_adjust(self, frame: u32) -> u8 {
-        match self {
-            Self::Fox => crate::fox::FOOT_ADJUST[frame as usize],
-            Self::Poludnitsa => crate::poludnitsa::FOOT_ADJUST[frame as usize],
-            Self::Hare => crate::hare::FOOT_ADJUST[frame as usize],
-            Self::Wolf => crate::wolf::FOOT_ADJUST[frame as usize],
-            Self::Raven => crate::raven::FOOT_ADJUST[frame as usize],
-            Self::Magpie => crate::magpie::FOOT_ADJUST[frame as usize],
-            _ => 0,
-        }
+        self.definition().foot_adjust[frame as usize]
     }
     pub fn height(self) -> f32 {
-        match self {
-            Self::Kikimora => BODY_HEIGHT,
-            Self::Leshy => 32.0,
-            Self::Fox => 8.0,
-            Self::Poludnitsa => 30.0,
-            Self::Hare => 9.0,
-            Self::Wolf => 12.0,
-            Self::Raven | Self::Magpie => 6.0,
-        }
+        self.definition().body[1]
     }
     pub fn half(self) -> f32 {
-        match self {
-            Self::Kikimora => BODY_WIDTH * 0.5,
-            Self::Leshy => 7.0,
-            Self::Fox => 7.0,
-            Self::Poludnitsa => 6.0,
-            Self::Hare => 3.0,
-            Self::Wolf => 10.0,
-            Self::Raven | Self::Magpie => 4.0,
-        }
+        self.definition().body[0] * 0.5
     }
     pub fn corpse_half(self) -> f32 {
-        if self == Self::Leshy { 3.0 } else { 2.0 }
+        self.definition().corpse_half
     }
     pub fn settings(self) -> &'static Settings {
         let c = crate::catalog::get();
@@ -148,16 +113,7 @@ impl Kind {
         }
     }
     pub fn frame_size(self) -> [usize; 2] {
-        match self {
-            Self::Leshy => [28, 40],
-            Self::Fox => [22, 14],
-            Self::Poludnitsa => [28, 40],
-            Self::Hare => [16, 16],
-            Self::Wolf => [32, 20],
-            Self::Raven => [18, 18],
-            Self::Magpie => [24, 18],
-            Self::Kikimora => [20, 28],
-        }
+        self.definition().frame
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

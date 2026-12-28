@@ -8,8 +8,8 @@ use std::{
     sync::OnceLock,
 };
 
-pub const MATERIALS_JSON: &str = include_str!("../config/materials.json");
-pub const OBJECTS_JSON: &str = include_str!("../config/objects.json");
+pub const MATERIALS_JSON: &str = include_str!("../../games/strata/catalog/materials.json");
+pub const OBJECTS_JSON: &str = include_str!("../../games/strata/catalog/objects.json");
 static CATALOG: OnceLock<Catalog> = OnceLock::new();
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -493,6 +493,7 @@ impl Catalog {
             "const fire_glow=vec4<f32>({:?},{:?},{:?},{:?});\nconst fire_glow_radius:f32={:?};\n",
             c[0], c[1], c[2], c[3], g.radius
         ));
+        out.push_str(&crate::game_data::shader_constants());
         out
     }
 }
@@ -503,7 +504,10 @@ pub fn get() -> &'static Catalog {
 pub fn initialize(dir: Option<&Path>) -> Result<()> {
     let loaded = match dir {
         Some(dir) => Catalog::load(dir)?,
-        None => Catalog::parse(MATERIALS_JSON, OBJECTS_JSON)?,
+        None => {
+            let game = crate::game_data::initial();
+            Catalog::parse(&game.materials, &game.objects)?
+        }
     };
     CATALOG
         .set(loaded)
@@ -521,14 +525,11 @@ pub fn discover() -> Result<Option<PathBuf>> {
     if let Some(dir) = std::env::var_os("STRATA_CONFIG_DIR") {
         return Ok(Some(dir.into()));
     }
-    let mut paths = Vec::new();
-    if let Some(user) = dirs::data_dir() {
-        paths.push(user.join("STRATA/config"));
+    // Legacy catalog overlays are explicit or user-owned. Package defaults live in game.json.
+    if args.iter().any(|v| v == "--game-dir") || std::env::var_os("STRATA_GAME_DIR").is_some() {
+        return Ok(None);
     }
-    paths.push(std::env::current_dir()?.join("config"));
-    paths.push(std::env::current_dir()?.join("native/config"));
-    if let Some(exe) = std::env::current_exe()?.parent().and_then(Path::parent) {
-        paths.push(exe.join("Resources/config"));
-    }
-    Ok(paths.into_iter().find(|p| p.is_dir()))
+    Ok(dirs::data_dir()
+        .map(|p| p.join("STRATA/config"))
+        .filter(|p| p.is_dir()))
 }

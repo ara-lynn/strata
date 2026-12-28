@@ -93,8 +93,13 @@ pub struct Renderer {
     visible: Vec<[f32; 4]>,
     particle_upload: Vec<RenderParticle>,
     actor_animation: strata_native::actor::Animation,
+    actor_buffer: wgpu::Buffer,
 }
 impl Renderer {
+    pub fn reload_actor_atlas(&self, pixels: &[u32]) {
+        self.queue
+            .write_buffer(&self.actor_buffer, 0, bytemuck::cast_slice(pixels));
+    }
     pub async fn new(window: Option<Arc<Window>>) -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = window
@@ -198,19 +203,11 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut actor_pixels = strata_native::actor::atlas();
-        actor_pixels.extend(strata_native::kikimora::atlas());
-        actor_pixels.extend(strata_native::leshy::atlas());
-        actor_pixels.extend(strata_native::fox::atlas());
-        actor_pixels.extend(strata_native::poludnitsa::atlas());
-        actor_pixels.extend(strata_native::hare::atlas());
-        actor_pixels.extend(strata_native::wolf::atlas());
-        actor_pixels.extend(strata_native::raven::atlas());
-        actor_pixels.extend(strata_native::magpie::atlas());
+        let actor_pixels = strata_native::game_data::live();
         let actor = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Guide pixel actor atlas"),
-            contents: bytemuck::cast_slice(&actor_pixels),
-            usage: wgpu::BufferUsages::STORAGE,
+            label: Some("game actor atlas"),
+            contents: bytemuck::cast_slice(&actor_pixels.atlas),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         let house_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("building structure, rear wall, facade, doors"),
@@ -733,6 +730,7 @@ impl Renderer {
             sky,
             surface_relief,
             actor_animation: Default::default(),
+            actor_buffer: actor,
             house_texture,
             house_uniform,
             light_uniform,
@@ -868,7 +866,7 @@ impl Renderer {
     }
     pub fn synchronize_environment(&mut self, sim: &mut Simulation) -> Result<()> {
         self.terrain_upload_bytes = 0;
-        sim.map_metadata.far_plan.ensure(sim.world.terrain);
+        sim.map_metadata.far_plan.ensure(&sim.world.terrain);
         sim.grass.refresh(&sim.world, sim.camera, sim.tick);
         self.collect_environment(sim)?;
         self.upload_bodies(sim);
@@ -1228,7 +1226,8 @@ impl Renderer {
             camera: [camera[0], camera[1], 400.0, 300.0],
             actor: [
                 self.actor_animation.frame(&sim.player, sim.tool_animation) as f32,
-                strata_native::actor::WIDTH as f32,
+                (strata_native::game_data::initial().actors[0].frame[0]
+                    * strata_native::game_data::initial().actors[0].frames) as f32,
                 if self.editor_light {
                     -2.0
                 } else if self.ui_visible {

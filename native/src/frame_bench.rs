@@ -36,6 +36,7 @@ fn forest() -> Simulation {
     s
 }
 pub fn run() -> Result<()> {
+    let _content_watcher = strata_native::content_reload::Watcher::start();
     let profile = std::env::args().any(|a| a == "--profile-frames");
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     let reference_all = std::env::args().any(|a| a == "--reference-frame-work");

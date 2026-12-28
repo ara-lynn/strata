@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "id": "strata",
+  "name": "STRATA",
+  "materials": "catalog/materials.json",
+  "objects": "catalog/objects.json",
+  "actors": "actors.json",
+  "weapons": "weapons.json",
+  "world": "world.json"
+}

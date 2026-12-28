@@ -24,16 +24,7 @@ pub struct Species {
 }
 impl Default for Species {
     fn default() -> Self {
-        Self {
-            speed: 42.0,
-            roam_speed: 14.0,
-            reaction_radius: 120.0,
-            slow_player_speed: 28.0,
-            memory_seconds: 1.4,
-            glow: Glow::default(),
-            burn_seconds: 0.9,
-            shelter_radius: 180.0,
-        }
+        crate::game_data::insect_defaults("fly")
     }
 }
 impl Species {
@@ -68,18 +59,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            fly: Species::default(),
-            firefly: Species {
-                speed: 32.0,
-                roam_speed: 12.0,
-                reaction_radius: 42.0,
-                glow: Glow {
-                    intensity: 2.4,
-                    color: [205, 255, 90],
-                    radius: 5.0,
-                },
-                ..Species::default()
-            },
+            fly: crate::game_data::insect_defaults("fly"),
+            firefly: crate::game_data::insect_defaults("firefly"),
         }
     }
 }

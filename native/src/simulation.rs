@@ -158,13 +158,7 @@ impl Simulation {
             }
             _ => {
                 if self.shots.len() < 256 {
-                    let speed = if weapon == Weapon::MachineGun {
-                        460.0
-                    } else if weapon == Weapon::Grenade {
-                        125.0
-                    } else {
-                        210.0
-                    };
+                    let (speed, lifetime) = weapon.projectile();
                     self.effects.muzzle(muzzle);
                     self.shots.push(Shot {
                         barrel: Some(source),
@@ -172,7 +166,7 @@ impl Simulation {
                         y: source[1] + dir[1] * 10.0,
                         vx: dir[0] * speed,
                         vy: dir[1] * speed,
-                        life: if weapon == Weapon::Grenade { 2.0 } else { 4.0 },
+                        life: lifetime,
                         kind: weapon,
                         target: self
                             .buildings
@@ -481,14 +475,16 @@ impl Simulation {
     }
     pub fn new(seed: u32) -> Self {
         let mut world = World::new(seed);
-        let y = (39..47).map(|x| world.terrain.surface(x)).min().unwrap() as f32 - 19.0;
-        world.bootstrap(43, y as i32);
-        let mut physics = Physics::new(43.0, y);
-        for (kind, x) in [
-            (BodyKind::Crate, 92),
-            (BodyKind::Rock, 145),
-            (BodyKind::Beam, 210),
-        ] {
+        let start = crate::game_data::initial().world.spawn_x;
+        let y = (start - 4..start + 4)
+            .map(|x| world.terrain.surface(x))
+            .min()
+            .unwrap() as f32
+            - 19.0;
+        world.bootstrap(start, y as i32);
+        let mut physics = Physics::new(start as f32, y);
+        for object in &crate::game_data::initial().world.starter_objects {
+            let (kind, x) = (object.kind, object.x);
             let size = kind.size();
             let floor = ((x - size[0] as i32 / 2)..=(x + size[0] as i32 / 2))
                 .map(|xx| world.terrain.surface(xx))
@@ -506,14 +502,14 @@ impl Simulation {
             scenery: crate::scenery::Scenery::default(),
             physics,
             player: Player {
-                x: 43.0,
+                x: start as f32,
                 y,
                 vx: 0.0,
                 vy: 0.0,
                 grounded: false,
             },
             facing: Default::default(),
-            camera: [0.0, y - 165.0],
+            camera: [(start as f32 - 190.0).max(0.0), y - 165.0],
             grains: Vec::new(),
             particle_index: Default::default(),
             free_camera: false,
