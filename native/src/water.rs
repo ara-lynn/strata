@@ -43,6 +43,8 @@ pub struct WaterForcing {
     pub player: Option<[f32; 4]>,
     pub flow_origin: [i32; 2],
     pub flow_drag: f32,
+    /// None disables basis sampling; Some(0) still responds to ordinary acceleration.
+    pub radial: Option<f32>,
 }
 pub struct GpuWater {
     flow_pipeline: wgpu::ComputePipeline,
@@ -102,6 +104,7 @@ impl GpuWater {
         body_buffer: &wgpu::Buffer,
         body_pixels: &wgpu::Buffer,
         flows: &wgpu::Texture,
+        fields: &wgpu::Texture,
     ) -> Self {
         let dynamic_mask = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rigid body water mask"),
@@ -165,6 +168,16 @@ impl GpuWater {
             label: Some("liquid compute layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
                     binding: 10,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
@@ -213,8 +226,9 @@ impl GpuWater {
             label: Some("conservative water compute"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}",
                     include_str!("body-common.wgsl"),
+                    include_str!("engine/field-response.wgsl"),
                     include_str!("engine/flow-response.wgsl"),
                     include_str!("water.wgsl")
                 )
@@ -243,12 +257,17 @@ impl GpuWater {
         let wave_pipeline = make("surface_waves");
         let view = atlas.create_view(&Default::default());
         let flow_view = flows.create_view(&Default::default());
+        let field_view = fields.create_view(&Default::default());
         let bind = (0..PHASES)
             .map(|phase| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("liquid phase"),
                     layout: &layout,
                     entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 11,
+                            resource: wgpu::BindingResource::TextureView(&field_view),
+                        },
                         wgpu::BindGroupEntry {
                             binding: 10,
                             resource: wgpu::BindingResource::TextureView(&flow_view),
@@ -527,7 +546,7 @@ impl GpuWater {
         forcing: WaterForcing,
     ) {
         let player = forcing.player;
-        self.flow_enabled = forcing.flow_drag > 0.0;
+        self.flow_enabled = forcing.flow_drag > 0.0 || forcing.radial.is_some();
         if self.tags_dirty {
             queue.write_buffer(&self.tags, 0, bytemuck::cast_slice(&self.tag_data));
             self.tags_dirty = false;
@@ -574,7 +593,8 @@ impl GpuWater {
                 self.desired_tick.saturating_sub(self.last_tick).min(8) as u32,
                 u32::from(self.reference_fixed_buoyancy)
                     | (u32::from(self.reference_full_stamp) << 1)
-                    | (u32::from(self.reference_full_exchange) << 2),
+                    | (u32::from(self.reference_full_exchange) << 2)
+                    | (u32::from(forcing.radial.is_some()) << 3),
                 u32::from(player.is_some()) | (u32::from(rising_start) << 1),
             ]));
         }
@@ -585,7 +605,7 @@ impl GpuWater {
                 forcing.flow_origin[0] as f32,
                 forcing.flow_origin[1] as f32,
                 forcing.flow_drag,
-                0.0,
+                forcing.radial.unwrap_or(0.0),
             ]));
         }
         queue.write_buffer(&self.params, 0, &data);
@@ -636,7 +656,7 @@ impl GpuWater {
         for _ in 0..steps {
             if self.flow_enabled {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("local flow water momentum"),
+                    label: Some("field and local flow water momentum"),
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(&self.flow_pipeline);

@@ -12,6 +12,7 @@ struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32>, actor:vec4<f32>
 @group(0) @binding(7) var<storage,read> rigids:array<Rigid>;
 @group(0) @binding(8) var<storage,read_write> hydro:array<vec4<f32>>;
 @group(0) @binding(10) var local_flow:texture_2d<f32>;
+@group(0) @binding(11) var local_field:texture_2d<f32>;
 const UNIT:u32=4096u;
 const MAX_PRESSURE:u32=UNIT*8u;
 fn slot(pos:vec2<i32>)->u32 {let c=(pos/128)%8;return u32(c.y*8+c.x);}
@@ -37,10 +38,17 @@ fn flow_drive(@builtin(global_invocation_id) id:vec3<u32>) {
     let ii=index(pos);if water[ii]==0u||solid(pos){return;}
     let origin=vec2<i32>(p.flow.xy);
     if any(pos<origin)||any(pos>=origin+vec2<i32>(512)){return;}
-    let field=textureLoad(local_flow,pos&vec2<i32>(511),0);
     let v=velocity(ii);
-    let dv=flow_delta_velocity(v,field.xyz,p.flow.z/60.0,240.0);
-    if any(dv!=vec2<f32>(0)) {let next=v+dv;water[FIELD+ii]=bitcast<u32>(next.x);water[FIELD*2u+ii]=bitcast<u32>(next.y);}
+    var next=v;
+    if (p.extra.z&8u)!=0u {
+        let basis=textureLoad(local_field,pos&vec2<i32>(511),0);
+        next=clamp(next+field_acceleration(basis,p.flow.w)/60.0,vec2<f32>(-240),vec2<f32>(240));
+    }
+    if p.flow.z>0.0 {
+        let field=textureLoad(local_flow,pos&vec2<i32>(511),0);
+        next+=flow_delta_velocity(next,field.xyz,p.flow.z/60.0,240.0);
+    }
+    if any(next!=v) {water[FIELD+ii]=bitcast<u32>(next.x);water[FIELD*2u+ii]=bitcast<u32>(next.y);}
 }
 @compute @workgroup_size(8,8)
 fn stamp(@builtin(global_invocation_id) id:vec3<u32>) {

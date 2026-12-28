@@ -23,8 +23,15 @@ impl GpuEnvironment {
         pixels: &wgpu::Buffer,
     ) -> Self {
         let flows = strata_native::engine::gpu_flows::GpuFlows::new(device);
-        let water = GpuWater::new(device, atlas, bodies, pixels, &flows.texture);
         let fields = strata_native::engine::gpu_fields::GpuFields::new(device);
+        let water = GpuWater::new(
+            device,
+            atlas,
+            bodies,
+            pixels,
+            &flows.texture,
+            &fields.texture,
+        );
         let gas = GpuGas::new(device, atlas, &water, &flows.texture, &fields.texture);
         Self {
             flows,
@@ -164,10 +171,8 @@ impl GpuEnvironment {
             }
         }
         let response = &strata_native::game_data::initial().world.gas_flow;
-        let water_drag = strata_native::catalog::get()
-            .material_profile(255)
-            .flow_response
-            .linear_drag;
+        let water_profile = strata_native::catalog::get().material_profile(255);
+        let water_drag = water_profile.flow_response.linear_drag;
         // Cover the complete water rectangle and visible scene with the shared atlas.
         let origin = sim.camera.map(|v| (v as i32 - 16).div_euclid(64) * 64);
         if response.smoke.linear_drag > 0.0 || response.flame.linear_drag > 0.0 || water_drag > 0.0
@@ -177,17 +182,19 @@ impl GpuEnvironment {
             self.flows.reset();
         }
         let field_response = &strata_native::game_data::initial().world.gas_fields;
-        if [field_response.smoke, field_response.flame]
-            .iter()
-            .any(|&r| {
-                sim.physics.fields.intersects_circle(
-                    [origin[0] as f32 + 256.0, origin[1] as f32 + 256.0],
-                    363.0,
-                    r,
-                    None,
-                )
-            })
-        {
+        let affects_window = |r| {
+            sim.physics.fields.intersects_circle(
+                [origin[0] as f32 + 256.0, origin[1] as f32 + 256.0],
+                363.0,
+                r,
+                None,
+            )
+        };
+        let water_fields = affects_window(water_profile.field_response);
+        let gas_fields = [field_response.smoke, field_response.flame]
+            .into_iter()
+            .any(affects_window);
+        if water_fields || gas_fields {
             self.fields.prepare(queue, &sim.physics.fields, origin);
         } else {
             self.fields.reset();
@@ -207,6 +214,8 @@ impl GpuEnvironment {
                 ]),
                 flow_origin: origin,
                 flow_drag: if self.flows.active { water_drag } else { 0.0 },
+                radial: (water_fields && self.fields.active)
+                    .then_some(water_profile.field_response.magnetic),
             },
         );
         self.gas.prepare(
@@ -236,9 +245,7 @@ impl GpuEnvironment {
                     [sim.wind, 0.0, 0.0, 0.0]
                 },
                 origin,
-                radial: self
-                    .fields
-                    .active
+                radial: (gas_fields && self.fields.active)
                     .then_some([field_response.smoke.magnetic, field_response.flame.magnetic]),
             },
         );

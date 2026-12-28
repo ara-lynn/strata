@@ -1484,6 +1484,12 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--water-flow-test") {
         return water_flow_checks::run();
     }
+    if std::env::args().any(|a| a == "--water-field-test") {
+        return water_flow_checks::fields();
+    }
+    if std::env::args().any(|a| a == "--water-field-bench") {
+        return water_flow_checks::field_bench();
+    }
     if std::env::args().any(|a| a == "--current-test") {
         return current_checks::run();
     }
