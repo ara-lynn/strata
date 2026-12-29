@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use strata_native::{
     engine::{
+        gpu_cell_release::{CellParams, CellPolicy, GpuCellRelease},
         gpu_particle_feedback::{Kind, ParticleFeedback},
         gpu_particles::{GpuParticles, MotionMaterial, Particle, SettlingMaterial},
         slot_pool::SlotPool,
@@ -21,6 +22,7 @@ struct Commands {
 }
 pub struct GpuGrains {
     pub backend: GpuParticles,
+    pub cells: GpuCellRelease,
     queue: Queue,
     events: Buffer,
     commands: Buffer,
@@ -116,6 +118,46 @@ impl GpuGrains {
         tick: u64,
     ) -> Result<Self> {
         let backend = GpuParticles::new(device, [512, 384], CAPACITY)?;
+        let table = std::array::from_fn(|i| {
+            let m = strata_native::catalog::get().material(i as u8);
+            let drag = match i {
+                3 => 1.0,
+                4 => 0.22,
+                5 => 0.55,
+                7 => 0.25,
+                _ => 0.6,
+            };
+            let response = strata_native::gpu_grains::blast_response(i as u8);
+            MotionMaterial {
+                dynamics: [
+                    0.0,
+                    m.acceleration[0] + m.acceleration[1] * 0.5,
+                    10000.0,
+                    m.terminal_speed[0] + m.terminal_speed[1],
+                ],
+                contact: [drag, 0.0, m.friction, response],
+            }
+        });
+        let mut backend = backend;
+        backend.configure_pool(queue, [0, 0], 0, &table)?;
+        let cell_policies = std::array::from_fn(|i| {
+            let m = strata_native::catalog::get().material(i as u8);
+            CellPolicy {
+                enabled: u32::from(
+                    strata_native::gpu_cells::supported(i as u8) && m.slump_depth <= 16,
+                ),
+                depth: u32::from(m.slump_depth).min(16),
+                period: strata_native::gpu_cells::period(i as u8),
+                diagonal: u32::from(i != 7),
+            }
+        });
+        let cells = GpuCellRelease::new(
+            device,
+            backend.grid_buffer(),
+            &cell_policies,
+            416 * 316,
+            strata_native::gpu_cells::EVENT_CAPACITY,
+        )?;
         let events = device.create_buffer(&BufferDescriptor {
             label: Some("GPU flight return events"),
             size: EVENTS_SIZE,
@@ -293,6 +335,7 @@ impl GpuGrains {
         });
         Ok(Self {
             backend,
+            cells,
             queue: queue.clone(),
             events,
             commands,
@@ -331,39 +374,30 @@ impl GpuGrains {
         self.desired = sim.tick;
         self.active = sim.gpu_grains.leases.len();
         self.high_water = sim.gpu_grains.leases.high_water();
-        if self.active == 0 {
-            sim.gpu_grains.blasts.clear();
-            return Ok(());
+        let origin = [
+            (sim.camera[0] as i32 - 32).div_euclid(32) * 32,
+            (sim.camera[1] as i32 - 32).div_euclid(32) * 32,
+        ];
+        self.backend
+            .configure_pool_grid(&self.queue, origin, self.high_water)?;
+        sim.gpu_grains.cells.enabled = sim.gpu_grains.enabled && !sim.gpu_grains.checkpoint;
+        self.cells.cancel();
+        if sim.gpu_grains.cells.enabled
+            && let Some(batch) = &sim.gpu_grains.cells.batch
+            && batch.tick == sim.tick
+        {
+            self.cells.prepare(
+                &self.queue,
+                CellParams {
+                    grid: [origin[0], origin[1], 512, 384],
+                    rect: batch.rect,
+                    tiles: batch.tiles,
+                    step: [sim.tick as u32, u32::from(sim.tick.is_multiple_of(4)), 0, 0],
+                },
+                &batch.active,
+                sim.tick,
+            )?;
         }
-        let table = std::array::from_fn(|i| {
-            let m = strata_native::catalog::get().material(i as u8);
-            let drag = match i {
-                3 => 1.0,
-                4 => 0.22,
-                5 => 0.55,
-                7 => 0.25,
-                _ => 0.6,
-            };
-            let response = strata_native::gpu_grains::blast_response(i as u8);
-            MotionMaterial {
-                dynamics: [
-                    0.0,
-                    m.acceleration[0] + m.acceleration[1] * 0.5,
-                    10000.0,
-                    m.terminal_speed[0] + m.terminal_speed[1],
-                ],
-                contact: [drag, 0.0, m.friction, response],
-            }
-        });
-        self.backend.configure_pool(
-            &self.queue,
-            [
-                (sim.camera[0] as i32 - 32).div_euclid(32) * 32,
-                (sim.camera[1] as i32 - 32).div_euclid(32) * 32,
-            ],
-            self.high_water,
-            &table,
-        )?;
         for (ticket, p) in sim.gpu_grains.spawns.drain(..) {
             self.backend
                 .write_slot(&self.queue, SlotPool::<()>::index(ticket).unwrap(), p);
@@ -398,15 +432,17 @@ impl GpuGrains {
         Ok(())
     }
     pub fn encode(&mut self, e: &mut CommandEncoder) {
-        if self.active == 0
+        if (self.active == 0 && !self.cells.will_encode())
             || self.desired <= self.last
             || self.want_snapshot
             || self.snapshot_pending
         {
             return;
         }
-        e.clear_buffer(&self.events, 0, Some(4));
-        e.clear_buffer(&self.claims, 0, None);
+        if self.active > 0 {
+            e.clear_buffer(&self.events, 0, Some(4));
+            e.clear_buffer(&self.claims, 0, None);
+        }
         {
             let mut p = e.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("GPU owned granular flight"),
@@ -415,17 +451,21 @@ impl GpuGrains {
             p.set_pipeline(&self.collision_pipeline);
             p.set_bind_group(0, &self.collision_bind, &[]);
             p.dispatch_workgroups(64, 48, 1);
-            p.set_pipeline(&self.pool_pipeline);
-            p.set_bind_group(0, &self.pool_bind, &[]);
-            p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
-            p.set_pipeline(&self.resolve_pipeline);
-            p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+            if self.active > 0 {
+                p.set_pipeline(&self.pool_pipeline);
+                p.set_bind_group(0, &self.pool_bind, &[]);
+                p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                p.set_pipeline(&self.resolve_pipeline);
+                p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+            }
         }
-        self.need_feedback = true;
+        self.cells.encode(e);
+        self.need_feedback = self.active > 0;
         self.last = self.desired;
         self.steps += 1;
     }
     pub fn request(&mut self, device: &Device) {
+        self.cells.request(device, &self.queue);
         if self.need_feedback
             && self.feedback.request(
                 device,
@@ -455,6 +495,8 @@ impl GpuGrains {
     pub fn begin_checkpoint(&mut self, device: &Device, sim: &mut Simulation) {
         sim.gpu_grains.checkpoint = true;
         sim.gpu_grains.enabled = false;
+        sim.gpu_grains.cells.enabled = false;
+        self.cells.cancel();
         self.high_water = sim.gpu_grains.leases.high_water();
         for (ticket, p) in sim.gpu_grains.spawns.drain(..) {
             self.backend
@@ -463,11 +505,34 @@ impl GpuGrains {
         if !sim.gpu_grains.leases.is_empty() {
             self.want_snapshot = true;
             self.request(device);
-        } else {
+        } else if self.cells.idle() {
             sim.gpu_grains.checkpoint = false;
         }
     }
     pub fn collect(&mut self, device: &Device, sim: &mut Simulation) -> Result<()> {
+        for (_, values) in self
+            .cells
+            .collect(sim.tick.saturating_add(1), sim.gpu_grains.checkpoint)?
+        {
+            if sim.gpu_grains.checkpoint {
+                for p in values {
+                    let size = if p.meta[2] == 4 {
+                        [p.motion[2] as i32, p.motion[3] as i32]
+                    } else {
+                        [1, 1]
+                    };
+                    sim.wake_gpu_cell_rect([
+                        p.motion[0] as i32,
+                        p.motion[1] as i32,
+                        size[0],
+                        size[1],
+                    ]);
+                }
+            } else {
+                sim.confirm_gpu_cells(values);
+            }
+        }
+
         for (tick, kind, values) in self.feedback.collect(
             sim.tick.saturating_add(1),
             sim.gpu_grains.checkpoint || self.want_snapshot || self.snapshot_pending,
@@ -498,15 +563,27 @@ impl GpuGrains {
             }
             if kind == Kind::Snapshot {
                 self.snapshot_pending = false;
-                sim.gpu_grains.checkpoint = false;
             }
+        }
+        if self.cells.idle()
+            && !self.want_snapshot
+            && !self.snapshot_pending
+            && sim.gpu_grains.leases.is_empty()
+        {
+            sim.gpu_grains.checkpoint = false;
+        }
+        self.high_water = sim.gpu_grains.leases.high_water();
+        for (ticket, p) in sim.gpu_grains.spawns.drain(..) {
+            self.backend
+                .write_slot(&self.queue, SlotPool::<()>::index(ticket).unwrap(), p);
         }
         self.active = sim.gpu_grains.leases.len();
         self.request(device);
         Ok(())
     }
     pub fn ready(&self, target: u64) -> bool {
-        !self.need_feedback
+        self.cells.ready(target)
+            && !self.need_feedback
             && !self.want_snapshot
             && !self.snapshot_pending
             && self.feedback.available()
@@ -514,6 +591,7 @@ impl GpuGrains {
     }
     pub fn checkpoint_ready(&self, sim: &Simulation) -> bool {
         sim.gpu_grains.leases.is_empty()
+            && self.cells.idle()
             && self.feedback.is_empty()
             && !self.want_snapshot
             && !self.snapshot_pending

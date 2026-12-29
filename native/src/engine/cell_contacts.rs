@@ -26,6 +26,21 @@ pub fn overlaps_cell(scene: &PhysicsWorld, h: ColliderHandle, x: i32, y: i32, sc
     )
     .is_ok_and(|hit| hit.intersecting)
 }
+/// Conservative inclusive-cell broad phase using the current parent pose,
+/// including editor moves not yet propagated to Rapier's collider cache.
+pub fn may_overlap_rect(
+    scene: &PhysicsWorld,
+    h: ColliderHandle,
+    min: [i32; 2],
+    max: [i32; 2],
+    scale: f32,
+) -> bool {
+    let a = scene.colliders[h].shape().compute_aabb(&pose(scene, h));
+    a.mins.x * scale <= (max[0] + 1) as f32 + 0.001
+        && a.maxs.x * scale >= min[0] as f32 - 0.001
+        && a.mins.y * scale <= (max[1] + 1) as f32 + 0.001
+        && a.maxs.y * scale >= min[1] as f32 - 0.001
+}
 #[derive(Default)]
 pub struct CellContacts {
     bins: HashMap<(i32, i32), Vec<ColliderHandle>>,

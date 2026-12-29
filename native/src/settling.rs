@@ -49,6 +49,11 @@ pub struct TileRest {
     last_prune: u64,
 }
 impl TileRest {
+    /// Deferred GPU work must be reconsidered on the next visit, even if the
+    /// camera returns after the ordinary activity timeout has expired.
+    pub fn invalidate(&mut self, key: (i32, i32)) {
+        self.entries.remove(&key);
+    }
     /// Retry deferred local work once particle capacity becomes available.
     pub fn keep_active(&mut self, key: (i32, i32), tick: u64) {
         if let Some(entry) = self.entries.get_mut(&key) {

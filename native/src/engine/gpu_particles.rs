@@ -238,8 +238,21 @@ impl GpuParticles {
             count <= self.capacity && materials.iter().all(|m| m.valid()),
             "invalid GPU pool configuration"
         );
-        self.count = count;
         queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(materials));
+        self.configure_pool_grid(queue, origin, count)
+    }
+    /// Update only the moving window/count; the material table is immutable here.
+    pub fn configure_pool_grid(
+        &mut self,
+        queue: &Queue,
+        origin: [i32; 2],
+        count: usize,
+    ) -> Result<()> {
+        ensure!(
+            count <= self.capacity && origin.iter().all(|v| v.abs_diff(0) <= 1_000_000),
+            "invalid GPU pool window"
+        );
+        self.count = count;
         queue.write_buffer(
             &self.params,
             0,

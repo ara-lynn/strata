@@ -105,6 +105,19 @@ pub struct Simulation {
     foot_distance: f32,
 }
 impl Simulation {
+    pub(crate) fn invalidate_gpu_cell_support(&mut self, x: i32, y: i32) {
+        let tx = x.div_euclid(32);
+        let ty = y.div_euclid(32);
+        self.support_cache
+            .invalidate([tx - 2, ty - 2], [tx + 2, ty + 2]);
+    }
+    pub fn wake_gpu_cell_rect(&mut self, r: [i32; 4]) {
+        for ty in r[1].div_euclid(32)..=(r[1] + r[3] - 1).div_euclid(32) {
+            for tx in r[0].div_euclid(32)..=(r[0] + r[2] - 1).div_euclid(32) {
+                self.tile_rest.invalidate((tx, ty));
+            }
+        }
+    }
     /// Confirm a GPU-selected, supported whole pixel against the current CPU world.
     /// Failure leaves ownership with the caller; never overwrite another material.
     pub fn commit_gpu_deposit(&mut self, g: &Grain) -> bool {
@@ -1754,6 +1767,12 @@ impl Simulation {
             let nx = (x0 + 415).div_euclid(32) - tx0 + 1;
             let ny = (y0 + 315).div_euclid(32) - ty0 + 1;
             let mut active = [false; 224];
+            let mut gpu_active = [0; 224];
+            let gpu_cells = self.gpu_grains.enabled
+                && self.gpu_grains.cells.enabled
+                && !self.gpu_grains.checkpoint
+                && !has_fields
+                && flows.is_empty();
             for ry in 0..ny {
                 for rx in 0..nx {
                     let tx = tx0 + rx;
@@ -1772,8 +1791,20 @@ impl Simulation {
                         self.tile_rest
                             .active((tx, ty), stamp, self.tick, near || hot)
                             || water_audit;
+                    if gpu_cells
+                        && active[(ry * nx + rx) as usize]
+                        && crate::gpu_cells::safe_tile(self, tx, ty, &contacts)
+                    {
+                        gpu_active[(ry * nx + rx) as usize] = 1;
+                    }
                 }
             }
+            self.gpu_grains.cells.batch = gpu_cells.then_some(crate::gpu_cells::Batch {
+                tick: self.tick,
+                rect: [x0, y0, 416, 316],
+                tiles: [tx0, ty0, nx, ny],
+                active: gpu_active,
+            });
             let mut materials = [0; 416];
             let mut below = [0; 416];
             for y in (y0..y0 + 316).rev() {
@@ -1798,6 +1829,11 @@ impl Simulation {
                     }
                     k += 1;
                     let mat = materials[(x - x0) as usize];
+                    if gpu_active[(row + x.div_euclid(32) - tx0) as usize] != 0
+                        && crate::gpu_cells::supported(mat)
+                    {
+                        continue;
+                    }
                     if mat == crate::snow::SNOW
                         && water_possible
                         && self.tick.is_multiple_of(6)

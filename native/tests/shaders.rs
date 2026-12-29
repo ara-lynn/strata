@@ -101,3 +101,8 @@ fn gpu_live_flight_shaders_are_valid() {
     validate(include_str!("../src/gpu_grain_collision.wgsl").into());
     validate(include_str!("../src/gpu_grain_pack.wgsl").into());
 }
+
+#[test]
+fn gpu_cell_release_shader_is_valid() {
+    validate(include_str!("../src/engine/gpu_cell_release.wgsl").into());
+}

@@ -4,6 +4,7 @@ use crate::{engine::slot_pool::SlotPool, simulation::Grain};
 pub const CAPACITY: usize = 16384;
 #[derive(Default)]
 pub struct Flights {
+    pub cells: crate::gpu_cells::Cells,
     pub enabled: bool,
     pub region: Option<[f32; 4]>,
     pub checkpoint: bool,
@@ -77,7 +78,7 @@ impl Flights {
     }
 }
 
-fn supported_profile(mat: u8) -> bool {
+pub(crate) fn supported_profile(mat: u8) -> bool {
     static PROFILES: std::sync::OnceLock<[bool; 256]> = std::sync::OnceLock::new();
     PROFILES.get_or_init(|| {
         let c = crate::catalog::get();

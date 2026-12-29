@@ -167,6 +167,7 @@ fn gpu_deposition_rejects_moved_bodies_and_unstable_edges() {
 
 fn deposition_scene() -> strata_native::simulation::Simulation {
     let mut s = strata_native::simulation::Simulation::new(137);
+    s.camera = [0.0, 64.0];
     s.physics = strata_native::physics::Physics::new(20.0, 20.0);
     for cx in 0..2 {
         let mut c = s.world.terrain.generate(cx, 0);
@@ -177,4 +178,89 @@ fn deposition_scene() -> strata_native::simulation::Simulation {
         s.world.chunks.insert((cx, 0), c);
     }
     s
+}
+
+fn cell_event(x: i32, y: i32, kind: u32, side: i32) -> Particle {
+    Particle {
+        motion: [x as f32, y as f32, side as f32, 0.0],
+        meta: [4, 1, kind, 0],
+    }
+}
+#[test]
+fn gpu_cell_release_is_exact_once_and_never_replaces_edited_source() {
+    let mut s = deposition_scene();
+    s.world.set(127, 90, 4);
+    s.world.set(128, 90, 4);
+    s.confirm_gpu_cell(cell_event(127, 90, 1, 0));
+    assert_eq!(s.world.get(127, 90), Some(0));
+    assert_eq!(s.gpu_grains.leases.len(), 1);
+    assert_eq!(
+        s.gpu_grains.spawns[0].1.meta[2], 0,
+        "cell-born grains must receive the next weapon impulse"
+    );
+    s.confirm_gpu_cell(cell_event(127, 90, 1, 0));
+    assert_eq!(
+        s.gpu_grains.leases.len(),
+        1,
+        "duplicate proposal created another grain"
+    );
+    s.world.set(128, 90, 2);
+    s.confirm_gpu_cell(cell_event(128, 90, 1, 0));
+    assert_eq!(s.world.get(128, 90), Some(2));
+    assert_eq!(s.gpu_grains.leases.len(), 1);
+}
+#[test]
+fn gpu_cell_shift_confirms_empty_destination_and_preserves_both_sources() {
+    let mut s = deposition_scene();
+    for x in [100, 102] {
+        s.world.set(x, 90, 4);
+        s.world.set(x, 91, 2);
+    }
+    s.confirm_gpu_cell(cell_event(100, 90, 3, 1));
+    s.confirm_gpu_cell(cell_event(102, 90, 3, -1));
+    assert_eq!(s.world.get(100, 90), Some(0));
+    assert_eq!(s.world.get(101, 91), Some(4));
+    assert_eq!(s.world.get(102, 90), Some(4));
+    assert_eq!(s.gpu_grains.cells.moved, 1);
+}
+#[test]
+fn gpu_cell_release_leaves_source_intact_when_particle_capacity_is_full() {
+    let mut s = deposition_scene();
+    s.world.set(100, 90, 4);
+    for _ in 0..strata_native::gpu_grains::CAPACITY {
+        assert!(s.gpu_grains.enroll(grain()).is_ok());
+    }
+    s.confirm_gpu_cell(cell_event(100, 90, 1, 0));
+    assert_eq!(s.world.get(100, 90), Some(4));
+    assert_eq!(s.gpu_grains.cells.released, 0);
+    assert_eq!(
+        s.gpu_grains.leases.len(),
+        strata_native::gpu_grains::CAPACITY
+    );
+}
+#[test]
+fn gpu_cell_release_observes_editor_body_moves_before_rapier_steps() {
+    use strata_native::physics::{BodyKind, PX};
+    let mut s = deposition_scene();
+    s.world.set(100, 90, 4);
+    let id = s
+        .physics
+        .spawn_custom(BodyKind::Crate, 200.0, 20.0, [8.0, 8.0])
+        .unwrap();
+    let h = s.physics.props.iter().find(|p| p.id == id).unwrap().handle;
+    s.physics.scene.bodies[h]
+        .set_translation(rapier2d::prelude::Vector::new(100.0 / PX, 90.0 / PX), true);
+    s.confirm_gpu_cell(cell_event(100, 90, 1, 0));
+    assert_eq!(s.world.get(100, 90), Some(4));
+    assert!(s.gpu_grains.leases.is_empty());
+}
+
+#[test]
+fn gpu_cell_release_does_not_advance_a_source_after_camera_departure() {
+    let mut s = deposition_scene();
+    s.world.set(100, 90, 4);
+    s.camera = [4000.0, 2000.0];
+    s.confirm_gpu_cell(cell_event(100, 90, 1, 0));
+    assert_eq!(s.world.get(100, 90), Some(4));
+    assert!(s.gpu_grains.leases.is_empty());
 }

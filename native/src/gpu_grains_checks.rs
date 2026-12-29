@@ -6,7 +6,7 @@ use strata_native::{
     save::Snapshot,
     simulation::{Grain, Input, Simulation},
 };
-fn count(s: &Simulation) -> usize {
+pub(super) fn count(s: &Simulation) -> usize {
     s.world
         .chunks
         .values()
@@ -21,7 +21,7 @@ fn count(s: &Simulation) -> usize {
             .map(|gs| gs.iter().filter(|g| g.mat == 4).count())
             .sum::<usize>()
 }
-fn setup() -> Simulation {
+pub(super) fn setup() -> Simulation {
     let mut s = Simulation::new(137);
     s.physics = Physics::new(20.0, 80.0);
     s.teleport(20.0, 80.0);
@@ -51,14 +51,14 @@ fn setup() -> Simulation {
     s.gpu_grains.enabled = true;
     s
 }
-fn wait(g: &mut Renderer, s: &mut Simulation) -> Result<()> {
+pub(super) fn wait(g: &mut Renderer, s: &mut Simulation) -> Result<()> {
     g.device.poll(wgpu::PollType::Wait {
         submission_index: None,
         timeout: Some(std::time::Duration::from_secs(30)),
     })?;
     g.environment.collect(&g.device, s)
 }
-fn steps(g: &mut Renderer, s: &mut Simulation, n: usize, wait_each: bool) -> Result<()> {
+pub(super) fn steps(g: &mut Renderer, s: &mut Simulation, n: usize, wait_each: bool) -> Result<()> {
     for _ in 0..n {
         while !g.environment_ready(s)? {
             wait(g, s)?;
@@ -79,7 +79,7 @@ fn steps(g: &mut Renderer, s: &mut Simulation, n: usize, wait_each: bool) -> Res
     }
     Ok(())
 }
-fn drain(g: &mut Renderer, s: &mut Simulation) -> Result<()> {
+pub(super) fn drain(g: &mut Renderer, s: &mut Simulation) -> Result<()> {
     g.environment.begin_checkpoint(&g.device, &g.queue, s);
     for _ in 0..20 {
         wait(g, s)?;
@@ -213,6 +213,7 @@ pub fn run() -> Result<()> {
         "GPU GAME PHASE CONTACT PASS: GPU-frozen cells stop flight before CPU material feedback"
     );
     static_contacts(&mut g)?;
+    crate::gpu_cell_checks::run(&mut g)?;
     g.reset_world(0);
     let mut streamed = setup();
     g.advance_environment(&mut streamed)?;

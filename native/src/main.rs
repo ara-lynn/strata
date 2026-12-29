@@ -26,6 +26,7 @@ mod frame_bench;
 mod gas;
 mod gas_checks;
 mod glow_checks;
+mod gpu_cell_checks;
 mod gpu_field_checks;
 mod gpu_flow_checks;
 mod gpu_grains_checks;

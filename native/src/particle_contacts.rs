@@ -21,6 +21,22 @@ pub trait SolidQuery {
     }
 }
 impl SolidQuery for Physics {
+    fn may_overlap_cells(&self, min: [i32; 2], max: [i32; 2]) -> bool {
+        self.props
+            .iter()
+            .filter(|p| !p.passable && p.physics_enabled)
+            .any(|p| {
+                let b = &self.scene.bodies[p.handle];
+                b.is_enabled()
+                    && b.colliders().iter().any(|&h| {
+                        let c = &self.scene.colliders[h];
+                        if c.is_sensor() {
+                            return false;
+                        }
+                        crate::engine::cell_contacts::may_overlap_rect(&self.scene, h, min, max, PX)
+                    })
+            })
+    }
     fn point_solid(&self, x: f32, y: f32) -> bool {
         Physics::point_solid(self, x, y)
     }
