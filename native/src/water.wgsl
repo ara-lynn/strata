@@ -1,14 +1,14 @@
 // Integer volume: exactly 4096 units per cell. Every exchange is a subtraction
 // from one cell and the identical addition to its partner. Disjoint pairs and
 // separate passes avoid atomics, races and the checkerboard update artefact.
-struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32>, actor:vec4<f32>,flow:vec4<f32> };
+struct Params { rect:vec4<i32>, mode:vec4<u32>, extra:vec4<u32>, actor:vec4<f32>,flow:vec4<f32>, thermal:vec4<u32>,curve:vec4<f32>,reserved:vec4<f32> };
 @group(0) @binding(0) var<storage,read_write> water:array<u32>;
 @group(0) @binding(1) var materials:texture_2d<u32>;
 @group(0) @binding(2) var<uniform> p:Params;
 @group(0) @binding(3) var<storage,read> tags:array<vec4<i32>>;
 @group(0) @binding(4) var<storage,read> support:array<u32>;
 @group(0) @binding(5) var<storage,read> pours:array<vec4<i32>>;
-@group(0) @binding(6) var<storage,read_write> dynamic_mask:array<u32>;
+@group(0) @binding(6) var<storage,read_write> dynamic_mask:array<atomic<u32>>;
 @group(0) @binding(7) var<storage,read> rigids:array<Rigid>;
 @group(0) @binding(8) var<storage,read_write> hydro:array<vec4<f32>>;
 @group(0) @binding(10) var local_flow:texture_2d<f32>;
@@ -21,15 +21,116 @@ fn valid(pos:vec2<i32>)->bool {
     if any(pos<vec2<i32>(0))||pos.x>=16384||pos.y>=5120{return false;}
     let tag=tags[slot(pos)];return tag.z==1&&all(tag.xy==pos/128);
 }
-fn solid(pos:vec2<i32>)->bool {return textureLoad(materials,pos%1024,0).r!=0u||dynamic_mask[index(pos)]!=0u;}
+fn solid(pos:vec2<i32>)->bool {
+ let mat=textureLoad(materials,pos%1024,0).r;
+ if p.thermal.y!=0u {let state=water[FIELD*6u+index(pos)];
+  if (state&65535u)>0u{return true;}
+  if (state&131072u)!=0u&&mat==p.thermal.x{return atomicLoad(&dynamic_mask[index(pos)])!=0u;}
+ }
+ return mat!=0u||atomicLoad(&dynamic_mask[index(pos)])!=0u;
+}
 fn liquid(pos:vec2<i32>)->f32 {if !valid(pos){return 0.0;}return min(1.0,f32(water[index(pos)])/f32(UNIT));}
 const FIELD:u32=1048576u;
 fn idle_region()->bool {return (p.extra.z&16u)!=0u&&support[FIELD*5u]==0u;}
 fn velocity(i:u32)->vec2<f32>{return vec2<f32>(bitcast<f32>(water[FIELD+i]),bitcast<f32>(water[FIELD*2u+i]));}
 fn old_velocity(pos:vec2<i32>)->vec2<f32>{if !valid(pos){return vec2<f32>(0);}let i=index(pos);return vec2<f32>(bitcast<f32>(support[FIELD+i]),bitcast<f32>(support[FIELD*2u+i]));}
 fn transport_momentum(ia:u32,ib:u32,va:u32,vb:u32,transfer:i32){
+ if p.thermal.y!=0u&&transfer!=0i {
+  let qa=bitcast<f32>(water[FIELD*5u+ia]);let qb=bitcast<f32>(water[FIELD*5u+ib]);
+  if qa!=0.0||qb!=0.0 {
+   var heat=qa*f32(transfer)/max(1.0,f32(va));
+   if transfer<0i {heat=qb*f32(transfer)/max(1.0,f32(vb));}
+   water[FIELD*5u+ia]=bitcast<u32>(qa-heat);water[FIELD*5u+ib]=bitcast<u32>(qb+heat);
+  }
+ }
  if transfer>0{let amount=f32(transfer);let v=(velocity(ib)*f32(vb)+velocity(ia)*amount)/max(1.0,f32(vb)+amount);water[FIELD+ib]=bitcast<u32>(v.x);water[FIELD*2u+ib]=bitcast<u32>(v.y);}
  else if transfer<0{let amount=f32(-transfer);let v=(velocity(ia)*f32(va)+velocity(ib)*amount)/max(1.0,f32(va)+amount);water[FIELD+ia]=bitcast<u32>(v.x);water[FIELD*2u+ia]=bitcast<u32>(v.y);}
+}
+
+// The phase carrier owns exactly the removed integer volume. A full event queue
+// postpones a transition, retaining its energy and quantity for a later tick.
+@compute @workgroup_size(64)
+fn thermal_ack(@builtin(global_invocation_id) id:vec3<u32>) {
+ if id.x>=u32(p.reserved.z){return;}
+ let ack=pours[u32(p.reserved.w)+id.x];if !valid(ack.xy){return;}
+ let i=index(ack.xy);water[FIELD*6u+i]=u32(ack.z);
+ if ack.w!=0 {water[FIELD*5u+i]=0u;}
+}
+@compute @workgroup_size(8,8)
+fn thermal_step(@builtin(global_invocation_id) id:vec3<u32>) {
+ let pos=p.rect.xy+vec2<i32>(id.xy);if any(pos>=p.rect.zw)||!valid(pos){return;}
+ let i=index(pos);let mat=textureLoad(materials,pos%1024,0).r;
+ var phase_tag=water[FIELD*6u+i];var q=bitcast<f32>(water[FIELD*5u+i]);
+ if (phase_tag&65536u)!=0u {
+  if ((phase_tag&65535u)>0u&&mat==p.thermal.x)||((phase_tag&131072u)!=0u&&mat==0u) {phase_tag=phase_tag& ~65536u;}
+ } else if (phase_tag&65535u)>0u&&mat!=p.thermal.x {
+  // The CPU's destruction system took ownership of the detached material.
+  phase_tag=0u;q=0.0;
+ }
+ if (phase_tag&131072u)!=0u&&mat==0u {phase_tag=0u;}
+ let is_ice=(phase_tag&65535u)>0u||(mat==p.thermal.x&&(phase_tag&131072u)==0u);
+ var quantity=water[i];if is_ice {quantity=phase_tag&65535u;if quantity==0u{quantity=UNIT;}}
+ if quantity==0u {water[FIELD*5u+i]=0u;water[FIELD*6u+i]=phase_tag;return;}
+ if !is_ice&&mat!=0u&&(phase_tag&131072u)==0u{return;}
+ let mass=f32(quantity)/f32(UNIT)*p.reserved.x;
+ if p.thermal.w>0u {
+  let tile=id.xy/16u;let header=pours[p.thermal.z+256u+tile.y*32u+tile.x];
+  for(var n=0u;n<u32(header.y);n++) {
+   let at=u32(header.x)+n;let source=u32(pours[p.thermal.z+1024u+at/4u][at%4u]);
+   let a=bitcast<vec4<f32>>(pours[p.thermal.z+source*2u]);
+   let b=bitcast<vec4<f32>>(pours[p.thermal.z+source*2u+1u]);
+   let d=distance(vec2<f32>(pos)+vec2<f32>(0.5),a.xy);
+   if d<a.z {let weight=1.0-d/a.z;
+    q+=phase_source_energy(q,mass,is_ice,a.w,b.x*weight,f32(p.extra.y)/60.0,p.curve);
+   }
+  }
+ }
+ q=max(q,select(-mass*p.curve.w-mass*p.curve.y*p.curve.x,-mass*p.curve.y*p.curve.x,is_ice));
+ let latent=mass*p.curve.w;
+ let transition=phase_transition(q,mass,is_ice,p.curve);
+ var next=mat;var changed=false;
+ if (phase_tag&65536u)==0u {
+  if transition==1&&water[i]+quantity<=MAX_PRESSURE {
+   next=0u;changed=true;
+  } else if transition== -1&&quantity==UNIT&&atomicLoad(&dynamic_mask[i])==0u {
+   let actor=abs(vec2<f32>(pos)+vec2<f32>(0.5)-p.actor.xy);
+   if p.extra.w==0u||actor.x>5.0||actor.y>11.0 {next=p.thermal.x;changed=true;}
+  }
+ }
+ if changed {
+  let event=atomicAdd(&dynamic_mask[FIELD],1u);
+  if event<4096u {
+   let at=FIELD+1u+event*4u;
+   atomicStore(&dynamic_mask[at],u32(pos.x));atomicStore(&dynamic_mask[at+1u],u32(pos.y));
+   atomicStore(&dynamic_mask[at+2u],next);atomicStore(&dynamic_mask[at+3u],mat);
+   if next==0u {water[i]+=quantity;phase_tag=131072u|65536u;q-=latent;}
+   else {water[i]=0u;phase_tag=quantity|65536u;q+=latent;}
+  }
+ } else if is_ice&&(phase_tag&65535u)==0u {phase_tag=quantity;}
+ water[FIELD*5u+i]=bitcast<u32>(q);water[FIELD*6u+i]=phase_tag;
+}
+
+fn thermal_carrier(pos:vec2<i32>)->vec2<u32> {
+ let i=index(pos);let mat=textureLoad(materials,pos%1024,0).r;
+ let tag=water[FIELD*6u+i];let quantity=tag&65535u;
+ if quantity>0u{return vec2<u32>(quantity,1u);}
+ if mat==p.thermal.x&&(tag&131072u)==0u{return vec2<u32>(UNIT,1u);}
+ if mat==0u||(tag&131072u)!=0u{return vec2<u32>(water[i],0u);}
+ return vec2<u32>(0u);
+}
+@compute @workgroup_size(8,8)
+fn thermal_contact(@builtin(global_invocation_id) id:vec3<u32>) {
+ let vertical=p.mode.x==0u;var offset=vec2<i32>(id.xy);
+ let lane=select(offset.x,offset.y,vertical);let mapped=lane*2+i32(p.mode.z);
+ if vertical {offset.y=mapped;}else{offset.x=mapped;}
+ let a=p.rect.xy+offset;let b=a+select(vec2<i32>(1,0),vec2<i32>(0,1),vertical);
+ if any(b>=p.rect.zw)||!valid(a)||!valid(b){return;}
+ let ia=index(a);let ib=index(b);let qa=bitcast<f32>(water[FIELD*5u+ia]);let qb=bitcast<f32>(water[FIELD*5u+ib]);
+ if qa==0.0&&qb==0.0{return;}
+ let ca=thermal_carrier(a);let cb=thermal_carrier(b);if ca.x==0u||cb.x==0u{return;}
+ let scale=p.reserved.x/f32(UNIT);
+ let heat=phase_contact_energy(qa,f32(ca.x)*scale,ca.y!=0u,qb,f32(cb.x)*scale,cb.y!=0u,p.reserved.y,f32(p.extra.y)/60.0,p.curve);
+ water[FIELD*5u+ia]=bitcast<u32>(qa+heat);water[FIELD*5u+ib]=bitcast<u32>(qb-heat);
 }
 // One invocation owns one velocity pair. Integer volume and wave fields are untouched.
 @compute @workgroup_size(8,8)
@@ -64,8 +165,8 @@ fn stamp(@builtin(global_invocation_id) id:vec3<u32>) {
     let count=select(u32(pours[64u+(header+1u)/4u][(header+1u)%4u]),p.extra.x,full);
     for(var j=0u;j<count;j++){
         var n=j;if !full{let at=start+j;n=u32(pours[64u+at/4u][at%4u]);}
-        let b=rigids[n];if rigid_inside(b,vec2<f32>(pos)+vec2<f32>(0.5)){occupied=1u;if dynamic_mask[ii]==0u&&water[ii]>0u&&b.motion.y>60.0&&max(liquid(vec2<i32>(b.pose.xy+vec2<f32>(-b.details.y-9.0,-b.details.z-2.0))),liquid(vec2<i32>(b.pose.xy+vec2<f32>(b.details.y+9.0,-b.details.z-2.0))))<0.1 {let side=select(-1.0,1.0,f32(pos.x)>b.pose.x);let size=min(1.4,sqrt(b.shape.x*b.shape.y)/20.0);let energy=clamp(b.motion.y*size,0.0,260.0);kick=vec2<f32>(side*energy*0.8+b.motion.x*0.3,-energy*1.1);}break;}
-    }}dynamic_mask[ii]=occupied;
+        let b=rigids[n];if rigid_inside(b,vec2<f32>(pos)+vec2<f32>(0.5)){occupied=1u;if atomicLoad(&dynamic_mask[ii])==0u&&water[ii]>0u&&b.motion.y>60.0&&max(liquid(vec2<i32>(b.pose.xy+vec2<f32>(-b.details.y-9.0,-b.details.z-2.0))),liquid(vec2<i32>(b.pose.xy+vec2<f32>(b.details.y+9.0,-b.details.z-2.0))))<0.1 {let side=select(-1.0,1.0,f32(pos.x)>b.pose.x);let size=min(1.4,sqrt(b.shape.x*b.shape.y)/20.0);let energy=clamp(b.motion.y*size,0.0,260.0);kick=vec2<f32>(side*energy*0.8+b.motion.x*0.3,-energy*1.1);}break;}
+    }}atomicStore(&dynamic_mask[ii],occupied);
     if p.extra.y>0u{v=(v+kick)*exp(-f32(p.extra.y)*0.025);if textureLoad(materials,pos%1024,0).r!=0u{v=vec2<f32>(0);}water[FIELD+ii]=bitcast<u32>(v.x);water[FIELD*2u+ii]=bitcast<u32>(v.y);}
 
 }
@@ -190,7 +291,7 @@ fn exchange(@builtin(global_invocation_id) id:vec3<u32>) {
     if sa&&sb {
         // Expel liquid through the interior of a moving body, upwards to its
         // boundary. Terrain walls remain impermeable, even when touching a body.
-        if vertical&&dynamic_mask[ia]!=0u&&dynamic_mask[ib]!=0u&&textureLoad(materials,a%1024,0).r==0u&&textureLoad(materials,b%1024,0).r==0u {
+        if vertical&&atomicLoad(&dynamic_mask[ia])!=0u&&atomicLoad(&dynamic_mask[ib])!=0u&&textureLoad(materials,a%1024,0).r==0u&&textureLoad(materials,b%1024,0).r==0u {
             let up=min(vb,MAX_PRESSURE-va);transport_momentum(ia,ib,va,vb,-i32(up));water[ia]=va+up;water[ib]=vb-up;
         }return;
     }
@@ -446,7 +547,7 @@ fn column_surface_from(x:i32,first:i32)->vec2<i32> {
 }
 fn column_surface(x:i32)->vec2<i32> {
     if (p.extra.z&32u)!=0u {
-        let row=bitcast<i32>(water[FIELD*5u+u32(x-p.rect.x)]);
+        let row=bitcast<i32>(water[FIELD*7u+u32(x-p.rect.x)]);
         if row>=0{return vec2<i32>(x,row);}return vec2<i32>(-1);
     }
     return column_surface_from(x,p.rect.y);
@@ -455,7 +556,7 @@ fn column_surface(x:i32)->vec2<i32> {
 fn cache_surfaces(@builtin(global_invocation_id) id:vec3<u32>) {
     if idle_region()||id.x>=u32(p.rect.z-p.rect.x){return;}
     let row=column_surface_from(p.rect.x+i32(id.x),p.rect.y).y;
-    water[FIELD*5u+id.x]=bitcast<u32>(row);
+    water[FIELD*7u+id.x]=bitcast<u32>(row);
 }
 // Cooperating lanes find the same first row; a known earlier row safely
 // terminates later scans. The engine gate returns workgroup-uniform activity.
@@ -469,11 +570,11 @@ fn cache_surfaces_parallel(@builtin(workgroup_id) group:vec3<u32>,@builtin(local
         if surface_at(vec2<i32>(x,y)){offer_first_match(y);break;}
     }
     let row=end_first_match(p.rect.w);
-    if lane==0u {water[FIELD*5u+group.x]=bitcast<u32>(row);}
+    if lane==0u {water[FIELD*7u+group.x]=bitcast<u32>(row);}
 }
 
 fn refresh_surface(q:vec2<i32>) {
-    let at=FIELD*5u+u32(q.x-p.rect.x);let previous=bitcast<i32>(water[at]);
+    let at=FIELD*7u+u32(q.x-p.rect.x);let previous=bitcast<i32>(water[at]);
     let changed=vec2<i32>(max(max(0,p.rect.y),q.y),min(p.rect.w-1,q.y+1));
     if changed.x>changed.y||(previous>=0&&previous<changed.x){return;}
     var replacement=-1;

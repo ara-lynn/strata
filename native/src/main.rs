@@ -50,6 +50,7 @@ mod spark_checks;
 mod surface;
 mod surface_checks;
 mod terrain_speck_checks;
+mod thermal_gameplay_checks;
 mod thermal_world_checks;
 mod water;
 mod water_checks;
@@ -154,10 +155,14 @@ struct App {
 }
 impl App {
     fn new() -> Self {
+        let mut sim = Simulation::new(strata_native::game_data::initial().world.default_seed);
+        if std::env::args().any(|a| a == "--thermal-demo") {
+            let _ = strata_native::thermal::visit_lake(&mut sim);
+        }
         Self {
             window: None,
             renderer: None,
-            sim: Simulation::new(strata_native::game_data::initial().world.default_seed),
+            sim,
             input: Input::default(),
             cursor: PhysicalPosition::new(400.0, 300.0),
             last: Instant::now(),
@@ -494,6 +499,13 @@ impl ApplicationHandler for App {
                         KeyCode::F5 if down => self.sim.weapon = Weapon::Shovel,
                         KeyCode::F6 if down => self.sim.weapon = Weapon::Pickaxe,
                         KeyCode::F7 if down => self.sim.weapon = Weapon::Dynamite,
+                        KeyCode::F8 if down => self.sim.weapon = Weapon::Freezer,
+                        KeyCode::F9 if down && !event.repeat => {
+                            self.status = match strata_native::thermal::visit_lake(&mut self.sim) {
+                                Ok(_) => "Озеро: F8 — заморозка, F4 — огнемёт".into(),
+                                Err(e) => e.to_string(),
+                            };
+                        }
                         KeyCode::KeyR if down => {
                             self.sim.hp = 100.0;
                             let y = self.sim.world.terrain.surface(43) as f32 - 20.0;
@@ -1505,6 +1517,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--thermal-world-test") {
         return thermal_world_checks::run(None);
+    }
+    if std::env::args().any(|a| a == "--thermal-gameplay-test") {
+        return thermal_gameplay_checks::run();
     }
     if std::env::args().any(|a| a == "--thermal-world-report") {
         let path = std::env::args()

@@ -171,6 +171,30 @@ impl ThermalDef {
     }
 }
 impl ThermalCurve {
+    /// Compact two-phase GPU profile: melting K, solid/liquid cp, latent EU/MU.
+    /// Enthalpy on the GPU is stored relative to the current carrier at melting K.
+    pub fn solid_liquid_parameters(&self) -> Result<[f32; 4]> {
+        ensure!(
+            self.stages.len() == 2
+                && self.stages[0].phase == Phase::Solid
+                && self.stages[1].phase == Phase::Liquid,
+            "GPU carrier requires solid/liquid curve"
+        );
+        let b = self.boundaries[0];
+        let values = [
+            b.temperature,
+            self.stages[0].specific_heat,
+            self.stages[1].specific_heat,
+            b.end - b.start,
+        ];
+        ensure!(
+            values
+                .iter()
+                .all(|v| (*v as f32).is_finite() && (*v as f32) > 0.0 && (*v as f32) <= 1e12),
+            "GPU thermal range"
+        );
+        Ok(values.map(|v| v as f32))
+    }
     pub fn phases(&self) -> impl ExactSizeIterator<Item = Phase> + '_ {
         self.stages.iter().map(|s| s.phase)
     }

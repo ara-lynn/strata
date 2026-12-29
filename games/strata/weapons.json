@@ -56,6 +56,14 @@
       "blast_radius": 48,
       "projectile_speed": 0,
       "projectile_lifetime": 0
+    },
+    {
+      "id": "Freezer",
+      "name": "Заморозка",
+      "cooldown": 0.035,
+      "blast_radius": 0,
+      "projectile_speed": 190,
+      "projectile_lifetime": 0.75
     }
   ]
 }

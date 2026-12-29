@@ -16,6 +16,7 @@ pub(crate) struct Payload {
     pub chunk: Arc<Chunk>,
     pub colors: Option<Arc<Vec<u32>>>,
     pub momentum: Option<Arc<Vec<u32>>>,
+    pub thermal: Option<Arc<Vec<u32>>>,
 }
 impl Payload {
     pub fn pack(&self) -> SavedChunk {
@@ -26,6 +27,7 @@ impl Payload {
             anchors: Runs::pack(self.chunk.anchors.iter().map(|&v| v as u32)),
             water: Runs::pack(self.chunk.water.iter().map(|v| v.to_bits())),
             colors: self.colors.as_ref().map(|v| Runs::pack(v.iter().copied())),
+            water_thermal: self.thermal.as_ref().map(|v| Runs::pack(v.iter().copied())),
             water_motion: self
                 .momentum
                 .as_ref()
@@ -54,6 +56,14 @@ pub(crate) fn unpack(saved: SavedChunk) -> Result<Payload> {
         .water_motion
         .map(|v| v.unpack(AREA * 2, u32::MAX).map(Arc::new))
         .transpose()?;
+    let thermal = saved
+        .water_thermal
+        .map(|v| v.unpack(AREA * 2, u32::MAX))
+        .transpose()?;
+    if let Some(v) = &thermal {
+        crate::thermal::validate_checkpoint(v)?;
+    }
+    let thermal = thermal.map(Arc::new);
     let bytes = |v: Runs| -> Result<Vec<u8>> {
         Ok(v.unpack(AREA, 21)?.into_iter().map(|v| v as u8).collect())
     };
@@ -74,6 +84,7 @@ pub(crate) fn unpack(saved: SavedChunk) -> Result<Payload> {
         }),
         colors,
         momentum,
+        thermal,
     })
 }
 #[derive(Clone)]

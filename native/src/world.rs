@@ -10,6 +10,7 @@ pub struct World {
     pub archive_error: Option<String>,
     pub chunks: SharedMap<Key, Chunk>,
     pub water_momentum: SharedMap<Key, Vec<u32>>,
+    pub water_thermal: SharedMap<Key, Vec<u32>>,
     pub colors: SharedMap<Key, Vec<u32>>,
     pub structural_changes: Vec<(i32, i32)>,
     pending: HashSet<Key>,
@@ -49,6 +50,7 @@ impl World {
             archive_error: None,
             chunks: SharedMap::new(),
             water_momentum: SharedMap::new(),
+            water_thermal: SharedMap::new(),
             colors: SharedMap::new(),
             structural_changes: Vec::new(),
             pending: HashSet::new(),
@@ -66,6 +68,12 @@ impl World {
             self.colors.insert(
                 p.key,
                 Arc::try_unwrap(colors).unwrap_or_else(|v| (*v).clone()),
+            );
+        }
+        if let Some(thermal) = p.thermal {
+            self.water_thermal.insert(
+                p.key,
+                Arc::try_unwrap(thermal).unwrap_or_else(|v| (*v).clone()),
             );
         }
         if let Some(momentum) = p.momentum {
@@ -98,6 +106,7 @@ impl World {
             chunk: Arc::new(chunk),
             colors: self.colors.remove(&key).map(Arc::new),
             momentum: self.water_momentum.remove(&key).map(Arc::new),
+            thermal: self.water_thermal.remove(&key).map(Arc::new),
         };
         self.archive.store_now(p)
     }
@@ -137,6 +146,7 @@ impl World {
                             self.chunks.remove(&p.key);
                             self.colors.remove(&p.key);
                             self.water_momentum.remove(&p.key);
+                            self.water_thermal.remove(&p.key);
                         }
                     }
                 }
@@ -204,6 +214,7 @@ impl World {
                 chunk: self.chunks.shared(&key).unwrap(),
                 colors: self.colors.shared(&key),
                 momentum: self.water_momentum.shared(&key),
+                thermal: self.water_thermal.shared(&key),
             });
         }
         // Unmodified terrain is reproducible; edits are evicted after archive acknowledgement.

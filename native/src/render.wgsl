@@ -114,11 +114,20 @@ struct VertexOut { @builtin(position) pos:vec4<f32>, @location(0) uv:vec2<f32> }
     let uv=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));
     return VertexOut(vec4<f32>(uv*vec2<f32>(2.0,-2.0)+vec2<f32>(-1.0,1.0),0.0,1.0),uv);
 }
+// The GPU phase carrier is authoritative before asynchronous CPU collision feedback.
+fn phase_material(material:u32,index:u32)->u32 {
+    if p.enemy_info.y<0.5{return material;}
+    let state=water[6291456u+index];
+    if (state&65535u)>0u{return u32(p.enemy_info.z);}
+    if (state&131072u)!=0u&&material==u32(p.enemy_info.z){return 0u;}
+    return material;
+}
 fn terrain_material(pos:vec2<i32>)->u32 {
     if pos.x<0||pos.y<0||pos.x>=16384||pos.y>=5120 {return 0u;}
     let chunk=pos/128;let slot=(chunk.y%8)*8+chunk.x%8;let tag=water_tags[slot];
     if tag.z!=1||any(tag.xy!=chunk){return 0u;}
-    return textureLoad(terrain,pos%vec2<i32>(1024),0).r;
+    let local=pos%128;let index=u32(slot*16384+local.y*128+local.x);
+    return phase_material(textureLoad(terrain,pos%vec2<i32>(1024),0).r,index);
 }
 fn cell(pos:vec2<i32>)->vec4<u32> {
     if pos.x<0||pos.y<0||pos.x>=16384||pos.y>=5120 {return vec4<u32>(0u);}
@@ -126,6 +135,8 @@ fn cell(pos:vec2<i32>)->vec4<u32> {
     if tag.z!=1||any(tag.xy!=chunk){return vec4<u32>(0u);}
     var data=textureLoad(terrain,pos%vec2<i32>(1024),0);
     let local=pos%128;let index=u32(slot*16384+local.y*128+local.x);
+    let phase=phase_material(data.r,index);
+    if phase!=data.r {data.r=phase;data.b=0u;data.a=phase;}
     if dynamic_mask[index]!=0u&&data.r==0u {data.r=8u;}
     return data;
 }
@@ -616,6 +627,7 @@ if !tile_reference{break;}}}
     }
     let hand=p.player.xy+vec2<f32>(0,9);let direction=select(vec2<f32>(sign(p.actor.w),0),normalize(p.aim.xy-hand+vec2<f32>(0.001)),abs(p.actor.w)>1.5);let swing=select(0.0,sin(p.hud.z/0.2*3.14159)*1.2,p.hud.y==4.0||p.hud.y==5.0);let axis=vec2<f32>(direction.x*cos(swing)-direction.y*sin(swing),direction.x*sin(swing)+direction.y*cos(swing));let weapon_delta=world-hand;let along=dot(weapon_delta,axis);let across=dot(weapon_delta,vec2<f32>(-axis.y,axis.x));
     if p.grab.z<0.5&&along>2.0&&along<13.0&&abs(across)<1.1{color=select(vec3<f32>(0.42,0.46,0.47),vec3<f32>(0.5,0.32,0.14),p.hud.y==4.0||p.hud.y==5.0)*max(vec3<f32>(0.5),lamp(world,false));}
+    if p.hud.y==7.0&&p.grab.z<0.5&&along>8.0&&along<13.0&&abs(across)<1.2{color=vec3<f32>(0.34,0.80,0.95)*max(vec3<f32>(0.5),lamp(world,false));}
     if p.grab.z<0.5&&(p.hud.y==4.0||p.hud.y==5.0)&&along>11.0&&along<15.0&&abs(across)<select(3.0,5.0,p.hud.y==5.0){color=vec3<f32>(0.62,0.67,0.69)*max(vec3<f32>(0.5),lamp(world,false));}
     // Opaque texels: the final matching object is the only visible contributor.
     // Traverse front to back and skip lighting for everything behind it.
@@ -655,12 +667,13 @@ if !tile_reference{break;}}}
     }
     if p.actor.z>=0.0&&((cross.x==0.0&&cross.y>=2.0&&cross.y<=4.0)||(cross.y==0.0&&cross.x>=2.0&&cross.x<=4.0)){color=vec3<f32>(0.9,0.8,0.5);emission=vec3<f32>(0);blocked=true;}
     if p.actor.z>=0.0 {
-    if screen.y>=281.0&&screen.y<298.0&&screen.x>=128.0&&screen.x<275.0{
-      emission=vec3<f32>(0);blocked=true;let slot=floor((screen.x-128.0)/21.0);let q=vec2<f32>((screen.x-128.0)%21.0,screen.y-281.0);color=vec3<f32>(0.055,0.065,0.08);if q.x<1.0||q.x>19.0||q.y<1.0||q.y>15.0{color=select(vec3<f32>(0.22,0.26,0.29),vec3<f32>(0.93,0.75,0.31),slot==p.hud.y);}
+    if screen.y>=281.0&&screen.y<298.0&&screen.x>=116.0&&screen.x<284.0{
+      emission=vec3<f32>(0);blocked=true;let slot=floor((screen.x-116.0)/21.0);let q=vec2<f32>((screen.x-116.0)%21.0,screen.y-281.0);color=vec3<f32>(0.055,0.065,0.08);if q.x<1.0||q.x>19.0||q.y<1.0||q.y>15.0{color=select(vec3<f32>(0.22,0.26,0.29),vec3<f32>(0.93,0.75,0.31),slot==p.hud.y);}
       if q.x>=5.0&&q.x<=15.0&&abs(q.y-8.0)<1.5{color=vec3<f32>(0.52,0.59,0.61);}
       if slot==1.0&&length(q-vec2<f32>(10,8))<4.0{color=vec3<f32>(0.3,0.45,0.22);}
       if slot==3.0&&q.x>12.0&&abs(q.y-8.0)<3.0{color=vec3<f32>(1,0.43,0.08);}
       if (slot==4.0||slot==5.0)&&q.x>12.0&&q.x<16.0&&abs(q.y-8.0)<select(4.0,6.0,slot==5.0){color=vec3<f32>(0.65,0.69,0.71);}
+      if slot==7.0&&q.x>11.0&&abs(q.y-8.0)<3.0{color=vec3<f32>(0.35,0.83,1.0);}
       if slot==6.0&&q.x>6.0&&q.x<14.0&&q.y>4.0&&q.y<12.0{color=vec3<f32>(0.77,0.15,0.09);}
     }
     if screen.x>=8.0&&screen.x<90.0&&screen.y>=8.0&&screen.y<15.0{emission=vec3<f32>(0);blocked=true;color=vec3<f32>(0.08,0.09,0.1);if screen.x>9.0&&screen.x<9.0+clamp(p.hud.x,0.0,100.0)*0.8&&screen.y>9.0&&screen.y<13.0{color=vec3<f32>(0.75,0.17,0.16);}}
@@ -721,6 +734,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         color=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0*lamp(world-select(vec2<f32>(0),vec2<f32>(0,size.y*0.5),algae),false);
         if algae {leaf=21u;}
     }
+    if material==65u {color=vec3<f32>(0.53,0.88,1.0)*max(vec3<f32>(0.3),lamp(world,false));}
     if material==63u {leaf=19u;color=vec3<f32>(0.95,0.06,0.12)*max(vec3<f32>(0.35),lamp(world,false));}
     if material==64u {leaf=20u;color=vec3<f32>(1,0.86,0.58)*max(vec3<f32>(0.35),lamp(world,false));}
     var glow=vec4<f32>(0,0,0,-1);

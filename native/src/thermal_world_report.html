@@ -5,7 +5,7 @@
 <button id="play">Воспроизвести</button><span id="time"></span><input id="seek" type="range" min="0" max="100" value="0" aria-label="Шаг симуляции">
 <div class="views"><div>Материал ячейки мира<br><canvas id="world" width="8" height="6"></canvas></div><div>Доля жидкой фазы в носителе<br><canvas id="phase" width="8" height="6"></canvas></div></div>
 <pre id="stats"></pre><p>Светлый цвет — лёд, синий — вода. При частичном плавлении ячейка удерживает смесь: энергия расходуется на переход, температура остаётся 0 °C. Свободная вода появляется после полного плавления ячейки. При охлаждении процесс идёт обратно.</p>
-<small>Изолированный CPU-стенд: 48 ячеек, 60 физических шагов/с. Жидкость здесь не течёт. Калибровка стенда: одна ячейка льда = 1 MU = 4096 единиц воды. Она не переопределяет плотности игры или коэффициент таяния снега. В обычной сцене новая термика пока не включена.</small>
+<small>Изолированный CPU-стенд: 48 ячеек, 60 физических шагов/с. Жидкость здесь не течёт. Калибровка стенда: одна ячейка льда = 1 MU = 4096 единиц воды. Она не переопределяет плотности игры или коэффициент таяния снега. В игре GPU-термика воды/льда проверяется огнемётом и «Заморозкой» (F8); F9 переводит к озеру.</small>
 <script>
 const frames=__FRAMES__, seek=document.getElementById('seek'), play=document.getElementById('play');let timer;
 function draw(){const f=frames[+seek.value], temps=f.pixels.map(p=>p.temperature), average=f.pixels.reduce((s,p)=>s+p.fraction,0)/48;

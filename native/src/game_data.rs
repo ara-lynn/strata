@@ -204,6 +204,8 @@ pub struct GasFields {
 #[serde(deny_unknown_fields)]
 pub struct WorldDef {
     #[serde(default)]
+    pub thermal: crate::thermal::Settings,
+    #[serde(default)]
     pub gas_flow: GasFlow,
     #[serde(default)]
     pub gas_fields: GasFields,
@@ -346,7 +348,7 @@ impl GamePack {
         };
         let materials = catalog_text("materials.json", &manifest.materials)?;
         let objects = catalog_text("objects.json", &manifest.objects)?;
-        crate::catalog::Catalog::parse(&materials, &objects)?;
+        let material_catalog = crate::catalog::Catalog::parse(&materials, &objects)?;
         let mut actor_file: Actors =
             serde_json::from_slice(&read(root, &manifest.actors, &mut watch_paths)?)?;
         ensure!(
@@ -469,6 +471,7 @@ impl GamePack {
                 && (4..crate::terrain::WIDTH - 4).contains(&world.spawn_x),
             "invalid world recipe"
         );
+        crate::thermal::compiled_curve(&material_catalog, &world.thermal)?;
         ensure!(world.surface.valid(), "invalid biome surface profile");
         ensure!(world.lakes.valid(), "invalid lake generation profile");
         crate::engine::fields::Fields::default().replace(world.field_sources.clone())?;

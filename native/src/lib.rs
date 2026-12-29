@@ -11,6 +11,7 @@ pub mod save;
 pub mod scenery;
 pub mod simulation;
 pub mod terrain;
+pub mod thermal;
 pub mod vegetation;
 pub mod weapons;
 pub mod weather;

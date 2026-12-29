@@ -69,5 +69,17 @@
     "flame": {
       "linear_drag": 8
     }
+  },
+  "thermal": {
+    "solid": 13,
+    "liquid": 255,
+    "freeze_temperature_k": 223.15,
+    "flame_temperature_k": 363.15,
+    "conductance": 7.0,
+    "freeze_speed": 190,
+    "freeze_radius": 8,
+    "freeze_lifetime": 0.75,
+    "reference_mass_per_cell": 1,
+    "conductivity": 5
   }
 }

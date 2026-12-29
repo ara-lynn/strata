@@ -54,6 +54,7 @@ pub struct Grain {
     pub mat: u8,
 }
 pub struct Simulation {
+    pub thermal: crate::thermal::Sources,
     pub spark_water: crate::spark_water::SparkWater,
     pub enemies: crate::kikimora::Kikimoras,
     pub blood_trails: crate::enemy_debris::BloodTrails,
@@ -125,6 +126,7 @@ impl Simulation {
         self.cooldown = weapon.cooldown();
         self.tool_animation = 0.2;
         match weapon {
+            Weapon::Freezer => self.thermal.emit(muzzle, dir),
             Weapon::Flamethrower => {
                 self.fire.jet(
                     source[0],
@@ -504,6 +506,7 @@ impl Simulation {
             physics.spawn(kind, x as f32, floor - size[1] * 0.5 - 1.0);
         }
         Self {
+            thermal: Default::default(),
             spark_water: Default::default(),
             enemies: Default::default(),
             blood_trails: Default::default(),
@@ -957,6 +960,8 @@ impl Simulation {
             .step(&mut self.world, &mut self.physics, self.camera);
         self.tick += 1;
         self.water_contacts.begin(self.tick);
+        self.thermal
+            .step(&self.world, &mut self.water_contacts, self.tick, dt);
         self.bubbles
             .begin_tick(&self.world, self.camera, self.tick, dt);
         self.vegetation.step_with_forces(

@@ -113,10 +113,16 @@ pub(crate) struct SavedChunk {
     #[serde(default)]
     pub(crate) water_motion: Option<Runs>,
     #[serde(default)]
+    pub(crate) water_thermal: Option<Runs>,
+    #[serde(default)]
     pub(crate) colors: Option<Runs>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    thermal_curve: Option<[f32; 4]>,
+    #[serde(default)]
+    thermal_mass_per_cell: Option<f32>,
     #[serde(default)]
     flow_sources: Vec<crate::engine::flows::FlowSource>,
     #[serde(default)]
@@ -186,6 +192,7 @@ pub struct PendingSnapshot {
     chunks: crate::shared_map::SharedMap<crate::world::Key, Chunk>,
     colors: crate::shared_map::SharedMap<crate::world::Key, Vec<u32>>,
     momentum: crate::shared_map::SharedMap<crate::world::Key, Vec<u32>>,
+    thermal: crate::shared_map::SharedMap<crate::world::Key, Vec<u32>>,
     archive: crate::shared_map::SharedMap<crate::world::Key, crate::world_archive::ArchiveFile>,
     _archive_directory: std::sync::Arc<tempfile::TempDir>,
 }
@@ -202,6 +209,10 @@ impl PendingSnapshot {
                 anchors: Runs::pack(c.anchors.iter().map(|&v| v as u32)),
                 water: Runs::pack(c.water.iter().map(|v| v.to_bits())),
                 colors: self.colors.get(&key).map(|v| Runs::pack(v.iter().copied())),
+                water_thermal: self
+                    .thermal
+                    .get(&key)
+                    .map(|v| Runs::pack(v.iter().copied())),
                 water_motion: self
                     .momentum
                     .get(&key)
@@ -231,6 +242,13 @@ impl Snapshot {
             "water checkpoint is not complete"
         );
         let header = Self {
+            thermal_curve: Some(crate::thermal::curve()?),
+            thermal_mass_per_cell: Some(
+                crate::game_data::initial()
+                    .world
+                    .thermal
+                    .reference_mass_per_cell,
+            ),
             game_id: crate::game_data::initial().manifest.id.clone(),
             surface_profile: s.world.terrain.surface_profile(),
             lake_profile: crate::game_data::initial().world.lakes,
@@ -295,6 +313,7 @@ impl Snapshot {
             chunks: s.world.chunks.clone(),
             colors: s.world.colors.clone(),
             momentum: s.world.water_momentum.clone(),
+            thermal: s.world.water_thermal.clone(),
             archive: s.world.archive.files.clone(),
             _archive_directory: s.world.archive.directory.clone(),
         })
@@ -316,6 +335,21 @@ impl Snapshot {
             self.generator < 5 || self.lake_profile == crate::game_data::initial().world.lakes,
             "world lake profile differs from the save; use its original game package or create a new map"
         );
+        if let Some(mass) = self.thermal_mass_per_cell {
+            ensure!(
+                mass == crate::game_data::initial()
+                    .world
+                    .thermal
+                    .reference_mass_per_cell,
+                "save thermal mass calibration differs from game resources"
+            );
+        }
+        if let Some(curve) = self.thermal_curve {
+            ensure!(
+                curve == crate::thermal::curve()?,
+                "save thermal profile differs from game resources"
+            );
+        }
         ensure!(self.snow.valid(), "invalid snow state");
         ensure!(self.vegetation.valid(), "invalid flexible vegetation state");
         ensure!(self.insects.valid(), "invalid insect state");
@@ -356,6 +390,11 @@ impl Snapshot {
                     .all(|v| v.is_finite() && *v >= 0.0 && *v <= 8.0),
                 "invalid water volume"
             );
+            if let Some(thermal) = c.water_thermal {
+                let data = thermal.unpack(AREA * 2, u32::MAX)?;
+                crate::thermal::validate_checkpoint(&data)?;
+                s.world.water_thermal.insert(c.key, data);
+            }
             if let Some(motion) = c.water_motion {
                 let data = motion.unpack(AREA * 2, u32::MAX)?;
                 ensure!(

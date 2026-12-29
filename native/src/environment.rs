@@ -7,6 +7,7 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 use strata_native::{physics::BodyInstance, simulation::Simulation, terrain::CHUNK};
 pub struct GpuEnvironment {
+    thermal_sources: Vec<[f32; 8]>,
     pub flows: strata_native::engine::gpu_flows::GpuFlows,
     pub fields: strata_native::engine::gpu_fields::GpuFields,
     pub water: GpuWater,
@@ -35,6 +36,7 @@ impl GpuEnvironment {
         );
         let gas = GpuGas::new(device, atlas, &water, &flows.texture, &fields.texture);
         Self {
+            thermal_sources: Vec::new(),
             flows,
             fields,
             water,
@@ -179,6 +181,7 @@ impl GpuEnvironment {
                 self.water.sync_slot(device, queue, &mut sim.world, (x, y));
             }
         }
+        self.water.acknowledge_thermal(queue, &sim.world);
         let response = &strata_native::game_data::initial().world.gas_flow;
         let water_profile = strata_native::catalog::get().material_profile(255);
         let water_drag = water_profile.flow_response.linear_drag;
@@ -208,6 +211,39 @@ impl GpuEnvironment {
         } else {
             self.fields.reset();
         }
+        self.thermal_sources.clear();
+        let thermal = &strata_native::game_data::initial().world.thermal;
+        for jet in sim.thermal.cold.iter().take(64) {
+            self.thermal_sources.push([
+                jet.position[0],
+                jet.position[1],
+                thermal.freeze_radius,
+                thermal.freeze_temperature_k,
+                thermal.conductance,
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
+        for s in sim
+            .fire
+            .sources
+            .iter()
+            .filter(|s| s.position[3] > 0.1)
+            .take(128 - self.thermal_sources.len())
+        {
+            self.thermal_sources.push([
+                s.position[0],
+                s.position[1],
+                (s.position[2] + 4.0).clamp(4.0, 24.0),
+                thermal.flame_temperature_k,
+                thermal.conductance * s.position[3].clamp(0.1, 1.0),
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
+        self.water.set_thermal_sources(&self.thermal_sources);
         self.water.prepare(
             queue,
             sim.camera,

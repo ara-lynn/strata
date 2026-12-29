@@ -1194,7 +1194,12 @@ impl Renderer {
         }
 
         let p = Params {
-            enemy_info: [enemy_count as f32, 0.0, 0.0, 0.0],
+            enemy_info: [
+                enemy_count as f32,
+                f32::from(self.environment.water.thermal_active()),
+                strata_native::game_data::initial().world.thermal.solid as f32,
+                0.0,
+            ],
             enemies: enemy_upload,
             fx: [
                 f32::from(u8::from(!self.disable_motion_blur && !self.editor_light)),
@@ -1372,6 +1377,20 @@ impl Renderer {
                         },
                     ],
                     [g.vx, g.vy],
+                ));
+            }
+        }
+        for (i, jet) in sim.thermal.cold.iter().enumerate() {
+            for n in 0..3 {
+                let phase = (i * 3 + n) as f32 * 2.4;
+                self.particle_upload.push(RenderParticle::new(
+                    [
+                        jet.position[0] + phase.sin() * 2.5,
+                        jet.position[1] + phase.cos() * 2.5,
+                        65.0,
+                        0.2,
+                    ],
+                    [0.0; 2],
                 ));
             }
         }

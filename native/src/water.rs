@@ -23,6 +23,12 @@ pub const UNIT: u32 = 4096;
 pub const SPLASH_BASE: usize = MAX_BODIES * 2 + 1;
 pub const SPLASH_COUNT: usize = (MAX_BODIES + 1) * 24;
 const SLOTS: usize = 64;
+const THERMAL_CAP: usize = 4096;
+const THERMAL_BYTES: u64 = (1 + THERMAL_CAP as u64 * 4) * 4;
+const HEAT_BASE: usize = 64 + strata_native::water_tiles::GPU_WORDS / 4;
+const HEAT_WORDS: usize = 256 + 768 + 2048;
+const ACK_BASE: usize = HEAT_BASE + HEAT_WORDS;
+const ACK_CAP: usize = THERMAL_CAP * 2;
 const SURFACE_COLUMNS: u32 = 512;
 const TILE_BYTES: u64 = AREA as u64 * 4;
 const PHASES: usize = 10;
@@ -39,6 +45,7 @@ const SCHEDULE: [[u32; 3]; PHASES] = [
     [1, 32, 1],
 ];
 type Snapshot = (Key, std::result::Result<Vec<u32>, String>);
+type ThermalResult = (u64, std::result::Result<Vec<[u32; 4]>, String>);
 type HydroResult = (u64, std::result::Result<Vec<FluidSample>, String>);
 pub struct WaterForcing {
     pub player: Option<[f32; 4]>,
@@ -48,6 +55,25 @@ pub struct WaterForcing {
     pub radial: Option<f32>,
 }
 pub struct GpuWater {
+    thermal_pipeline: wgpu::ComputePipeline,
+    thermal_curve: [f32; 4],
+    thermal_contact_pipeline: wgpu::ComputePipeline,
+    thermal_refs: Vec<u32>,
+    thermal_acks: Vec<[i32; 3]>,
+    thermal_ack_upload: Vec<[i32; 4]>,
+    thermal_ack_pipeline: wgpu::ComputePipeline,
+    thermal_active: bool,
+    thermal_slots: u64,
+    thermal_sources: Vec<[f32; 8]>,
+    thermal_bins: Vec<Vec<u32>>,
+    thermal_upload: Vec<[u32; 4]>,
+    thermal_tx: mpsc::Sender<ThermalResult>,
+    thermal_rx: mpsc::Receiver<ThermalResult>,
+    thermal_pending: usize,
+    thermal_ticks: std::collections::BTreeSet<u64>,
+    thermal_reads: std::collections::BTreeMap<u64, wgpu::Buffer>,
+    thermal_failed: std::collections::BTreeSet<u64>,
+    thermal_ready: bool,
     snapshot_slots: [u64; 3],
     snapshot_rect: Option<[i32; 4]>,
     pub(crate) reference_full_snapshots: bool,
@@ -116,6 +142,161 @@ pub struct GpuWater {
     last_hydro_tick: u64,
 }
 impl GpuWater {
+    pub fn acknowledge_thermal(&mut self, queue: &wgpu::Queue, world: &World) {
+        if self.thermal_acks.is_empty() {
+            return;
+        }
+        let solid = strata_native::game_data::initial().world.thermal.solid;
+        for [x, y, material] in self.thermal_acks.drain(..) {
+            let (key, _) = World::location(x, y);
+            let slot = Self::slot(key);
+            if self.slots.get(&slot) != Some(&key) {
+                continue;
+            }
+            let keep = world.get(x, y) == Some(material as u8);
+            let state = if keep && material == i32::from(solid) {
+                UNIT
+            } else {
+                0
+            };
+            self.thermal_ack_upload.push([
+                x,
+                y,
+                state as i32,
+                i32::from(!keep && material == i32::from(solid)),
+            ]);
+        }
+        assert!(
+            self.thermal_ack_upload.len() <= ACK_CAP,
+            "thermal acknowledgement budget"
+        );
+        if !self.thermal_ack_upload.is_empty() {
+            queue.write_buffer(
+                &self.pours,
+                (ACK_BASE * 16) as u64,
+                bytemuck::cast_slice(&self.thermal_ack_upload),
+            );
+        }
+    }
+    pub fn thermal_active(&self) -> bool {
+        self.thermal_active
+    }
+    pub fn set_thermal_sources(&mut self, sources: &[[f32; 8]]) {
+        self.thermal_sources.clear();
+        self.thermal_sources
+            .extend_from_slice(&sources[..sources.len().min(128)]);
+        self.thermal_active |= !sources.is_empty();
+    }
+    fn upload_thermal(&mut self, queue: &wgpu::Queue) {
+        if self.thermal_sources.is_empty() {
+            return;
+        }
+        self.thermal_bins.resize_with(768, Vec::new);
+        for bin in &mut self.thermal_bins {
+            bin.clear();
+        }
+        self.thermal_upload.clear();
+        self.thermal_upload.resize(1024, [0; 4]);
+        for (i, s) in self.thermal_sources.iter().enumerate() {
+            self.thermal_upload[i * 2] = [
+                s[0].to_bits(),
+                s[1].to_bits(),
+                s[2].to_bits(),
+                s[3].to_bits(),
+            ];
+            self.thermal_upload[i * 2 + 1] = [s[4].to_bits(), 0, 0, 0];
+            let a = [
+                ((s[0] - s[2] - self.rect[0] as f32) / 16.0).floor() as i32,
+                ((s[1] - s[2] - self.rect[1] as f32) / 16.0).floor() as i32,
+            ];
+            let b = [
+                ((s[0] + s[2] - self.rect[0] as f32) / 16.0).floor() as i32,
+                ((s[1] + s[2] - self.rect[1] as f32) / 16.0).floor() as i32,
+            ];
+            for y in a[1].max(0)..=b[1].min(23) {
+                for x in a[0].max(0)..=b[0].min(31) {
+                    self.thermal_bins[(y * 32 + x) as usize].push(i as u32);
+                }
+            }
+        }
+        self.thermal_refs.clear();
+        let refs = &mut self.thermal_refs;
+        for (i, bin) in self.thermal_bins.iter().enumerate() {
+            self.thermal_upload[256 + i] = [refs.len() as u32, bin.len() as u32, 0, 0];
+            refs.extend_from_slice(bin);
+        }
+        for group in refs.chunks(4) {
+            let mut packed = [0; 4];
+            packed[..group.len()].copy_from_slice(group);
+            self.thermal_upload.push(packed);
+        }
+        assert!(
+            self.thermal_upload.len() <= HEAT_WORDS,
+            "thermal source tile budget"
+        );
+        queue.write_buffer(
+            &self.pours,
+            (HEAT_BASE * 16) as u64,
+            bytemuck::cast_slice(&self.thermal_upload),
+        );
+    }
+    fn request_thermal_feedback(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.thermal_ready {
+            return;
+        }
+        self.thermal_ready = false;
+        self.thermal_pending += 1;
+        let tick = self.desired_tick;
+        self.thermal_ticks.insert(tick);
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("material phase events"),
+            size: THERMAL_BYTES,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(
+            &self.dynamic_mask,
+            TILE_BYTES * SLOTS as u64,
+            &read,
+            0,
+            THERMAL_BYTES,
+        );
+        queue.submit([encoder.finish()]);
+        self.thermal_reads.insert(tick, read.clone());
+        self.map_thermal(tick, read);
+    }
+    fn map_thermal(&self, tick: u64, read: wgpu::Buffer) {
+        let copy = read.clone();
+        let tx = self.thermal_tx.clone();
+        read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let result = r.map_err(|e| e.to_string()).and_then(|()| {
+                let data = copy
+                    .slice(..)
+                    .get_mapped_range()
+                    .map_err(|e| e.to_string())?;
+                let count = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+                let out = data[4..]
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .take(count.min(THERMAL_CAP))
+                    .map(|b| {
+                        std::array::from_fn(|i| {
+                            u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap())
+                        })
+                    })
+                    .collect();
+                drop(data);
+                copy.unmap();
+                Ok(out)
+            });
+            if result.is_err() {
+                copy.unmap();
+            }
+            let _ = tx.send((tick, result));
+        });
+    }
     /// Diagnostic dispatch only; does not change clocks or submit commands itself.
     pub(crate) fn diagnostic_wave_step(&self, encoder: &mut wgpu::CommandEncoder) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -147,7 +328,7 @@ impl GpuWater {
     ) -> Self {
         let dynamic_mask = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rigid body water mask"),
-            size: TILE_BYTES * SLOTS as u64,
+            size: TILE_BYTES * SLOTS as u64 + THERMAL_BYTES,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
@@ -163,7 +344,7 @@ impl GpuWater {
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("GPU authoritative water"),
-            size: TILE_BYTES * SLOTS as u64 * 5 + SURFACE_COLUMNS as u64 * 4,
+            size: TILE_BYTES * SLOTS as u64 * 7 + SURFACE_COLUMNS as u64 * 4,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
@@ -191,7 +372,7 @@ impl GpuWater {
         });
         let pours = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("water brush and body tile lists"),
-            size: 64 * 16 + strata_native::water_tiles::GPU_WORDS as u64 * 4,
+            size: ((ACK_BASE + ACK_CAP) * 16) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -245,7 +426,7 @@ impl GpuWater {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(80),
+                        min_binding_size: NonZeroU64::new(128),
                     },
                     count: None,
                 },
@@ -267,12 +448,13 @@ impl GpuWater {
             label: Some("conservative water compute"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
                     include_str!("body-common.wgsl"),
                     include_str!("engine/field-response.wgsl"),
                     include_str!("engine/flow-response.wgsl"),
                     include_str!("engine/first_match.wgsl"),
                     include_str!("engine/surface-wave.wgsl"),
+                    include_str!("engine/thermal-phase.wgsl"),
                     include_str!("water.wgsl")
                 )
                 .into(),
@@ -298,6 +480,10 @@ impl GpuWater {
         let hydro_pipeline = make("buoyancy");
         let serial_hydro_pipeline = make("buoyancy_serial");
         let impact_pipeline = make("impact_sources");
+        let thermal_pipeline = make("thermal_step");
+        let thermal_ack_pipeline = make("thermal_ack");
+        let thermal_contact_pipeline = make("thermal_contact");
+        let (thermal_tx, thermal_rx) = mpsc::channel();
         let splash_pipeline = make("splash_step");
         let wave_pipeline = make("surface_waves");
         let view = atlas.create_view(&Default::default());
@@ -334,7 +520,7 @@ impl GpuWater {
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &params,
                                 offset: (phase * 256) as u64,
-                                size: NonZeroU64::new(80),
+                                size: NonZeroU64::new(128),
                             }),
                         },
                         wgpu::BindGroupEntry {
@@ -370,6 +556,25 @@ impl GpuWater {
         let (tx, rx) = mpsc::channel();
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
+            thermal_pipeline,
+            thermal_contact_pipeline,
+            thermal_refs: Vec::new(),
+            thermal_acks: Vec::new(),
+            thermal_ack_upload: Vec::new(),
+            thermal_ack_pipeline,
+            thermal_curve: strata_native::thermal::curve().expect("validated thermal phases"),
+            thermal_active: false,
+            thermal_slots: 0,
+            thermal_sources: Vec::new(),
+            thermal_bins: Vec::new(),
+            thermal_upload: Vec::new(),
+            thermal_tx,
+            thermal_rx,
+            thermal_pending: 0,
+            thermal_ticks: Default::default(),
+            thermal_reads: Default::default(),
+            thermal_failed: Default::default(),
+            thermal_ready: false,
             snapshot_slots: [0; 3],
             snapshot_rect: None,
             reference_full_snapshots: false,
@@ -443,6 +648,35 @@ impl GpuWater {
     pub fn collect(&mut self, device: &wgpu::Device, world: &mut World) -> Result<()> {
         device.poll(wgpu::PollType::Poll)?;
         let mut error = None;
+        while let Ok((tick, result)) = self.thermal_rx.try_recv() {
+            let changes = match result {
+                Ok(v) => v,
+                Err(message) => {
+                    self.thermal_failed.insert(tick);
+                    error = Some(anyhow::Error::new(CheckpointReadError(message)));
+                    continue;
+                }
+            };
+            self.thermal_pending -= 1;
+            self.thermal_ticks.remove(&tick);
+            self.thermal_reads.remove(&tick);
+            self.thermal_failed.remove(&tick);
+            for [x, y, material, previous] in changes {
+                let (x, y) = (x as i32, y as i32);
+                self.thermal_acks.push([x, y, material as i32]);
+                if material == 0 {
+                    self.contact_water_possible = true;
+                }
+                if world.get(x, y) == Some(previous as u8) {
+                    world.set(x, y, material as u8);
+                    let (key, i) = World::location(x, y);
+                    if let Some(c) = world.chunks.get_mut(&key) {
+                        // Frozen water remains a connected floating sheet until broken.
+                        c.anchors[i] = if material != 0 { material as u8 } else { 0 };
+                    }
+                }
+            }
+        }
         while let Ok((key, result)) = self.rx.try_recv() {
             self.pending.remove(&key);
             let units = match result {
@@ -457,7 +691,33 @@ impl GpuWater {
                 .chunks
                 .get_mut(&key)
                 .context("GPU water chunk was evicted before its checkpoint")?;
-            let (volumes, momentum) = units.split_at(AREA);
+            let (volumes, rest) = units.split_at(AREA);
+            let (momentum, thermal) = rest.split_at(AREA * 2);
+            if thermal.len() == AREA * 2 {
+                let solid = strata_native::game_data::initial().world.thermal.solid;
+                for (i, &state) in thermal[AREA..].iter().enumerate() {
+                    if state & 65536 == 0 {
+                        continue;
+                    }
+                    let next = if state & 65535 > 0 { solid } else { 0 };
+                    if c.cells[i] == next || c.cells[i] != 0 && c.cells[i] != solid {
+                        continue;
+                    }
+                    c.cells[i] = next;
+                    c.anchors[i] = next;
+                    c.dirty = true;
+                    c.modified = true;
+                    let tile = (i / 128 / 32) * 4 + (i % 128 / 32);
+                    c.collision_revision[tile] = c.collision_revision[tile].wrapping_add(1);
+                }
+            }
+
+            if thermal.iter().any(|&v| v != 0) {
+                world.water_thermal.insert(key, thermal.to_vec());
+                c.modified = true;
+            } else {
+                world.water_thermal.remove(&key);
+            }
             if momentum.iter().any(|&v| v != 0) {
                 world.water_momentum.insert(key, momentum.to_vec());
                 c.modified = true;
@@ -488,17 +748,22 @@ impl GpuWater {
         }
     }
     fn capture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, key: Key) {
+        let components: &[usize] = if self.thermal_slots & (1u64 << slot) != 0 {
+            &[0, 1, 2, 5, 6]
+        } else {
+            &[0, 1, 2]
+        };
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("asynchronous water checkpoint"),
-            size: TILE_BYTES * 3,
+            size: TILE_BYTES * components.len() as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
-        for component in 0..3 {
+        for (component, &source) in components.iter().enumerate() {
             encoder.copy_buffer_to_buffer(
                 &self.buffer,
-                (component * SLOTS + slot) as u64 * TILE_BYTES,
+                (source * SLOTS + slot) as u64 * TILE_BYTES,
                 &read,
                 component as u64 * TILE_BYTES,
                 TILE_BYTES,
@@ -596,6 +861,27 @@ impl GpuWater {
                 bytemuck::cast_slice(&clear),
             );
         }
+        let clear_thermal = self.thermal_slots & (1u64 << slot) != 0;
+        self.thermal_slots &= !(1u64 << slot);
+        if let Some(thermal) = world.water_thermal.remove(&key) {
+            self.thermal_active = true;
+            self.thermal_slots |= 1u64 << slot;
+            for component in 0..2 {
+                queue.write_buffer(
+                    &self.buffer,
+                    ((5 + component) * SLOTS + slot) as u64 * TILE_BYTES,
+                    bytemuck::cast_slice(&thermal[component * AREA..(component + 1) * AREA]),
+                );
+            }
+        } else if clear_thermal {
+            for component in 5..=6 {
+                queue.write_buffer(
+                    &self.buffer,
+                    (component * SLOTS + slot) as u64 * TILE_BYTES,
+                    bytemuck::cast_slice(&clear),
+                );
+            }
+        }
         c.water_on_gpu = true;
         self.slots.insert(slot, key);
         self.tag_data[slot] = [key.0, key.1, 1, 0];
@@ -648,7 +934,36 @@ impl GpuWater {
         }
         self.surface_cache_active = !self.reference_column_water_steps
             && (self.rect[2] - self.rect[0]) as u32 <= SURFACE_COLUMNS;
+        if self.thermal_active {
+            for (&slot, &key) in &self.slots {
+                if key.0 * 128 < self.rect[2]
+                    && (key.0 + 1) * 128 > self.rect[0]
+                    && key.1 * 128 < self.rect[3]
+                    && (key.1 + 1) * 128 > self.rect[1]
+                {
+                    self.thermal_slots |= 1u64 << slot;
+                }
+            }
+        }
+        self.upload_thermal(queue);
+        let settings = &strata_native::game_data::initial().world.thermal;
+        let curve = self.thermal_curve;
         let mut data = [0u8; PHASES * 256];
+        for i in 0..PHASES {
+            data[i * 256 + 112..i * 256 + 128].copy_from_slice(bytemuck::cast_slice(&[
+                settings.reference_mass_per_cell,
+                settings.conductivity,
+                self.thermal_ack_upload.len() as f32,
+                ACK_BASE as f32,
+            ]));
+            data[i * 256 + 80..i * 256 + 96].copy_from_slice(bytemuck::cast_slice(&[
+                u32::from(settings.solid),
+                u32::from(self.thermal_active),
+                HEAT_BASE as u32,
+                self.thermal_sources.len() as u32,
+            ]));
+            data[i * 256 + 96..i * 256 + 112].copy_from_slice(bytemuck::cast_slice(&curve));
+        }
         for (i, phase) in SCHEDULE.into_iter().enumerate() {
             data[i * 256..i * 256 + 16].copy_from_slice(bytemuck::cast_slice(&self.rect));
             data[i * 256 + 16..i * 256 + 32].copy_from_slice(bytemuck::cast_slice(&[
@@ -733,6 +1048,17 @@ impl GpuWater {
         }
     }
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if !self.thermal_ack_upload.is_empty() {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("batched thermal acknowledgements"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.thermal_ack_pipeline);
+            pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.dispatch_workgroups((self.thermal_ack_upload.len() as u32).div_ceil(64), 1, 1);
+            self.thermal_ack_upload.clear();
+        }
+
         let steps = self.desired_tick.saturating_sub(self.last_tick).min(8);
         // Zero volume AND zero momentum are a fixed point of exchange and waves.
         // Keep stamp, impacts, feedback and the actual clock running in this case.
@@ -745,6 +1071,9 @@ impl GpuWater {
             steps
         };
         self.empty_steps_skipped += steps - solve_steps;
+        if steps > 0 && self.thermal_active {
+            encoder.clear_buffer(&self.dynamic_mask, TILE_BYTES * SLOTS as u64, Some(4));
+        }
 
         let gx = ((self.rect[2] - self.rect[0]) as u32).div_ceil(8);
         let gy = ((self.rect[3] - self.rect[1]) as u32).div_ceil(8);
@@ -858,6 +1187,25 @@ impl GpuWater {
             if self.reference_full_snapshots || wave + 1 < solve_steps {
                 self.copy_snapshot(encoder, 2);
             }
+        }
+        if steps > 0 && self.thermal_active {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("material enthalpy and phase transitions"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.thermal_contact_pipeline);
+            for (phase, bind) in self.bind.iter().take(4).enumerate() {
+                pass.set_bind_group(0, bind, &[]);
+                pass.dispatch_workgroups(
+                    if phase >= 2 { gx.div_ceil(2) } else { gx },
+                    if phase < 2 { gy.div_ceil(2) } else { gy },
+                    1,
+                );
+            }
+            pass.set_pipeline(&self.thermal_pipeline);
+            pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+            self.thermal_ready = true;
         }
         if steps != 0
             && self
@@ -977,6 +1325,7 @@ impl GpuWater {
         self.flow_steps += 1;
     }
     pub fn request_feedback(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.request_thermal_feedback(device, queue);
         if !self.hydro_ready {
             return;
         }
@@ -1030,7 +1379,9 @@ impl GpuWater {
         });
     }
     pub fn feedback_due(&self, target: u64) -> bool {
-        self.hydro_pending.first().is_some_and(|tick| {
+        self.thermal_ticks.first().is_some_and(|tick| {
+            tick.saturating_add(strata_native::simulation::ENVIRONMENT_FEEDBACK_DELAY) <= target
+        }) || self.hydro_pending.first().is_some_and(|tick| {
             tick.saturating_add(strata_native::simulation::ENVIRONMENT_FEEDBACK_DELAY) <= target
         })
     }
@@ -1080,6 +1431,12 @@ impl GpuWater {
         }
     }
     pub fn retry_failed(&mut self) {
+        for tick in std::mem::take(&mut self.thermal_failed) {
+            if let Some(read) = self.thermal_reads.get(&tick).cloned() {
+                read.unmap();
+                self.map_thermal(tick, read);
+            }
+        }
         let failed: Vec<_> = self.failed.drain().collect();
         for key in failed {
             if let Some(read) = self.readbacks.get(&key).cloned() {
@@ -1096,6 +1453,7 @@ impl GpuWater {
             queue.submit([encoder.finish()]);
         }
 
+        self.request_thermal_feedback(device, queue);
         let slots: Vec<_> = self.slots.drain().collect();
         for (slot, key) in slots {
             self.capture(device, queue, slot, key);
@@ -1104,10 +1462,21 @@ impl GpuWater {
         self.tags_dirty = true;
     }
     pub fn checkpoint_ready(&self) -> bool {
-        self.readbacks.is_empty()
+        self.readbacks.is_empty() && self.thermal_pending == 0 && !self.thermal_ready
     }
     pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
         self.snapshot_rect = None;
+        self.thermal_acks.clear();
+        self.thermal_ack_upload.clear();
+        self.thermal_active = false;
+        self.thermal_slots = 0;
+        self.thermal_sources.clear();
+        self.thermal_pending = 0;
+        self.thermal_ticks.clear();
+        self.thermal_reads.clear();
+        self.thermal_failed.clear();
+        self.thermal_ready = false;
+        (self.thermal_tx, self.thermal_rx) = mpsc::channel();
         self.contact_water_possible = false;
         self.restored_momentum_possible = false;
         self.slots.clear();
@@ -1153,7 +1522,10 @@ impl GpuWater {
             timeout: Some(Duration::from_secs(20)),
         })?;
         self.collect(device, world)?;
-        anyhow::ensure!(self.pending.is_empty(), "water checkpoints still pending");
+        anyhow::ensure!(
+            self.checkpoint_ready(),
+            "water or thermal checkpoints still pending"
+        );
         Ok(())
     }
 }

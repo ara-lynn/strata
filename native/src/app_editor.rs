@@ -348,7 +348,9 @@ impl App {
             }
             Action::Day => self.sim.night = !self.sim.night,
             Action::Weather => self.sim.weather.enabled = !self.sim.weather.enabled,
-            Action::Weapon(index) => self.sim.weapon = Weapon::ALL[index.min(6)],
+            Action::Weapon(index) => {
+                self.sim.weapon = Weapon::ALL[index.min(Weapon::ALL.len() - 1)]
+            }
             _ => {}
         }
         if self.preview_pending {

@@ -7,9 +7,10 @@ pub enum Weapon {
     Shovel,
     Pickaxe,
     Dynamite,
+    Freezer,
 }
 impl Weapon {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Launcher,
         Self::Grenade,
         Self::MachineGun,
@@ -17,6 +18,7 @@ impl Weapon {
         Self::Shovel,
         Self::Pickaxe,
         Self::Dynamite,
+        Self::Freezer,
     ];
     pub fn name(self) -> String {
         crate::game_data::live().weapons[self as usize].name.clone()
@@ -34,7 +36,7 @@ impl Weapon {
     }
     pub fn cycle(self, delta: i32) -> Self {
         let index = Self::ALL.iter().position(|&x| x == self).unwrap() as i32;
-        Self::ALL[(index + delta).rem_euclid(7) as usize]
+        Self::ALL[(index + delta).rem_euclid(Self::ALL.len() as i32) as usize]
     }
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
