@@ -39,6 +39,7 @@ mod gpu_island_checks;
 mod gpu_pair_checks;
 mod gpu_path_checks;
 mod gpu_physics_checks;
+mod gpu_pinned_path_checks;
 mod ice_body_checks;
 mod insect_checks;
 mod insect_force_checks;

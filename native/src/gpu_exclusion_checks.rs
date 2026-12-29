@@ -291,7 +291,8 @@ pub fn benchmark() -> Result<()> {
     crate::gpu_island_checks::benchmark(&mut g)?;
     crate::gpu_chain_checks::benchmark(&mut g)?;
     crate::gpu_cluster_checks::benchmark(&mut g)?;
-    crate::gpu_group_checks::benchmark(&mut g)
+    crate::gpu_group_checks::benchmark(&mut g)?;
+    crate::gpu_pinned_path_checks::benchmark(&mut g)
 }
 pub(super) fn time_step(
     g: &mut Renderer,
@@ -332,8 +333,16 @@ pub(super) fn time_step(
     );
     unique(&final_state)?;
     ensure!(
-        final_state.iter().all(|p| p.meta[2] & 65536 == 0),
-        "benchmark turned into pending CPU-return particles"
+        final_state
+            .iter()
+            .zip(initial)
+            .all(|(p, old)| p.meta[1] == old.meta[1]
+                && if old.meta[2] & 65536 != 0 {
+                    p.meta == old.meta && p.motion == old.motion
+                } else {
+                    p.meta[2] & 65536 == 0
+                }),
+        "benchmark changed held ownership/state or created pending CPU-return particles"
     );
     times.sort_by(f64::total_cmp);
     println!(

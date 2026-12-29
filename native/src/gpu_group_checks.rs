@@ -112,8 +112,8 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         "32-grain held workgroup failed actual first TOI"
     );
     ensure!(
-        tags(g, 1)?[0] & 0xc0000000 == 0x40000000,
-        "held graph bypassed the general solver"
+        tags(g, 1)?[0] & 0xc0000000 == 0x80000000,
+        "anchored path failed to certify"
     );
     drain(g, &mut s)?;
     ensure!(s.grains.len() == 32, "held workgroup lost material");
