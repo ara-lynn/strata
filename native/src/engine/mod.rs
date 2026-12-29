@@ -53,3 +53,7 @@ pub mod thermal_contacts;
 pub mod welds;
 
 pub mod gpu_particles;
+
+pub mod slot_pool;
+
+pub mod gpu_particle_feedback;

@@ -28,6 +28,8 @@ mod gas_checks;
 mod glow_checks;
 mod gpu_field_checks;
 mod gpu_flow_checks;
+mod gpu_grains_checks;
+mod gpu_grains_gpu;
 mod gpu_physics_checks;
 mod ice_body_checks;
 mod insect_checks;
@@ -269,7 +271,7 @@ impl App {
                 self.status = format!("Повторяем чтение воды: {error}");
                 r.environment.water.retry_failed();
             }
-            if r.environment.water.checkpoint_ready() {
+            if r.environment.checkpoint_ready(&self.sim) {
                 self.editor.waiting = false;
                 self.start_pending_test();
             }
@@ -1513,6 +1515,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--water-equilibrium-test") {
         return water_equilibrium_checks::run();
+    }
+    if std::env::args().any(|a| a == "--gpu-grains-test") {
+        return gpu_grains_checks::run();
     }
     if std::env::args().any(|a| a == "--gpu-physics-test") {
         return gpu_physics_checks::run(None);

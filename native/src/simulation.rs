@@ -54,6 +54,7 @@ pub struct Grain {
     pub mat: u8,
 }
 pub struct Simulation {
+    pub gpu_grains: crate::gpu_grains::Flights,
     pub thermal: crate::thermal::Sources,
     pub spark_water: crate::spark_water::SparkWater,
     pub enemies: crate::kikimora::Kikimoras,
@@ -506,6 +507,7 @@ impl Simulation {
             physics.spawn(kind, x as f32, floor - size[1] * 0.5 - 1.0);
         }
         Self {
+            gpu_grains: Default::default(),
             thermal: Default::default(),
             spark_water: Default::default(),
             enemies: Default::default(),
@@ -630,19 +632,19 @@ impl Simulation {
             let chips = self.physics.damage_wood(id, x, y, radius * 0.6);
             self.physics.released_pixels.extend(chips);
         }
+        if !self.gpu_grains.leases.is_empty() {
+            let impulse = [x, y, radius, 140.0 * crate::weapons::blast_impulse(radius)];
+            self.gpu_grains.blasts.push(impulse);
+            self.gpu_grains.history.push((self.tick, impulse));
+        }
         for g in &mut self.grains {
             let dx = g.x - x;
             let dy = g.y - y;
             let d = dx.hypot(dy).max(1.0);
             if d < radius * 3.0 {
-                let mass = match g.mat {
-                    14 | 11 => 0.6,
-                    3 => 1.0,
-                    4 => 2.5,
-                    7 => 2.0,
-                    _ => 1.5,
-                };
-                let force = (1.0 - d / (radius * 3.0)) * 140.0 / mass
+                let force = (1.0 - d / (radius * 3.0))
+                    * 140.0
+                    * crate::gpu_grains::blast_response(g.mat)
                     * crate::weapons::blast_impulse(radius);
                 g.vx += dx / d * force;
                 g.vy += dy / d * force;
@@ -884,6 +886,9 @@ impl Simulation {
         }
     }
     pub fn step(&mut self, input: &Input, aim: [f32; 2], dt: f32) {
+        self.gpu_grains
+            .history
+            .retain(|(tick, _)| tick.saturating_add(4) >= self.tick);
         if self.thermal.ice.input(
             input.fire && self.weapon == Weapon::Freezer && !input.flame,
             self.tick,
@@ -1421,6 +1426,25 @@ impl Simulation {
                 g.seed = Noise(self.world.terrain.seed ^ self.tick as u32)
                     .hash((g.x * 17.0) as i32 ^ i as i32, (g.y * 31.0) as i32)
                     .max(1);
+            }
+            if self.gpu_grains.eligible(g)
+                && !has_fields
+                && flows.is_empty()
+                && [-2.0, 0.0, 2.0].iter().all(|dx| {
+                    [-2.0, 0.0, 2.0].iter().all(|dy| {
+                        !self
+                            .world
+                            .solid((g.x + dx).floor() as i32, (g.y + dy).floor() as i32)
+                            && !contacts.point_solid(g.x + dx, g.y + dy)
+                    })
+                })
+            {
+                let grain = self.grains.swap_remove(i);
+                if let Err(grain) = self.gpu_grains.enroll(grain) {
+                    self.grains.push(grain);
+                    i += 1;
+                }
+                continue;
             }
             let field_acceleration = if has_fields {
                 fields.acceleration([g.x, g.y], profiles[g.mat as usize].field_response, None)

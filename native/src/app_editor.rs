@@ -41,7 +41,8 @@ impl App {
         self.editor.waiting = true;
         self.upload_water_edits();
         let r = self.renderer.as_mut().unwrap();
-        r.environment.water.begin_checkpoint(&r.device, &r.queue);
+        r.environment
+            .begin_checkpoint(&r.device, &r.queue, &mut self.sim);
     }
     fn commit_seed(&mut self) {
         if let Some(text) = self.seed_input.take()

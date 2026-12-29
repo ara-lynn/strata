@@ -240,6 +240,10 @@ impl Snapshot {
     }
     pub fn capture_deferred(s: &Simulation) -> Result<PendingSnapshot> {
         ensure!(
+            s.gpu_grains.leases.is_empty(),
+            "GPU particle checkpoint is not complete"
+        );
+        ensure!(
             s.world.chunks.values().all(|c| !c.water_on_gpu),
             "water checkpoint is not complete"
         );

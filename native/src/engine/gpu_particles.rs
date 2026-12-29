@@ -14,7 +14,7 @@ pub struct Particle {
 pub struct MotionMaterial {
     /// Acceleration xy and terminal speed xy, in world pixels and seconds.
     pub dynamics: [f32; 4],
-    /// Air drag, restitution, friction, reserved.
+    /// Air drag, restitution, friction, selective impulse response.
     pub contact: [f32; 4],
 }
 impl MotionMaterial {
@@ -31,9 +31,9 @@ impl MotionMaterial {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Params {
-    grid: [i32; 4],
-    info: [u32; 4],
+pub struct Params {
+    pub grid: [i32; 4],
+    pub info: [u32; 4],
 }
 pub struct GpuParticles {
     pub states: Buffer,
@@ -207,6 +207,48 @@ impl GpuParticles {
             }),
         );
         Ok(())
+    }
+    pub fn grid_buffer(&self) -> &Buffer {
+        &self.grid
+    }
+    pub fn material_buffer(&self) -> &Buffer {
+        &self.materials
+    }
+    pub fn parameter_buffer(&self) -> &Buffer {
+        &self.params
+    }
+    /// Configure a persistent sparse pool without overwriting GPU-owned positions.
+    pub fn configure_pool(
+        &mut self,
+        queue: &Queue,
+        origin: [i32; 2],
+        count: usize,
+        materials: &[MotionMaterial; 256],
+    ) -> Result<()> {
+        ensure!(
+            count <= self.capacity && materials.iter().all(|m| m.valid()),
+            "invalid GPU pool configuration"
+        );
+        self.count = count;
+        queue.write_buffer(&self.materials, 0, bytemuck::cast_slice(materials));
+        queue.write_buffer(
+            &self.params,
+            0,
+            bytemuck::bytes_of(&Params {
+                grid: [
+                    origin[0],
+                    origin[1],
+                    self.size[0] as i32,
+                    self.size[1] as i32,
+                ],
+                info: [count as u32, 3, 0, 0],
+            }),
+        );
+        Ok(())
+    }
+    pub fn write_slot(&self, queue: &Queue, index: usize, p: Particle) {
+        assert!(index < self.capacity);
+        queue.write_buffer(&self.states, (index * 32) as u64, bytemuck::bytes_of(&p));
     }
     pub fn count(&self) -> usize {
         self.count

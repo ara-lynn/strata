@@ -7,10 +7,11 @@ struct Params {grid:vec4<i32>,info:vec4<u32>};
 @group(0) @binding(3) var<uniform> p:Params;
 fn inside(c:vec2<i32>)->bool {return all(c>=p.grid.xy)&&all(c<p.grid.xy+p.grid.zw);}
 fn cell(c:vec2<i32>)->u32 {if !inside(c){return 0u;}let local=c-p.grid.xy;return cells[u32(local.y*p.grid.z+local.x)];}
+fn known(c:vec2<i32>)->bool {if !inside(c){return false;}return cell(c)<256u;}
 struct Hit {point:vec2<f32>,normal:vec2<f32>,material:u32,flags:u32};
 fn trace(start_pos:vec2<f32>,end_pos:vec2<f32>)->Hit {
  var c=vec2<i32>(floor(start_pos));let end=vec2<i32>(floor(end_pos));
- if !inside(c){return Hit(start_pos,vec2<f32>(0),0u,4u);}
+ if !known(c){return Hit(start_pos,vec2<f32>(0),0u,4u);}
  let initial=cell(c);if initial!=0u{return Hit(start_pos,vec2<f32>(0),initial,2u);}
  let delta=end_pos-start_pos;let direction=vec2<i32>(sign(delta));
  let interval=vec2<f32>(1.0)/max(abs(delta),vec2<f32>(1e-20));
@@ -22,28 +23,27 @@ fn trace(start_pos:vec2<f32>,end_pos:vec2<f32>)->Hit {
   let point=start_pos+delta*t;
   if abs(next.x-next.y)<=1e-5 {
    let x=c+vec2<i32>(direction.x,0);let y=c+vec2<i32>(0,direction.y);
-   if !inside(x)||!inside(y){return Hit(point,vec2<f32>(0),0u,4u);}
+   if !known(x)||!known(y){return Hit(point,vec2<f32>(0),0u,4u);}
    if cell(x)!=0u{return Hit(point,vec2<f32>(-f32(direction.x),0),cell(x),1u);}
    if cell(y)!=0u{return Hit(point,vec2<f32>(0,-f32(direction.y)),cell(y),1u);}
    c+=direction;next+=interval;
-   if !inside(c){return Hit(point,vec2<f32>(0),0u,4u);}
+   if !known(c){return Hit(point,vec2<f32>(0),0u,4u);}
    if cell(c)!=0u{return Hit(point,normalize(-vec2<f32>(direction)),cell(c),1u);}
   }else {
    let axis=select(0u,1u,next.y<next.x);c[axis]+=direction[axis];next[axis]+=interval[axis];
-   if !inside(c){return Hit(point,vec2<f32>(0),0u,4u);}
+   if !known(c){return Hit(point,vec2<f32>(0),0u,4u);}
    var normal=vec2<f32>(0);normal[axis]=-f32(direction[axis]);
    if cell(c)!=0u{return Hit(point,normal,cell(c),1u);}
   }
  }
  return Hit(end_pos,vec2<f32>(0),0u,0u);
 }
-@compute @workgroup_size(64)
-fn step(@builtin(global_invocation_id) id:vec3<u32>) {
- if id.x>=p.info.x{return;}
- var a=particles[id.x];let m=materials[a.identity.x];let dt=1.0/60.0;
- if !inside(vec2<i32>(floor(a.motion.xy))){a.identity.z=4u;particles[id.x]=a;return;}
- if cell(vec2<i32>(floor(a.motion.xy)))!=0u {a.identity.z=2u;particles[id.x]=a;return;}
- var v=clamp((a.motion.zw+m.dynamics.xy*dt)*exp(-m.contact.x*dt),-m.dynamics.zw,m.dynamics.zw);
+fn integrate(input:Particle)->Particle {
+ var a=input;let m=materials[a.identity.x];let dt=1.0/60.0;
+ if !known(vec2<i32>(floor(a.motion.xy))){a.identity.z=4u;return a;}
+ if cell(vec2<i32>(floor(a.motion.xy)))!=0u {a.identity.z=2u;return a;}
+ var v=clamp((a.motion.zw+m.dynamics.xy*dt)*exp(-select(vec2<f32>(m.contact.x),vec2<f32>(m.contact.x,0.0),(p.info.y&1u)!=0u)*dt),-m.dynamics.zw,m.dynamics.zw);
+ if (p.info.y&2u)!=0u {v=vec2<f32>(clamp((a.motion.z+m.dynamics.x*dt)*exp(-m.contact.x*dt),-m.dynamics.z,m.dynamics.z),clamp(a.motion.w+m.dynamics.y*dt,-m.dynamics.z,m.dynamics.w));}
  var position=a.motion.xy;var remaining=dt;var flags=0u;var blocked=false;
  for(var contact=0u;contact<3u;contact++) {
   let movement=v*remaining;let hit=trace(position,position+movement);flags=flags|hit.flags;
@@ -62,5 +62,8 @@ fn step(@builtin(global_invocation_id) id:vec3<u32>) {
   if remaining<=1e-6 {break;}
  }
  if !blocked {if inside(vec2<i32>(floor(position)))&&cell(vec2<i32>(floor(position)))==0u {a.motion=vec4<f32>(position,v);}else{flags=flags|2u;}}
- a.identity.z=flags;particles[id.x]=a;
+ a.identity.z=flags;return a;
 }
+
+@compute @workgroup_size(64)
+fn step(@builtin(global_invocation_id) id:vec3<u32>){if id.x<p.info.x{particles[id.x]=integrate(particles[id.x]);}}

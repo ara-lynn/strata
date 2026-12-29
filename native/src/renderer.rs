@@ -92,6 +92,7 @@ pub struct Renderer {
     pub(crate) terrain_upload_bytes: u64,
     visible: Vec<[f32; 4]>,
     particle_upload: Vec<RenderParticle>,
+    gpu_grain_offset: usize,
     actor_animation: strata_native::actor::Animation,
     actor_buffer: wgpu::Buffer,
 }
@@ -715,6 +716,7 @@ impl Renderer {
         let ui = crate::editor_ui::UiRenderer::new(&device, &queue, config.format);
         Ok(Self {
             particle_upload: Vec::with_capacity(65536),
+            gpu_grain_offset: 0,
             ui,
             ui_visible: false,
             editor_light: false,
@@ -1380,6 +1382,7 @@ impl Renderer {
                 ));
             }
         }
+        self.gpu_grain_offset = self.particle_upload.len();
         for (i, jet) in sim.thermal.cold.iter().enumerate() {
             for n in 0..3 {
                 let phase = (i * 3 + n) as f32 * 2.4;
@@ -1442,18 +1445,47 @@ impl Renderer {
             8,
             bytemuck::bytes_of(&f32::from(u8::from(self.bloom.active))),
         );
-        self.particle_upload.truncate(65536);
-        if !self.particle_upload.is_empty() {
-            self.queue.write_buffer(
-                &self.grain_buffer,
-                0,
-                bytemuck::cast_slice(&self.particle_upload),
-            );
+        let gpu_count = self
+            .environment
+            .grains
+            .as_ref()
+            .map_or(0, |g| g.render_count());
+        self.particle_upload.truncate(65536 - gpu_count);
+        self.gpu_grain_offset = self.gpu_grain_offset.min(self.particle_upload.len());
+        if gpu_count == 0 {
+            if !self.particle_upload.is_empty() {
+                self.queue.write_buffer(
+                    &self.grain_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.particle_upload),
+                );
+            }
+        } else {
+            let (before, after) = self.particle_upload.split_at(self.gpu_grain_offset);
+            if !before.is_empty() {
+                self.queue
+                    .write_buffer(&self.grain_buffer, 0, bytemuck::cast_slice(before));
+            }
+            if !after.is_empty() {
+                self.queue.write_buffer(
+                    &self.grain_buffer,
+                    ((self.gpu_grain_offset + gpu_count) * 32) as u64,
+                    bytemuck::cast_slice(after),
+                );
+            }
         }
         Ok(())
     }
     pub fn draw(&mut self, target: &wgpu::TextureView) -> wgpu::CommandBuffer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(grains) = &mut self.environment.grains {
+            grains.pack(
+                &self.device,
+                &mut encoder,
+                &self.grain_buffer,
+                self.gpu_grain_offset as u32,
+            );
+        }
         self.sky.encode(&mut encoder);
         self.surface_relief.encode(&mut encoder);
         {
@@ -1487,9 +1519,14 @@ impl Renderer {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_pipeline(&self.pipeline);
             pass.draw(0..3, 0..1);
-            if !self.particle_upload.is_empty() {
+            let gpu_count = self
+                .environment
+                .grains
+                .as_ref()
+                .map_or(0, |g| g.render_count());
+            if !self.particle_upload.is_empty() || gpu_count > 0 {
                 pass.set_pipeline(&self.particles);
-                pass.draw(0..6, 0..self.particle_upload.len() as u32);
+                pass.draw(0..6, 0..(self.particle_upload.len() + gpu_count) as u32);
             }
             pass.set_pipeline(&self.splashes);
             pass.draw(0..6, 0..crate::water::SPLASH_COUNT as u32);

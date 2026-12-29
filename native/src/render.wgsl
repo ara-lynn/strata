@@ -688,6 +688,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
 @vertex fn particle_vertex(@builtin(vertex_index) vi:u32,@builtin(instance_index) ii:u32)->ParticleOut {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
     let world=grains[ii].data.xy;let material=u32(grains[ii].data.z);
+    if material==65535u{return ParticleOut(vec4<f32>(-4,-4,0,1),vec3<f32>(0),vec2<f32>(0),255u,vec4<f32>(0,0,0,-1),vec2<f32>(0),vec2<f32>(0),0.0,vec2<f32>(1),0.0);}
     let rooted=material>=1024u&&material<5120u;let algae=material==66u;
     var plant_root=vec2<i32>(floor(world))+vec2<i32>(0,1);
     if rooted {let encoded=material-1024u;var dx=i32(encoded&63u);if dx>=32{dx-=64;}plant_root=vec2<i32>(floor(world))+vec2<i32>(dx,i32((encoded>>6u)&63u));}

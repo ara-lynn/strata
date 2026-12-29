@@ -239,7 +239,8 @@ impl App {
         self.pending_test = false;
         self.upload_water_edits();
         let r = self.renderer.as_mut().unwrap();
-        r.environment.water.begin_checkpoint(&r.device, &r.queue);
+        r.environment
+            .begin_checkpoint(&r.device, &r.queue, &mut self.sim);
         self.storage = Storage::Checkpoint(path);
         self.status = "Сохранение…".into();
         true
@@ -248,7 +249,7 @@ impl App {
     fn capture_map(&mut self) -> Result<Option<strata_native::save::PendingSnapshot>> {
         let r = self.renderer.as_mut().unwrap();
         r.environment.collect(&r.device, &mut self.sim)?;
-        if r.environment.water.checkpoint_ready() {
+        if r.environment.checkpoint_ready(&self.sim) {
             Ok(Some(Snapshot::capture_deferred(&self.sim)?))
         } else {
             Ok(None)

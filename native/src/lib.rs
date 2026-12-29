@@ -128,3 +128,5 @@ pub mod spark_water;
 pub mod water_bodies;
 
 pub mod water_contacts;
+
+pub mod gpu_grains;

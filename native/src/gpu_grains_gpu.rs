@@ -1,0 +1,496 @@
+//! Live-game adapter: leased flight, GPU collision mask, native rendering and checkpoints.
+use anyhow::{Result, ensure};
+use strata_native::{
+    engine::{
+        gpu_particle_feedback::{Kind, ParticleFeedback},
+        gpu_particles::{GpuParticles, MotionMaterial, Particle},
+        slot_pool::SlotPool,
+    },
+    gpu_grains::CAPACITY,
+    simulation::Simulation,
+};
+use wgpu::util::DeviceExt;
+use wgpu::*;
+const EVENTS_SIZE: u64 = (16 + CAPACITY * 32) as u64;
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Commands {
+    counts: [u32; 4],
+    air: [f32; 4],
+    impulses: [[f32; 4]; 256],
+}
+pub struct GpuGrains {
+    pub backend: GpuParticles,
+    queue: Queue,
+    events: Buffer,
+    commands: Buffer,
+    pool_bind: BindGroup,
+    pool_pipeline: ComputePipeline,
+    collision_bind: BindGroup,
+    collision_pipeline: ComputePipeline,
+    pack_pipeline: ComputePipeline,
+    pack_layout: BindGroupLayout,
+    pack_params: Buffer,
+    pack_bind: Option<BindGroup>,
+    feedback: ParticleFeedback,
+    desired: u64,
+    last: u64,
+    active: usize,
+    high_water: usize,
+    need_feedback: bool,
+    want_snapshot: bool,
+    snapshot_pending: bool,
+    pub steps: u64,
+}
+fn storage(binding: u32, read_only: bool) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::COMPUTE,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+fn uniform(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::COMPUTE,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+fn pipeline(
+    device: &Device,
+    label: &str,
+    layout: &BindGroupLayout,
+    source: String,
+    entry: &str,
+) -> ComputePipeline {
+    let shader = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some(label),
+        source: ShaderSource::Wgsl(source.into()),
+    });
+    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_compute_pipeline(&ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        module: &shader,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+fn bind(device: &Device, layout: &BindGroupLayout, buffers: &[&Buffer]) -> BindGroup {
+    device.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &buffers
+            .iter()
+            .enumerate()
+            .map(|(i, b)| BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect::<Vec<_>>(),
+    })
+}
+impl GpuGrains {
+    pub fn new(
+        device: &Device,
+        queue: &Queue,
+        atlas: &Texture,
+        water: &crate::water::GpuWater,
+        tick: u64,
+    ) -> Result<Self> {
+        let backend = GpuParticles::new(device, [512, 384], CAPACITY)?;
+        let events = device.create_buffer(&BufferDescriptor {
+            label: Some("GPU flight return events"),
+            size: EVENTS_SIZE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let commands = device.create_buffer(&BufferDescriptor {
+            label: Some("GPU flight commands"),
+            size: std::mem::size_of::<Commands>() as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let pool_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                storage(0, false),
+                storage(1, true),
+                storage(2, true),
+                uniform(3),
+                storage(4, false),
+                uniform(5),
+            ],
+        });
+        let pool_bind = bind(
+            device,
+            &pool_layout,
+            &[
+                &backend.states,
+                backend.grid_buffer(),
+                backend.material_buffer(),
+                backend.parameter_buffer(),
+                &events,
+                &commands,
+            ],
+        );
+        let pool_pipeline = pipeline(
+            device,
+            "leased GPU particle flight",
+            &pool_layout,
+            format!(
+                "{}\n{}",
+                include_str!("engine/gpu_particles.wgsl"),
+                include_str!("engine/gpu_particle_pool.wgsl")
+            ),
+            "pool_step",
+        );
+        let collision_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Uint,
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                storage(1, true),
+                storage(2, true),
+                storage(3, false),
+                uniform(4),
+                storage(5, true),
+                storage(6, true),
+            ],
+        });
+        let solid: [u32; 257] = std::array::from_fn(|i| {
+            if i == 256 {
+                u32::from(strata_native::game_data::initial().world.thermal.solid)
+            } else {
+                u32::from(strata_native::reactive_liquids::solid_material(i as u8))
+            }
+        });
+        let solid = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("game collision material classes"),
+            contents: bytemuck::cast_slice(&solid),
+            usage: BufferUsages::STORAGE,
+        });
+        let collision_bind = device.create_bind_group(&BindGroupDescriptor {
+            label: None,
+            layout: &collision_layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&atlas.create_view(&Default::default())),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: water.dynamic_mask.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: water.tags.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: backend.grid_buffer().as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 4,
+                    resource: backend.parameter_buffer().as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: solid.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 6,
+                    resource: water.buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let collision_pipeline = pipeline(
+            device,
+            "GPU flight collision snapshot",
+            &collision_layout,
+            include_str!("gpu_grain_collision.wgsl").into(),
+            "collision",
+        );
+        let pack_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[storage(0, true), storage(1, false), uniform(2)],
+        });
+        let pack_pipeline = pipeline(
+            device,
+            "GPU flight native draw packing",
+            &pack_layout,
+            include_str!("gpu_grain_pack.wgsl").into(),
+            "pack",
+        );
+        let pack_params = device.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(Self {
+            backend,
+            queue: queue.clone(),
+            events,
+            commands,
+            pool_bind,
+            pool_pipeline,
+            collision_bind,
+            collision_pipeline,
+            pack_pipeline,
+            pack_layout,
+            pack_params,
+            pack_bind: None,
+            feedback: ParticleFeedback::new(device, CAPACITY),
+            desired: tick,
+            last: tick.saturating_sub(1),
+            active: 0,
+            high_water: 0,
+            need_feedback: false,
+            want_snapshot: false,
+            snapshot_pending: false,
+            steps: 0,
+        })
+    }
+    #[cfg(debug_assertions)]
+    pub fn inject_readback_failure(&self) {
+        self.feedback.fail_next.set(true);
+    }
+    pub fn prepare(&mut self, sim: &mut Simulation) -> Result<()> {
+        sim.gpu_grains.region = Some([
+            sim.camera[0],
+            sim.camera[1],
+            sim.camera[0] + 400.0,
+            sim.camera[1] + 300.0,
+        ]);
+        self.desired = sim.tick;
+        self.active = sim.gpu_grains.leases.len();
+        self.high_water = sim.gpu_grains.leases.high_water();
+        if self.active == 0 {
+            sim.gpu_grains.blasts.clear();
+            return Ok(());
+        }
+        let table = std::array::from_fn(|i| {
+            let m = strata_native::catalog::get().material(i as u8);
+            let drag = match i {
+                3 => 1.0,
+                4 => 0.22,
+                5 => 0.55,
+                7 => 0.25,
+                _ => 0.6,
+            };
+            let response = strata_native::gpu_grains::blast_response(i as u8);
+            MotionMaterial {
+                dynamics: [
+                    0.0,
+                    m.acceleration[0] + m.acceleration[1] * 0.5,
+                    10000.0,
+                    m.terminal_speed[0] + m.terminal_speed[1],
+                ],
+                contact: [drag, 0.0, m.friction, response],
+            }
+        });
+        self.backend.configure_pool(
+            &self.queue,
+            [
+                (sim.camera[0] as i32 - 32).div_euclid(32) * 32,
+                (sim.camera[1] as i32 - 32).div_euclid(32) * 32,
+            ],
+            self.high_water,
+            &table,
+        )?;
+        for (ticket, p) in sim.gpu_grains.spawns.drain(..) {
+            self.backend
+                .write_slot(&self.queue, SlotPool::<()>::index(ticket).unwrap(), p);
+        }
+        ensure!(
+            sim.gpu_grains.blasts.len() <= 256,
+            "GPU radial command budget exceeded"
+        );
+        let mut commands = Commands {
+            counts: [
+                u32::from(
+                    !sim.physics.fields.is_empty()
+                        || !sim.physics.flows.is_empty()
+                        || sim.gpu_grains.checkpoint,
+                ),
+                sim.gpu_grains.blasts.len() as u32,
+                0,
+                0,
+            ],
+            air: [sim.wind, 0.0, 0.0, 0.0],
+            impulses: [[0.0; 4]; 256],
+        };
+        for (s, b) in commands
+            .impulses
+            .iter_mut()
+            .zip(sim.gpu_grains.blasts.drain(..))
+        {
+            *s = [b[0], b[1], b[2] * 3.0, b[3]];
+        }
+        self.queue
+            .write_buffer(&self.commands, 0, bytemuck::bytes_of(&commands));
+        Ok(())
+    }
+    pub fn encode(&mut self, e: &mut CommandEncoder) {
+        if self.active == 0
+            || self.desired <= self.last
+            || self.want_snapshot
+            || self.snapshot_pending
+        {
+            return;
+        }
+        e.clear_buffer(&self.events, 0, Some(4));
+        {
+            let mut p = e.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("GPU owned granular flight"),
+                timestamp_writes: None,
+            });
+            p.set_pipeline(&self.collision_pipeline);
+            p.set_bind_group(0, &self.collision_bind, &[]);
+            p.dispatch_workgroups(64, 48, 1);
+            p.set_pipeline(&self.pool_pipeline);
+            p.set_bind_group(0, &self.pool_bind, &[]);
+            p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+        }
+        self.need_feedback = true;
+        self.last = self.desired;
+        self.steps += 1;
+    }
+    pub fn request(&mut self, device: &Device) {
+        if self.need_feedback
+            && self.feedback.request(
+                device,
+                &self.queue,
+                &self.events,
+                EVENTS_SIZE,
+                self.last,
+                Kind::Events,
+            )
+        {
+            self.need_feedback = false;
+        }
+        if self.want_snapshot
+            && self.feedback.request(
+                device,
+                &self.queue,
+                &self.backend.states,
+                (self.high_water * 32) as u64,
+                self.last,
+                Kind::Snapshot,
+            )
+        {
+            self.want_snapshot = false;
+            self.snapshot_pending = true;
+        }
+    }
+    pub fn begin_checkpoint(&mut self, device: &Device, sim: &mut Simulation) {
+        sim.gpu_grains.checkpoint = true;
+        sim.gpu_grains.enabled = false;
+        self.high_water = sim.gpu_grains.leases.high_water();
+        for (ticket, p) in sim.gpu_grains.spawns.drain(..) {
+            self.backend
+                .write_slot(&self.queue, SlotPool::<()>::index(ticket).unwrap(), p);
+        }
+        if !sim.gpu_grains.leases.is_empty() {
+            self.want_snapshot = true;
+            self.request(device);
+        } else {
+            sim.gpu_grains.checkpoint = false;
+        }
+    }
+    pub fn collect(&mut self, device: &Device, sim: &mut Simulation) -> Result<()> {
+        for (tick, kind, values) in self.feedback.collect(
+            sim.tick.saturating_add(1),
+            sim.gpu_grains.checkpoint || self.want_snapshot || self.snapshot_pending,
+        )? {
+            for p in values {
+                if let Some(mut g) = sim.gpu_grains.accept(p) {
+                    sim.gpu_grains.late_impulses(&mut g, tick);
+                    let index = SlotPool::<()>::index(p.meta[1]).unwrap();
+                    self.backend.write_slot(
+                        &self.queue,
+                        index,
+                        Particle {
+                            motion: [0.0; 4],
+                            meta: [0; 4],
+                        },
+                    );
+                    sim.grains.push(g);
+                }
+            }
+            if kind == Kind::Snapshot {
+                self.snapshot_pending = false;
+                sim.gpu_grains.checkpoint = false;
+            }
+        }
+        self.active = sim.gpu_grains.leases.len();
+        self.request(device);
+        Ok(())
+    }
+    pub fn ready(&self, target: u64) -> bool {
+        !self.need_feedback
+            && !self.want_snapshot
+            && !self.snapshot_pending
+            && self.feedback.available()
+            && !self.feedback.due(target)
+    }
+    pub fn checkpoint_ready(&self, sim: &Simulation) -> bool {
+        sim.gpu_grains.leases.is_empty()
+            && self.feedback.is_empty()
+            && !self.want_snapshot
+            && !self.snapshot_pending
+            && !self.need_feedback
+    }
+    pub fn render_count(&self) -> usize {
+        if self.active == 0 { 0 } else { self.high_water }
+    }
+    pub fn pack(&mut self, device: &Device, e: &mut CommandEncoder, target: &Buffer, offset: u32) {
+        let count = self.render_count() as u32;
+        if count == 0 {
+            return;
+        }
+        if self.pack_bind.is_none() {
+            self.pack_bind = Some(bind(
+                device,
+                &self.pack_layout,
+                &[&self.backend.states, target, &self.pack_params],
+            ));
+        }
+        self.queue.write_buffer(
+            &self.pack_params,
+            0,
+            bytemuck::cast_slice(&[offset, count, 0, 0]),
+        );
+        let mut p = e.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("GPU flight instances"),
+            timestamp_writes: None,
+        });
+        p.set_pipeline(&self.pack_pipeline);
+        p.set_bind_group(0, self.pack_bind.as_ref().unwrap(), &[]);
+        p.dispatch_workgroups(count.div_ceil(64), 1, 1);
+    }
+}

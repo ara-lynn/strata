@@ -7,6 +7,9 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 use strata_native::{physics::BodyInstance, simulation::Simulation, terrain::CHUNK};
 pub struct GpuEnvironment {
+    pub grains: Option<crate::gpu_grains_gpu::GpuGrains>,
+    atlas: wgpu::Texture,
+    gpu_grains_requested: bool,
     ice_snapshot: Option<Vec<strata_native::world::Key>>,
     ice_request: Option<Vec<strata_native::world::Key>>,
     ice_commit: Option<Vec<strata_native::world::Key>>,
@@ -39,6 +42,9 @@ impl GpuEnvironment {
         );
         let gas = GpuGas::new(device, atlas, &water, &flows.texture, &fields.texture);
         Self {
+            gpu_grains_requested: std::env::args().any(|a| a == "--gpu-grains"),
+            grains: None,
+            atlas: atlas.clone(),
             ice_snapshot: None,
             ice_request: None,
             ice_commit: None,
@@ -54,6 +60,7 @@ impl GpuEnvironment {
         }
     }
     pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
+        self.grains = None;
         self.ice_snapshot = None;
         self.ice_request = None;
         self.ice_commit = None;
@@ -81,6 +88,11 @@ impl GpuEnvironment {
             self.warning = Some(error.to_string());
         }
         self.water.retry_failed();
+        if let Some(grains) = &mut self.grains
+            && let Err(error) = grains.collect(device, sim)
+        {
+            self.warning = Some(format!("Повторяем чтение GPU-частиц: {error}"));
+        }
         if self.ice_snapshot.is_some() && self.water.checkpoint_ready() {
             let keys = self.ice_snapshot.take().unwrap();
             let mut ice = std::mem::take(&mut sim.thermal.ice);
@@ -176,10 +188,27 @@ impl GpuEnvironment {
         }
         Ok(())
     }
+    pub fn begin_checkpoint(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sim: &mut Simulation,
+    ) {
+        if let Some(grains) = &mut self.grains {
+            grains.begin_checkpoint(device, sim);
+        }
+        self.water.begin_checkpoint(device, queue);
+    }
+    pub fn checkpoint_ready(&self, sim: &Simulation) -> bool {
+        self.water.checkpoint_ready()
+            && self.grains.as_ref().is_none_or(|g| g.checkpoint_ready(sim))
+            && sim.gpu_grains.leases.is_empty()
+    }
     pub fn ready(&mut self, device: &wgpu::Device, sim: &mut Simulation) -> Result<bool> {
         self.collect(device, sim)?;
         let target = sim.tick.saturating_add(1);
-        Ok(self.ice_snapshot.is_none()
+        Ok(self.grains.as_ref().is_none_or(|g| g.ready(target))
+            && self.ice_snapshot.is_none()
             && !self.water.feedback_due(target)
             && !self.gas.feedback_due(target))
     }
@@ -321,6 +350,28 @@ impl GpuEnvironment {
                     .then_some([field_response.smoke.magnetic, field_response.flame.magnetic]),
             },
         );
+        let want_gpu = sim.gpu_grains.enabled || self.gpu_grains_requested;
+        if want_gpu && !sim.gpu_grains.checkpoint {
+            if self.grains.is_none() {
+                match crate::gpu_grains_gpu::GpuGrains::new(
+                    device,
+                    queue,
+                    &self.atlas,
+                    &self.water,
+                    sim.tick,
+                ) {
+                    Ok(g) => self.grains = Some(g),
+                    Err(e) => self.warning = Some(e.to_string()),
+                }
+            }
+            sim.gpu_grains.enabled = self.grains.is_some();
+        }
+        if let Some(grains) = &mut self.grains
+            && let Err(error) = grains.prepare(sim)
+        {
+            self.warning = Some(error.to_string());
+            grains.begin_checkpoint(device, sim);
+        }
         if sim.thermal.ice.holding() {
             self.ice_request = None;
         }
@@ -339,9 +390,15 @@ impl GpuEnvironment {
         self.fields.encode(&mut encoder);
         self.water.encode(&mut encoder);
         self.gas.encode(&mut encoder);
+        if let Some(grains) = &mut self.grains {
+            grains.encode(&mut encoder);
+        }
         queue.submit([encoder.finish()]);
         self.water.request_feedback(device, queue);
         self.gas.request_feedback(device, queue);
+        if let Some(grains) = &mut self.grains {
+            grains.request(device);
+        }
         if let Some(keys) = self.ice_request.take() {
             self.water.snapshot_resident(device, queue, &keys);
             self.ice_snapshot = Some(keys);
