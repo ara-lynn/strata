@@ -215,6 +215,7 @@ pub fn run() -> Result<()> {
     static_contacts(&mut g)?;
     crate::gpu_exclusion_checks::run(&mut g)?;
     crate::gpu_pair_checks::run(&mut g)?;
+    crate::gpu_island_checks::run(&mut g)?;
     crate::gpu_cell_checks::run(&mut g)?;
     g.reset_world(0);
     let mut streamed = setup();

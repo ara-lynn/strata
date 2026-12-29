@@ -27,7 +27,7 @@ fn enqueue(s: &mut Simulation, x: f32, y: f32, vx: f32, vy: f32, seed: u32) -> R
     );
     Ok(())
 }
-fn read(g: &Renderer, n: usize) -> Result<Vec<Particle>> {
+pub(super) fn read(g: &Renderer, n: usize) -> Result<Vec<Particle>> {
     let bytes = crate::capture::read_storage(
         &g.device,
         &g.queue,
@@ -41,7 +41,7 @@ fn read(g: &Renderer, n: usize) -> Result<Vec<Particle>> {
         .map(|b| bytemuck::pod_read_unaligned(b))
         .collect())
 }
-fn unique(particles: &[Particle]) -> Result<()> {
+pub(super) fn unique(particles: &[Particle]) -> Result<()> {
     let mut cells = std::collections::HashSet::new();
     for p in particles.iter().filter(|p| p.meta[1] != 0) {
         ensure!(
@@ -62,11 +62,13 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     g.advance_environment(&mut s)?;
     enqueue(&mut s, 100.5, 150.5, 60.0, cancel, 1)?;
     enqueue(&mut s, 102.5, 150.5, -60.0, cancel, 2)?;
-    // This deliberately crowded neighbourhood exercises raster arbitration;
-    // mutually isolated pairs now use continuous contacts before that stage.
+    // More than four connected swept bodies force the raster fallback; smaller
+    // closed groups now stop continuously before endpoint arbitration.
     enqueue(&mut s, 101.5, 151.5, 0.0, cancel, 3)?;
+    enqueue(&mut s, 100.5, 152.5, 0.0, cancel, 4)?;
+    enqueue(&mut s, 102.5, 152.5, 0.0, cancel, 5)?;
     steps(g, &mut s, 1, true)?;
-    let particles = read(g, 3)?;
+    let particles = read(g, 5)?;
     unique(&particles)?;
     ensure!(
         particles[0].motion[0].floor() == 101.0
@@ -75,7 +77,7 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         "empty-cell contention did not select a stable winner/stop its rejected peer"
     );
     drain(g, &mut s)?;
-    ensure!(s.grains.len() == 3, "contention lost material");
+    ensure!(s.grains.len() == 5, "contention lost material");
     // Reuse the same buffers with newer slot generations; no old claim may remain.
     s.grains.clear();
     s.gpu_grains.enabled = true;
@@ -83,7 +85,7 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     enqueue(&mut s, 224.5, 150.5, -60.0, cancel, 4)?;
     g.advance_environment(&mut s)?;
     steps(g, &mut s, 1, true)?;
-    let reused = read(g, 3)?;
+    let reused = read(g, 5)?;
     unique(&reused)?;
     ensure!(
         reused
@@ -119,7 +121,9 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     g.advance_environment(&mut s)?;
     let ring = [
         [100.5, 150.5, 60.0, 0.0],
-        [101.5, 150.5, 0.0, 60.0],
+        [101.5, 150.5, 60.0, 0.0],
+        [102.5, 150.5, 0.0, 60.0],
+        [102.5, 151.5, -60.0, 0.0],
         [101.5, 151.5, -60.0, 0.0],
         [100.5, 151.5, 0.0, -60.0],
     ];
@@ -127,7 +131,7 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         enqueue(&mut s, p[0], p[1], p[2], p[3] + cancel, 1 + i as u32)?;
     }
     steps(g, &mut s, 1, true)?;
-    let cycle = read(g, 4)?;
+    let cycle = read(g, 6)?;
     unique(&cycle)?;
     ensure!(
         cycle
@@ -137,9 +141,9 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         "crowded cycle passed raster dependencies"
     );
     drain(g, &mut s)?;
-    ensure!(s.grains.len() == 4, "crowded cycle lost mass");
+    ensure!(s.grains.len() == 6, "crowded cycle lost mass");
     println!(
-        "GPU EXCLUSION DENSE CYCLE PASS: four-way occupied cycle remains blocked when sparse CCD is inapplicable"
+        "GPU EXCLUSION DENSE CYCLE PASS: six-way occupied cycle remains blocked above the closed-island limit"
     );
 
     g.reset_world(0);
@@ -275,7 +279,8 @@ pub fn run(g: &mut Renderer) -> Result<()> {
 pub fn benchmark() -> Result<()> {
     let mut g = pollster::block_on(Renderer::new(None))?;
     run(&mut g)?;
-    crate::gpu_pair_checks::benchmark(&mut g)
+    crate::gpu_pair_checks::benchmark(&mut g)?;
+    crate::gpu_island_checks::benchmark(&mut g)
 }
 pub(super) fn time_step(
     g: &mut Renderer,

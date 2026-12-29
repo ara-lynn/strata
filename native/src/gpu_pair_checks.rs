@@ -8,7 +8,15 @@ use strata_native::{
     engine::gpu_particles::Particle,
     simulation::{Grain, Simulation},
 };
-fn add(s: &mut Simulation, mat: u8, x: f32, y: f32, vx: f32, vy: f32, seed: u32) -> Result<()> {
+pub(super) fn add(
+    s: &mut Simulation,
+    mat: u8,
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    seed: u32,
+) -> Result<()> {
     let m = strata_native::catalog::get().material(mat);
     ensure!(
         s.gpu_grains

@@ -1,5 +1,5 @@
-// Bounded sparse-pair CCD. Dense swept groups retain raster exclusion until a
-// multi-contact solver is available; no candidate overflow or N*N scan.
+// Bounded pair/small-island CCD. Larger swept groups retain raster exclusion;
+// no candidate overflow or global N*N scan.
 const BIN_SIDE:i32=16;
 fn ccd_bins()->vec2<i32>{return (p.grid.zw+vec2<i32>(BIN_SIDE-1))/BIN_SIDE;}
 fn ccd_words()->u32{return (arrayLength(&frame)+31u)/32u;}
@@ -25,7 +25,7 @@ fn ccd_build(@builtin(global_invocation_id) id:vec3<u32>){
 fn ccd_candidates(@builtin(global_invocation_id) id:vec3<u32>){
  if id.x>=p.info.x||frame[id.x].before.identity.y==0u{return;}
  let bounds=frame[id.x].bounds;let lo=bin_low(bounds);let hi=bin_high(bounds);let bins=ccd_bins();
- var candidate=REJECT;var count=0u;let summaries=((p.info.x+31u)/32u+31u)/32u;
+ var found=array<u32,4>(REJECT,REJECT,REJECT,REJECT);var count=0u;let summaries=((p.info.x+31u)/32u+31u)/32u;
  for(var y=lo.y;y<=hi.y;y++){for(var x=lo.x;x<=hi.x;x++){
   let bin=u32(y*bins.x+x);
   for(var s=0u;s<summaries;s++){
@@ -35,45 +35,47 @@ fn ccd_candidates(@builtin(global_invocation_id) id:vec3<u32>){
     var bits=atomicLoad(&occupants[ccd_offset()+bin*ccd_words()+word]);
     while bits!=0u {
      let peer=word*32u+firstTrailingBit(bits);bits&=bits-1u;
-     if peer==id.x||peer==candidate||peer>=p.info.x{continue;}
+     if peer==id.x||peer>=p.info.x{continue;}
+     var repeated=false;for(var i=0u;i<count;i++){repeated=repeated||found[i]==peer;}
+     if repeated{continue;}
      if frame[peer].before.identity.y!=0u&&swept_overlap(bounds,frame[peer].bounds){
-      candidate=peer;count+=1u;
-      if count==2u {frame[id.x].ccd_peer=REJECT;frame[id.x].ccd_count=2u;return;}
+      found[count]=peer;count+=1u;
+      if count==4u {frame[id.x].neighbors=found;frame[id.x].ccd_peer=REJECT;frame[id.x].ccd_count=4u;return;}
      }
     }
    }
   }
  }}
- frame[id.x].ccd_peer=candidate;frame[id.x].ccd_count=count;
+ frame[id.x].neighbors=found;frame[id.x].ccd_peer=select(REJECT,found[0],count==1u);frame[id.x].ccd_count=count;
 }
 fn ccd_dynamic(i:u32)->bool {
  return (frame[i].predicted.identity.z&65542u)==0u&&frame[i].reserved==0u;
 }
 fn ccd_held(i:u32)->bool{return (frame[i].predicted.identity.z&65536u)!=0u;}
-struct SweepHit {time:f32,axes:u32};
+struct SweepHit {time:f32,axes:u32,raw:f32};
 fn pair_sweep(a:u32,b:u32)->SweepHit {
  let r=frame[a].before.motion.xy-frame[b].before.motion.xy;
  let d=(frame[a].predicted.motion.xy-frame[a].before.motion.xy)-(frame[b].predicted.motion.xy-frame[b].before.motion.xy);
  // Initial continuous overlaps are a different packing problem. Never erase a
  // particle or invent a contact normal to hide invalid input.
- if all(abs(r)<vec2<f32>(0.9999)){return SweepHit(1.0,0u);}
+ if all(abs(r)<vec2<f32>(0.9999)){return SweepHit(1.0,0u,1.0);}
  var enter=-1e30;var leave=1e30;var axes=0u;
  for(var k=0u;k<2u;k++){
-  if abs(d[k])<1e-8 {if abs(r[k])>=0.999999{return SweepHit(1.0,0u);}}
+  if abs(d[k])<1e-8 {if abs(r[k])>=0.999999{return SweepHit(1.0,0u,1.0);}}
   else {
    let a=(-1.0-r[k])/d[k];let b=(1.0-r[k])/d[k];let near=min(a,b);let far=max(a,b);
    if near>enter+1e-6{enter=near;axes=1u<<k;}else if abs(near-enter)<=1e-6{axes|=1u<<k;}
    leave=min(leave,far);
   }
  }
- if enter< -1e-6||enter>1.0||leave<max(0.0,enter){return SweepHit(1.0,0u);}
+ if enter< -1e-6||enter>1.0||leave<max(0.0,enter){return SweepHit(1.0,0u,1.0);}
  var valid=0u;var rate=1e30;
  for(var k=0u;k<2u;k++){
   let normal=select(-1.0,1.0,r[k]+d[k]*enter>=0.0);
   if (axes&(1u<<k))!=0u&&d[k]*normal< -1e-7 {valid|=1u<<k;rate=min(rate,abs(d[k]));}
  }
- if valid==0u{return SweepHit(1.0,0u);}
- return SweepHit(max(0.0,enter-0.002/max(rate,1e-6)),valid);
+ if valid==0u{return SweepHit(1.0,0u,1.0);}
+ return SweepHit(max(0.0,enter-0.002/max(rate,1e-6)),valid,max(0.0,enter));
 }
 @compute @workgroup_size(64)
 fn ccd_contacts(@builtin(global_invocation_id) id:vec3<u32>){
