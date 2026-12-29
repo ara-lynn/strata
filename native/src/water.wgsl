@@ -331,13 +331,22 @@ fn previous_wave(pos:vec2<i32>)->vec2<f32> {
     }
     return vec2<f32>(0);
 }
-fn neighbour_height(pos:vec2<i32>,fallback:f32)->f32 {
+fn neighbouring_surface(pos:vec2<i32>)->vec2<i32> {
     for(var offset=0;offset<=6;offset++) {
         let dy=select(-(offset+1)/2,offset/2,offset%2==0);
         let q=pos+vec2<i32>(0,dy);
-        if free_surface(q){return previous_wave(q).x;}
+        if free_surface(q){return q;}
     }
-    return fallback;
+    return vec2<i32>(-1);
+}
+fn wave_neighbour(pos:vec2<i32>,side:i32)->vec2<i32> {
+    let direction=vec2<i32>(side,0);
+    let other=neighbouring_surface(pos+direction);
+    if other.x<0{return other;}
+    // Reciprocal links form an undirected graph, even around stepped banks
+    // and several tiny pools stacked in the same column.
+    if any(neighbouring_surface(other-direction)!=pos){return vec2<i32>(-1);}
+    return other;
 }
 @compute @workgroup_size(8,8)
 fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
@@ -346,15 +355,20 @@ fn surface_waves(@builtin(global_invocation_id) id:vec3<u32>) {
     let i=index(pos);
     if !free_surface(pos) {water[FIELD*3u+i]=0u;water[FIELD*4u+i]=0u;return;}
     let old=previous_wave(pos);
-    let left=neighbour_height(pos-vec2<i32>(1,0),old.x);
-    let right=neighbour_height(pos+vec2<i32>(1,0),old.x);
-    var far_left=left;var far_right=right;
-    // A wider stencil must never jump over a one-cell wall or displaced hull.
-    if !solid(pos-vec2<i32>(1,0)){far_left=neighbour_height(pos-vec2<i32>(2,0),left);}
-    if !solid(pos+vec2<i32>(1,0)){far_right=neighbour_height(pos+vec2<i32>(2,0),right);}
-    // Short capillary ripples disperse instead of preserving one broad hump.
-    // Stronger damping removes long-lived travelling ridges after the impact.
-    let acceleration=surface_acceleration(old.x,vec2<f32>(left,right),vec2<f32>(far_left,far_right),1764.0,120.0,3.0);
+    let left_pos=wave_neighbour(pos,-1);let right_pos=wave_neighbour(pos,1);
+    var left=old.x;var right=old.x;var far_left=old.x;var far_right=old.x;
+    if left_pos.x>=0 {
+        left=previous_wave(left_pos).x;far_left=left;
+        let far=wave_neighbour(left_pos,-1);
+        if far.x>=0{far_left=previous_wave(far).x;}
+    }
+    if right_pos.x>=0 {
+        right=previous_wave(right_pos).x;far_right=right;
+        let far=wave_neighbour(right_pos,1);
+        if far.x>=0{far_right=previous_wave(far).x;}
+    }
+    let links=vec2<f32>(select(0.0,1.0,left_pos.x>=0),select(0.0,1.0,right_pos.x>=0));
+    let acceleration=surface_acceleration(old.x,vec2<f32>(left,right),vec2<f32>(far_left,far_right),links,1764.0,120.0,3.0);
     var v=(old.y+acceleration/60.0)*0.965;
     var h=old.x+v/60.0;
     for(var n=0u;n<=p.extra.x;n++) {

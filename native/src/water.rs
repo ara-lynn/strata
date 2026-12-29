@@ -689,7 +689,7 @@ impl GpuWater {
                 )
             };
             let near = plan(1, 1);
-            let waves = plan(2, 9);
+            let waves = plan(2, 12);
             // One entry snapshot freezes both velocities and waves. The larger
             // wave footprint is also conservative for velocity readers.
             self.snapshot_slots = [waves, near, waves];

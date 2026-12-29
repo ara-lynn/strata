@@ -102,3 +102,5 @@ open native/target/STRATA.app
 Параллельный поиск первых поверхностей: `./native/run.sh run --release --locked -- --water-surface-search-test`. Парный замер против последовательного построения того же кэша: `./native/run.sh run --release --locked -- --water-surface-search-bench` — среда + GPU wait, без рендера/UI; остальные оптимизации одинаковы.
 
 Региональные снимки воды проверяются командой `./native/run.sh run --release --locked -- --water-snapshot-test`. Парный замер с полным копированием: `./native/run.sh run --release --locked -- --water-snapshot-bench` (среда + GPU wait, без рендера/UI; показывает реальный объём копий за шаг).
+
+Устойчивость воды на неровном мелководье и границах чанков: `./native/run.sh run --release --locked -- --water-equilibrium-test`. Точная копия проблемного мира: `./native/run.sh run --release --locked -- --water-equilibrium-snapshot /полный/путь/копия.strata` — файл только читается, внешние источники отключаются, в поле волн вводится seed ≤0.01 px. Сценарий проверяет затухание и точный объём, не изменяет исходное сохранение. Быстрая проверка чередующегося дна 2/3 px: добавить `--shallow-only` к первому сценарию.

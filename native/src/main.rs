@@ -54,6 +54,7 @@ mod water_checks;
 mod water_column_checks;
 mod water_contact_checks;
 mod water_edge_checks;
+mod water_equilibrium_checks;
 mod water_flow_checks;
 mod water_pass_checks;
 mod water_refraction_checks;
@@ -1487,6 +1488,15 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--physics-test") {
         return body_checks::run();
+    }
+    if let Some(path) = std::env::args()
+        .skip_while(|a| a != "--water-equilibrium-snapshot")
+        .nth(1)
+    {
+        return water_equilibrium_checks::snapshot(std::path::Path::new(&path));
+    }
+    if std::env::args().any(|a| a == "--water-equilibrium-test") {
+        return water_equilibrium_checks::run();
     }
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();
