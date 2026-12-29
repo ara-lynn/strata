@@ -96,3 +96,85 @@ fn save_refuses_uncheckpointed_leases_and_late_impulses_are_applied_only_once() 
     s.grains.push(g);
     assert!(Snapshot::capture(&s).is_ok());
 }
+
+#[test]
+fn gpu_deposition_confirms_current_empty_cell_and_support_across_chunks() {
+    let mut s = deposition_scene();
+    for x in 124..=132 {
+        for y in 90..=94 {
+            s.world.set(x, y, 0);
+        }
+    }
+    for x in 124..=132 {
+        s.world.set(x, 93, 2);
+    }
+    let mut g = grain();
+    g.x = 127.5;
+    g.y = 92.5;
+    g.vx = 0.0;
+    g.vy = 0.0;
+    assert!(s.commit_gpu_deposit(&g));
+    assert!(
+        !s.commit_gpu_deposit(&g),
+        "duplicate request overwrote material"
+    );
+    g.x = 128.5;
+    assert!(s.commit_gpu_deposit(&g), "seam changed deposition rule");
+    g.x = 129.5;
+    s.world.set(129, 92, 2);
+    assert!(
+        !s.commit_gpu_deposit(&g),
+        "occupied destination was replaced"
+    );
+    assert_eq!(s.world.get(129, 92), Some(2));
+    g.x = 130.5;
+    s.world.set(130, 93, 0);
+    assert!(
+        !s.commit_gpu_deposit(&g),
+        "removed support left a floating pixel"
+    );
+    assert_eq!(s.world.get(130, 92), Some(0));
+}
+
+#[test]
+fn gpu_deposition_rejects_moved_bodies_and_unstable_edges() {
+    use strata_native::physics::BodyKind;
+    let mut s = deposition_scene();
+    for x in 90..=110 {
+        for y in 80..=100 {
+            s.world.set(x, y, 0);
+        }
+    }
+    let mut g = grain();
+    g.x = 100.5;
+    g.y = 90.5;
+    g.vx = 0.0;
+    g.vy = 0.0;
+    s.world.set(100, 91, 2);
+    assert!(
+        !s.commit_gpu_deposit(&g),
+        "exposed narrow column was accepted"
+    );
+    for x in 90..=110 {
+        s.world.set(x, 91, 2);
+    }
+    s.physics
+        .spawn_custom(BodyKind::Crate, 100.5, 90.5, [8.0, 8.0])
+        .unwrap();
+    assert!(!s.commit_gpu_deposit(&g), "new body overlap was ignored");
+    assert_eq!(s.world.get(100, 90), Some(0));
+}
+
+fn deposition_scene() -> strata_native::simulation::Simulation {
+    let mut s = strata_native::simulation::Simulation::new(137);
+    s.physics = strata_native::physics::Physics::new(20.0, 20.0);
+    for cx in 0..2 {
+        let mut c = s.world.terrain.generate(cx, 0);
+        c.cells.fill(0);
+        c.water.fill(0.0);
+        c.anchors.fill(0);
+        c.modified = true;
+        s.world.chunks.insert((cx, 0), c);
+    }
+    s
+}

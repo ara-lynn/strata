@@ -12,6 +12,7 @@ pub struct Flights {
     pub blasts: Vec<[f32; 4]>,
     pub history: Vec<(u64, [f32; 4])>,
     pub returned: usize,
+    pub settled: usize,
 }
 impl Flights {
     pub fn eligible(&self, g: &Grain) -> bool {

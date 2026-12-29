@@ -18,7 +18,19 @@ fn pool_step(@builtin(global_invocation_id) id:vec3<u32>){
   a.motion.z+=commands.air.x*(exp(materials[a.identity.x].contact.x/60.0)-1.0);
   a=integrate(a);
  }else{a.identity.z=4u;}
- if (a.identity.z&7u)!=0u {
+ if a.identity.z==1u {a=static_settle(a);}
+ particles[id.x]=a;
+}
+@compute @workgroup_size(64)
+fn settle_resolve(@builtin(global_invocation_id) id:vec3<u32>){
+ if id.x>=p.info.x{return;}
+ var a=particles[id.x];if a.identity.y==0u||(a.identity.z&65536u)!=0u{return;}
+ if (a.identity.z&8u)!=0u {
+  if atomicLoad(&claims[site(vec2<i32>(floor(a.motion.xy)))])!=~a.identity.y {
+   a.identity.z=0u;particles[id.x]=a;return;
+  }
+ }
+ if (a.identity.z&15u)!=0u {
   let at=atomicAdd(&events.count,1u);
   // Capacity equals the slot pool: at most one event per live slot per tick.
   if at<arrayLength(&events.values){a.identity.z|=65536u;events.values[at]=a;}

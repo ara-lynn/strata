@@ -169,12 +169,12 @@ pub fn run() -> Result<()> {
         mat: 4,
     });
     steps(&mut g, &mut solid, 3, true)?;
+    drain(&mut g, &mut solid)?;
     ensure!(
         solid.gpu_grains.returned > 0
             && solid.grains.iter().any(|p| p.seed == 55001 && p.y < 173.0),
         "GPU grain crossed a rigid crate"
     );
-    drain(&mut g, &mut solid)?;
     println!("GPU GAME RIGID CONTACT PASS: a real crate stops GPU flight");
     g.reset_world(0);
     // GPU phase quantity may precede the CPU material atlas by feedback delay.
@@ -201,16 +201,18 @@ pub fn run() -> Result<()> {
         mat: 4,
     });
     steps(&mut g, &mut phase, 4, true)?;
+    // Static contacts now remain GPU-owned; inspect via the normal checkpoint.
+    drain(&mut g, &mut phase)?;
     ensure!(
         phase.world.get(x, y) == Some(0)
             && phase.gpu_grains.returned > 0
             && phase.grains.iter().any(|p| p.seed == 55002 && p.y < 181.0),
         "GPU phase ice did not stop a grain before CPU atlas update"
     );
-    drain(&mut g, &mut phase)?;
     println!(
         "GPU GAME PHASE CONTACT PASS: GPU-frozen cells stop flight before CPU material feedback"
     );
+    static_contacts(&mut g)?;
     g.reset_world(0);
     let mut streamed = setup();
     g.advance_environment(&mut streamed)?;
@@ -308,6 +310,10 @@ pub fn run() -> Result<()> {
             scene.gpu_grains.returned > 0,
             "GPU contacts never returned to CPU settling"
         );
+        ensure!(
+            scene.gpu_grains.settled > 0,
+            "normal flight never reached GPU-selected deposition"
+        );
         let cells: Vec<_> = scene
             .world
             .chunks
@@ -340,7 +346,7 @@ pub fn run() -> Result<()> {
         "GPU ownership depends on polling/render timing"
     );
     println!(
-        "GPU GAME SETTLING PASS: exact {n} units through impacts and CPU piles; early/late readback byte-identical"
+        "GPU GAME SETTLING PASS: exact {n} units through GPU contacts and confirmed world piles; early/late readback byte-identical"
     );
     // Repeated stale acceptance never duplicates material, even after slot reuse.
     restored.gpu_grains.enabled = true;
@@ -360,5 +366,120 @@ pub fn run() -> Result<()> {
         "GPU blast produced invalid state"
     );
     println!("GPU GAME IMPULSE PASS: radial commands and final checkpoint remain finite");
+    Ok(())
+}
+
+fn static_contacts(g: &mut Renderer) -> Result<()> {
+    use strata_native::engine::gpu_particles::Particle;
+    g.reset_world(0);
+    let mut slope = setup();
+    slope.world.set(200, 242, 2);
+    g.advance_environment(&mut slope)?;
+    add(&mut slope, 1);
+    let p = &mut slope.grains[0];
+    p.x = 200.5;
+    p.y = 241.5;
+    p.vy = 60.0;
+    let p = slope.grains.pop().unwrap();
+    ensure!(
+        slope.gpu_grains.enroll(p).is_ok(),
+        "slope enrollment failed"
+    );
+    steps(g, &mut slope, 1, true)?;
+    let bytes = crate::capture::read_storage(
+        &g.device,
+        &g.queue,
+        &g.environment.grains.as_ref().unwrap().backend.states,
+        32,
+    )?;
+    let p: Particle = bytemuck::pod_read_unaligned(&bytes);
+    ensure!(
+        p.meta[2] == 0 && p.motion[2].abs() > 1.0 && slope.gpu_grains.returned == 0,
+        "static edge did not keep downhill motion on GPU: {p:?}"
+    );
+    drain(g, &mut slope)?;
+    println!("GPU GAME SLIDE PASS: exposed edge yields on GPU without a CPU contact step");
+
+    // Deliberately identical destinations: exactly one ticket may request a cell.
+    g.reset_world(0);
+    let mut conflict = setup();
+    g.advance_environment(&mut conflict)?;
+    add(&mut conflict, 64);
+    for p in &mut conflict.grains {
+        p.x = 200.5;
+        p.y = 255.1;
+        p.vy = 100.0;
+    }
+    // The game admission guard keeps near-surface CPU grains local. Enroll these
+    // explicit test inputs to exercise arbitration independently of that guard.
+    for p in std::mem::take(&mut conflict.grains) {
+        ensure!(
+            conflict.gpu_grains.enroll(p).is_ok(),
+            "conflict enrollment failed"
+        );
+    }
+    steps(g, &mut conflict, 1, true)?;
+    g.advance_environment(&mut conflict)?;
+    ensure!(
+        conflict.gpu_grains.settled == 0 && conflict.world.get(200, 255) == Some(0),
+        "frame synchronization committed deposition outside a fixed tick boundary"
+    );
+    let bytes = crate::capture::read_storage(
+        &g.device,
+        &g.queue,
+        &g.environment.grains.as_ref().unwrap().backend.states,
+        64 * 32,
+    )?;
+    let states: Vec<Particle> = bytes
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|bytes| bytemuck::pod_read_unaligned(bytes))
+        .collect();
+    let winners: Vec<_> = states.iter().filter(|p| p.meta[2] & 8 != 0).collect();
+    ensure!(
+        winners.len() == 1 && winners[0].meta[1] == states.iter().map(|p| p.meta[1]).min().unwrap(),
+        "same-cell reservation did not choose the smallest ticket"
+    );
+    drain(g, &mut conflict)?;
+    ensure!(
+        conflict.gpu_grains.settled == 1
+            && count(&conflict) == 64
+            && conflict.world.get(200, 255) == Some(4)
+            && conflict.grains.len() == 63,
+        "deposition conflict lost/duplicated particles"
+    );
+    println!(
+        "GPU GAME RESERVATION PASS: 64 contenders, one stable winner, exact 64 units after checkpoint"
+    );
+
+    for obstacle in [false, true] {
+        g.reset_world(0);
+        let mut stale = setup();
+        g.advance_environment(&mut stale)?;
+        add(&mut stale, 1);
+        let mut p = stale.grains.pop().unwrap();
+        p.x = 200.5;
+        p.y = 255.1;
+        p.vy = 100.0;
+        ensure!(
+            stale.gpu_grains.enroll(p).is_ok(),
+            "stale enrollment failed"
+        );
+        steps(g, &mut stale, 1, true)?;
+        if obstacle {
+            stale.world.set(200, 255, 2);
+        } else {
+            stale.world.set(200, 256, 0);
+        }
+        drain(g, &mut stale)?;
+        ensure!(
+            stale.gpu_grains.settled == 0 && count(&stale) == 1 && stale.grains.len() == 1,
+            "stale deposition did not retain the grain after world edit"
+        );
+    }
+    println!(
+        "GPU GAME TRANSACTION PASS: changed support/destination reject deposition without material loss"
+    );
     Ok(())
 }

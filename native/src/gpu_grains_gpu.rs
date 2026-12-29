@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use strata_native::{
     engine::{
         gpu_particle_feedback::{Kind, ParticleFeedback},
-        gpu_particles::{GpuParticles, MotionMaterial, Particle},
+        gpu_particles::{GpuParticles, MotionMaterial, Particle, SettlingMaterial},
         slot_pool::SlotPool,
     },
     gpu_grains::CAPACITY,
@@ -26,6 +26,8 @@ pub struct GpuGrains {
     commands: Buffer,
     pool_bind: BindGroup,
     pool_pipeline: ComputePipeline,
+    resolve_pipeline: ComputePipeline,
+    claims: Buffer,
     collision_bind: BindGroup,
     collision_pipeline: ComputePipeline,
     pack_pipeline: ComputePipeline,
@@ -126,6 +128,27 @@ impl GpuGrains {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let rates = strata_native::particle_rates::ParticleRates::new(1.0 / 60.0);
+        let policies: [SettlingMaterial; 256] = std::array::from_fn(|i| {
+            let m = strata_native::catalog::get().material(i as u8);
+            SettlingMaterial {
+                retention: rates.floor(i as u8),
+                depth: u32::from(m.slump_depth),
+                enabled: u32::from(m.loose && m.slump_depth <= 16),
+                reserved: 0,
+            }
+        });
+        let policies = device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("GPU static granular policies"),
+            contents: bytemuck::cast_slice(&policies),
+            usage: BufferUsages::STORAGE,
+        });
+        let claims = device.create_buffer(&BufferDescriptor {
+            label: Some("GPU deterministic deposition reservations"),
+            size: 512 * 384 * 4,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let pool_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -135,6 +158,8 @@ impl GpuGrains {
                 uniform(3),
                 storage(4, false),
                 uniform(5),
+                storage(6, true),
+                storage(7, false),
             ],
         });
         let pool_bind = bind(
@@ -147,6 +172,8 @@ impl GpuGrains {
                 backend.parameter_buffer(),
                 &events,
                 &commands,
+                &policies,
+                &claims,
             ],
         );
         let pool_pipeline = pipeline(
@@ -154,11 +181,24 @@ impl GpuGrains {
             "leased GPU particle flight",
             &pool_layout,
             format!(
-                "{}\n{}",
+                "{}\n{}\n{}",
                 include_str!("engine/gpu_particles.wgsl"),
+                include_str!("engine/gpu_particle_settling.wgsl"),
                 include_str!("engine/gpu_particle_pool.wgsl")
             ),
             "pool_step",
+        );
+        let resolve_pipeline = pipeline(
+            device,
+            "GPU deterministic deposition resolution",
+            &pool_layout,
+            format!(
+                "{}\n{}\n{}",
+                include_str!("engine/gpu_particles.wgsl"),
+                include_str!("engine/gpu_particle_settling.wgsl"),
+                include_str!("engine/gpu_particle_pool.wgsl")
+            ),
+            "settle_resolve",
         );
         let collision_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
@@ -258,6 +298,8 @@ impl GpuGrains {
             commands,
             pool_bind,
             pool_pipeline,
+            resolve_pipeline,
+            claims,
             collision_bind,
             collision_pipeline,
             pack_pipeline,
@@ -338,7 +380,7 @@ impl GpuGrains {
                         || sim.gpu_grains.checkpoint,
                 ),
                 sim.gpu_grains.blasts.len() as u32,
-                0,
+                254,
                 0,
             ],
             air: [sim.wind, 0.0, 0.0, 0.0],
@@ -364,6 +406,7 @@ impl GpuGrains {
             return;
         }
         e.clear_buffer(&self.events, 0, Some(4));
+        e.clear_buffer(&self.claims, 0, None);
         {
             let mut p = e.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("GPU owned granular flight"),
@@ -374,6 +417,8 @@ impl GpuGrains {
             p.dispatch_workgroups(64, 48, 1);
             p.set_pipeline(&self.pool_pipeline);
             p.set_bind_group(0, &self.pool_bind, &[]);
+            p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+            p.set_pipeline(&self.resolve_pipeline);
             p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
         }
         self.need_feedback = true;
@@ -439,7 +484,16 @@ impl GpuGrains {
                             meta: [0; 4],
                         },
                     );
-                    sim.grains.push(g);
+                    let late_blast = sim.gpu_grains.history.iter().any(|(t, _)| *t > tick);
+                    if kind == Kind::Events
+                        && p.meta[2] & 8 != 0
+                        && !late_blast
+                        && sim.commit_gpu_deposit(&g)
+                    {
+                        sim.gpu_grains.settled += 1;
+                    } else {
+                        sim.grains.push(g);
+                    }
                 }
             }
             if kind == Kind::Snapshot {

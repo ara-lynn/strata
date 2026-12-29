@@ -93,8 +93,9 @@ fn gpu_particle_physics_shader_is_valid() {
 #[test]
 fn gpu_live_flight_shaders_are_valid() {
     validate(format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         include_str!("../src/engine/gpu_particles.wgsl"),
+        include_str!("../src/engine/gpu_particle_settling.wgsl"),
         include_str!("../src/engine/gpu_particle_pool.wgsl")
     ));
     validate(include_str!("../src/gpu_grain_collision.wgsl").into());

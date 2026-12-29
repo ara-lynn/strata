@@ -17,6 +17,15 @@ pub struct MotionMaterial {
     /// Air drag, restitution, friction, selective impulse response.
     pub contact: [f32; 4],
 }
+/// Static granular contact policy. No material identities are part of the solver.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct SettlingMaterial {
+    pub retention: f32,
+    pub depth: u32,
+    pub enabled: u32,
+    pub reserved: u32,
+}
 impl MotionMaterial {
     pub fn valid(self) -> bool {
         self.dynamics

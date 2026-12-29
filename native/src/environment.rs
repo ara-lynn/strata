@@ -88,10 +88,10 @@ impl GpuEnvironment {
             self.warning = Some(error.to_string());
         }
         self.water.retry_failed();
-        if let Some(grains) = &mut self.grains
-            && let Err(error) = grains.collect(device, sim)
-        {
-            self.warning = Some(format!("Повторяем чтение GPU-частиц: {error}"));
+        // Regular frame synchronization may run after CPU but before this tick's
+        // GPU dispatch. Never mutate terrain here based on callback timing.
+        if sim.gpu_grains.checkpoint {
+            self.collect_grains(device, sim);
         }
         if self.ice_snapshot.is_some() && self.water.checkpoint_ready() {
             let keys = self.ice_snapshot.take().unwrap();
@@ -206,11 +206,19 @@ impl GpuEnvironment {
     }
     pub fn ready(&mut self, device: &wgpu::Device, sim: &mut Simulation) -> Result<bool> {
         self.collect(device, sim)?;
+        self.collect_grains(device, sim);
         let target = sim.tick.saturating_add(1);
         Ok(self.grains.as_ref().is_none_or(|g| g.ready(target))
             && self.ice_snapshot.is_none()
             && !self.water.feedback_due(target)
             && !self.gas.feedback_due(target))
+    }
+    fn collect_grains(&mut self, device: &wgpu::Device, sim: &mut Simulation) {
+        if let Some(grains) = &mut self.grains
+            && let Err(error) = grains.collect(device, sim)
+        {
+            self.warning = Some(format!("Повторяем чтение GPU-частиц: {error}"));
+        }
     }
     pub fn synchronize(
         &mut self,

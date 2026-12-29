@@ -105,6 +105,35 @@ pub struct Simulation {
     foot_distance: f32,
 }
 impl Simulation {
+    /// Confirm a GPU-selected, supported whole pixel against the current CPU world.
+    /// Failure leaves ownership with the caller; never overwrite another material.
+    pub fn commit_gpu_deposit(&mut self, g: &Grain) -> bool {
+        use crate::particle_contacts::SolidQuery;
+        let x = g.x.floor() as i32;
+        let y = g.y.floor() as i32;
+        if !self.physics.fields.is_empty()
+            || !self.physics.flows.is_empty()
+            || self.world.get(x, y) != Some(0)
+            || !self
+                .world
+                .get(x, y + 1)
+                .is_some_and(crate::reactive_liquids::solid_material)
+            || self.physics.cell_overlap(x, y)
+            || !crate::catalog::get().material(g.mat).loose
+            || crate::granular::downhill(&self.world, &self.physics, x, y, g.mat, false, 1)
+                .is_some()
+        {
+            return false;
+        }
+        if !self.world.set(x, y, g.mat) {
+            return false;
+        }
+        let tx = x.div_euclid(32);
+        let ty = y.div_euclid(32);
+        self.support_cache
+            .invalidate([tx - 2, ty - 2], [tx + 2, ty + 2]);
+        true
+    }
     fn use_weapon(&mut self, aim: [f32; 2], force_flame: bool) {
         let weapon = if force_flame {
             Weapon::Flamethrower
