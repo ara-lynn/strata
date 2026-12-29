@@ -51,6 +51,7 @@ pub struct GpuWater {
     snapshot_slots: [u64; 3],
     snapshot_rect: Option<[i32; 4]>,
     pub(crate) reference_full_snapshots: bool,
+    pub(crate) reference_wave_reads: bool,
     pub(crate) snapshot_bytes_copied: u64,
     surface_cache_pipeline: wgpu::ComputePipeline,
     parallel_surface_cache_pipeline: wgpu::ComputePipeline,
@@ -115,6 +116,20 @@ pub struct GpuWater {
     last_hydro_tick: u64,
 }
 impl GpuWater {
+    /// Diagnostic dispatch only; does not change clocks or submit commands itself.
+    pub(crate) fn diagnostic_wave_step(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("wave search diagnostic batch"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.wave_pipeline);
+        pass.set_bind_group(0, &self.bind[0], &[]);
+        pass.dispatch_workgroups(
+            ((self.rect[2] - self.rect[0]) as u32).div_ceil(8),
+            ((self.rect[3] - self.rect[1]) as u32).div_ceil(8),
+            1,
+        );
+    }
     pub(crate) fn diagnostic_activity(&self) -> (&wgpu::Buffer, u64) {
         (&self.support, TILE_BYTES * SLOTS as u64 * 5)
     }
@@ -358,6 +373,7 @@ impl GpuWater {
             snapshot_slots: [0; 3],
             snapshot_rect: None,
             reference_full_snapshots: false,
+            reference_wave_reads: false,
             snapshot_bytes_copied: 0,
             surface_cache_pipeline,
             parallel_surface_cache_pipeline,
@@ -650,7 +666,8 @@ impl GpuWater {
                     | (u32::from(forcing.radial.is_some()) << 3)
                     | (u32::from(!self.reference_region_water_steps) << 4)
                     | (u32::from(self.surface_cache_active) << 5)
-                    | (u32::from(!self.reference_full_snapshots) << 6),
+                    | (u32::from(!self.reference_full_snapshots) << 6)
+                    | (u32::from(self.reference_wave_reads) << 7),
                 u32::from(player.is_some()) | (u32::from(rising_start) << 1),
             ]));
         }

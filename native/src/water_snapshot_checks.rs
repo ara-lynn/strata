@@ -80,13 +80,20 @@ fn state(gpu: &Renderer) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     ))
 }
 pub fn run() -> Result<()> {
+    compare(false)
+}
+pub fn wave_reads() -> Result<()> {
+    compare(true)
+}
+fn compare(reads: bool) -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     generic_copy(&gpu)?;
     for case in 0..3 {
         let mut reference = Vec::new();
         for (run, full) in [true, true, false].into_iter().enumerate() {
             gpu.reset_world(137);
-            gpu.environment.water.reference_full_snapshots = full;
+            gpu.environment.water.reference_full_snapshots = !reads && full;
+            gpu.environment.water.reference_wave_reads = reads && full;
             let mut s = scene(case);
             gpu.advance_environment(&mut s)?;
             if case == 1 {
@@ -196,9 +203,12 @@ pub fn run() -> Result<()> {
                 }
             }
         }
-        println!("WATER SNAPSHOT case {case}: exact five fields/mask/hydro, full/full/regional");
+        println!(
+            "WATER SNAPSHOT case {case}: exact five fields/mask/hydro, reads={reads}, two reference repeats"
+        );
     }
     gpu.environment.water.reference_full_snapshots = false;
+    gpu.environment.water.reference_wave_reads = false;
     println!(
         "GPU WATER SNAPSHOT PASS: offscreen swept hull, nine-pixel wave halo, slot reuse, catch-up and pause"
     );

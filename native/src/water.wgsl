@@ -317,9 +317,19 @@ fn impact_sources(@builtin(global_invocation_id) id:vec3<u32>) {
         }
     }
 }
-fn free_surface(pos:vec2<i32>)->bool {
+fn free_surface_reference(pos:vec2<i32>)->bool {
     if !valid(pos)||!valid(pos-vec2<i32>(0,1))||solid(pos)||solid(pos-vec2<i32>(0,1)){return false;}
     return liquid(pos)>=0.2&&liquid(pos-vec2<i32>(0,1))<0.2&&liquid(pos+vec2<i32>(0,2))>0.6;
+}
+fn free_surface(pos:vec2<i32>)->bool {
+    if (p.extra.z&128u)!=0u{return free_surface_reference(pos);}
+    let above=pos-vec2<i32>(0,1);let below=pos+vec2<i32>(0,2);
+    if !valid(pos)||!valid(above)||solid(pos)||solid(above){return false;}
+    // Exactly the existing >=0.2, <0.2 and >0.6 tests on UNIT=4096.
+    // pos/above tags are already proven; do not check them again through liquid().
+    return water[index(pos)]>=(UNIT+4u)/5u
+        &&water[index(above)]<(UNIT+4u)/5u
+        &&valid(below)&&water[index(below)]>=UNIT*3u/5u+1u;
 }
 fn previous_wave(pos:vec2<i32>)->vec2<f32> {
     for(var offset=0;offset<=12;offset++) {
@@ -343,6 +353,9 @@ fn wave_neighbour(pos:vec2<i32>,side:i32)->vec2<i32> {
     let direction=vec2<i32>(side,0);
     let other=neighbouring_surface(pos+direction);
     if other.x<0{return other;}
+    // All callers proved pos is free, and volume/masks stay immutable here.
+    // A same-row candidate's reverse search therefore returns pos at offset 0.
+    if (p.extra.z&128u)==0u&&other.y==pos.y{return other;}
     // Reciprocal links form an undirected graph, even around stepped banks
     // and several tiny pools stacked in the same column.
     if any(neighbouring_surface(other-direction)!=pos){return vec2<i32>(-1);}

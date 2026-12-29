@@ -1501,6 +1501,13 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();
     }
+    if std::env::args().any(|a| a == "--water-wave-reads-test") {
+        water_column_checks::wave_reads()?;
+        return water_snapshot_checks::wave_reads();
+    }
+    if std::env::args().any(|a| a == "--water-wave-reads-bench") {
+        return water_column_checks::wave_reads_bench();
+    }
     if std::env::args().any(|a| a == "--water-snapshot-test") {
         return water_snapshot_checks::run();
     }

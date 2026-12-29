@@ -94,24 +94,34 @@ fn state(gpu: &Renderer) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
         )?,
     ))
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reference {
+    ColumnCache,
+    SurfaceSearch,
+    WaveReads,
+}
+fn configure(gpu: &mut Renderer, mode: Reference, old: bool) {
+    gpu.environment.water.reference_column_water_steps = mode == Reference::ColumnCache && old;
+    gpu.environment.water.reference_serial_surface_search = mode == Reference::SurfaceSearch && old;
+    gpu.environment.water.reference_wave_reads = mode == Reference::WaveReads && old;
+}
 pub fn run() -> Result<()> {
-    compare(false)
+    compare(Reference::ColumnCache)
 }
 pub fn search() -> Result<()> {
-    compare(true)
+    compare(Reference::SurfaceSearch)
 }
-fn compare(search: bool) -> Result<()> {
+pub fn wave_reads() -> Result<()> {
+    compare(Reference::WaveReads)
+}
+fn compare(mode: Reference) -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     repair_predicates(&gpu)?;
     for case in 0..6 {
         let mut reference = Vec::new();
         for (run, old) in [true, true, false].into_iter().enumerate() {
             gpu.reset_world(137);
-            if search {
-                gpu.environment.water.reference_serial_surface_search = old;
-            } else {
-                gpu.environment.water.reference_column_water_steps = old;
-            }
+            configure(&mut gpu, mode, old);
             let mut s = scene(case);
             for n in 1..=40 {
                 let next_tick = 137 + n + if n >= 28 { 7 } else { 0 };
@@ -159,7 +169,7 @@ fn compare(search: bool) -> Result<()> {
                 }
                 if n % 10 == 0 {
                     let mut actual = state(&gpu)?;
-                    if search {
+                    if mode != Reference::ColumnCache {
                         actual.0.extend(capture::read_storage_range(
                             &gpu.device,
                             &gpu.queue,
@@ -191,26 +201,28 @@ fn compare(search: bool) -> Result<()> {
             }
         }
         println!(
-            "WATER COLUMNS case {case}: search={search}, exact fields/mask/hydro, two reference repeats"
+            "WATER COLUMNS case {case}: mode={mode:?}, exact fields/mask/hydro, two reference repeats"
         );
     }
-    gpu.environment.water.reference_column_water_steps = false;
-    gpu.environment.water.reference_serial_surface_search = false;
+    configure(&mut gpu, mode, false);
     println!(
-        "GPU WATER COLUMNS PASS: search={search}, unequal levels, ceiling pockets, viewport rim, moving/rotated hulls, shallow water, dry/reawaken, pour/drain, catch-up and pause"
+        "GPU WATER COLUMNS PASS: mode={mode:?}, unequal levels, ceiling pockets, viewport rim, moving/rotated hulls, shallow water, dry/reawaken, pour/drain, catch-up and pause"
     );
     Ok(())
 }
 pub fn bench() -> Result<()> {
-    measure(false)
+    measure(Reference::ColumnCache)
 }
 pub fn search_bench() -> Result<()> {
-    measure(true)
+    measure(Reference::SurfaceSearch)
 }
-fn measure(search: bool) -> Result<()> {
+pub fn wave_reads_bench() -> Result<()> {
+    measure(Reference::WaveReads)
+}
+fn measure(mode: Reference) -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     println!(
-        "WATER COLUMN BENCH {}: search={search}, environment + GPU wait, no render/UI, 16 warm + 64 measured",
+        "WATER COLUMN BENCH {}: mode={mode:?}, environment + GPU wait, no render/UI, 16 warm + 64 measured",
         gpu.adapter_name
     );
     for (case, name) in [
@@ -226,11 +238,7 @@ fn measure(search: bool) -> Result<()> {
     {
         for old in [true, false] {
             gpu.reset_world(137);
-            if search {
-                gpu.environment.water.reference_serial_surface_search = old;
-            } else {
-                gpu.environment.water.reference_column_water_steps = old;
-            }
+            configure(&mut gpu, mode, old);
             let mut s = scene(case);
             let mut times = Vec::new();
             for n in 1..=80 {
@@ -255,10 +263,43 @@ fn measure(search: bool) -> Result<()> {
                 "{name}: reference={old} p50={:.3} p95={:.3}",
                 times[32], times[60]
             );
+            if mode == Reference::WaveReads {
+                let quiet = capture::read_storage_range(
+                    &gpu.device,
+                    &gpu.queue,
+                    &gpu.environment.water.buffer,
+                    1048576 * 4 * 3,
+                    1048576 * 4 * 2,
+                )?;
+                ensure!(
+                    quiet.iter().all(|&b| b == 0),
+                    "wave batch benchmark requires a zero wave field"
+                );
+                let mut batches = Vec::new();
+                for n in 0..40 {
+                    let start = Instant::now();
+                    let mut e = gpu.device.create_command_encoder(&Default::default());
+                    for _ in 0..32 {
+                        gpu.environment.water.diagnostic_wave_step(&mut e);
+                    }
+                    gpu.queue.submit([e.finish()]);
+                    gpu.device.poll(wgpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(Duration::from_secs(20)),
+                    })?;
+                    if n >= 8 {
+                        batches.push(start.elapsed().as_secs_f64() * 1000.0 / 32.0);
+                    }
+                }
+                batches.sort_by(f64::total_cmp);
+                println!(
+                    "WAVE BATCH {name}: reference={old} p50={:.4} p95={:.4} ms_per_pass, submit+wait / 32, 8 warm + 32 samples",
+                    batches[16], batches[30]
+                );
+            }
         }
     }
-    gpu.environment.water.reference_column_water_steps = false;
-    gpu.environment.water.reference_serial_surface_search = false;
+    configure(&mut gpu, mode, false);
     Ok(())
 }
 
@@ -408,4 +449,18 @@ fn check_parallel(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocati
         "GPU FIRST MATCH PASS: 2048 arbitrary 256-row predicates: repair and parallel minimum vs complete scans, no material IDs"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod thresholds {
+    #[test]
+    fn integer_surface_cutoffs_match_original_f32_predicate() {
+        let unit = crate::water::UNIT;
+        for n in (0..=unit * 8).chain([u32::MAX, u32::MAX - 1]) {
+            let fill = (n as f32 / unit as f32).min(1.0);
+            assert_eq!(fill >= 0.2, n >= unit.div_ceil(5), "n={n}");
+            assert_eq!(fill < 0.2, n < unit.div_ceil(5), "n={n}");
+            assert_eq!(fill > 0.6, n > unit * 3 / 5, "n={n}");
+        }
+    }
 }
