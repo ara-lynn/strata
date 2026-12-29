@@ -166,18 +166,19 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     g.reset_world(0);
     let mut s = setup();
     g.advance_environment(&mut s)?;
-    for i in 0..32 {
+    // Above the exact collinear solver limit: keep testing raster rejection.
+    for i in 0..33 {
         enqueue(
             &mut s,
             100.5 + i as f32,
             150.5,
-            if i == 31 { 0.0 } else { 60.0 },
+            if i == 32 { 0.0 } else { 60.0 },
             cancel,
             1 + i,
         )?;
     }
     steps(g, &mut s, 1, true)?;
-    let blocked = read(g, 32)?;
+    let blocked = read(g, 33)?;
     unique(&blocked)?;
     ensure!(
         blocked
@@ -187,9 +188,9 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         "blocked front did not reject the whole dependency chain"
     );
     drain(g, &mut s)?;
-    ensure!(s.grains.len() == 32, "blocked chain lost material");
+    ensure!(s.grains.len() == 33, "blocked chain lost material");
     println!(
-        "GPU EXCLUSION BLOCK PASS: a stationary front blocks all 32 followers without overlap"
+        "GPU EXCLUSION BLOCK PASS: a stationary front blocks 33-member raster chain without overlap"
     );
     g.reset_world(0);
     let mut s = setup();
@@ -280,7 +281,8 @@ pub fn benchmark() -> Result<()> {
     let mut g = pollster::block_on(Renderer::new(None))?;
     run(&mut g)?;
     crate::gpu_pair_checks::benchmark(&mut g)?;
-    crate::gpu_island_checks::benchmark(&mut g)
+    crate::gpu_island_checks::benchmark(&mut g)?;
+    crate::gpu_chain_checks::benchmark(&mut g)
 }
 pub(super) fn time_step(
     g: &mut Renderer,

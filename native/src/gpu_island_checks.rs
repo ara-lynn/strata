@@ -19,7 +19,7 @@ fn velocity(mat: u8, v: f32) -> f64 {
     };
     f64::from(v * (-drag / 60.0).exp())
 }
-fn conserved(p: &[Particle], incoming: &[(u8, f32, f32)]) -> Result<()> {
+pub(super) fn conserved(p: &[Particle], incoming: &[(u8, f32, f32)]) -> Result<()> {
     let mut before = [0.0f64; 2];
     let mut after = [0.0f64; 2];
     let mut e0 = 0.0;

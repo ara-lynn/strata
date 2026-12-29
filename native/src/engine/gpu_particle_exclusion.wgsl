@@ -3,7 +3,7 @@
 struct FrameState {
  before:Particle,predicted:Particle,
  parent_a:u32,parent_b:u32,peer:u32,reserved:u32,
- bounds:vec4<f32>,ccd_peer:u32,ccd_count:u32,ccd_time:f32,ccd_axis:u32,
+ bounds:vec4<f32>,ccd_peer:u32,ccd_count:u32,ccd_time:f32,small_island:u32,
  ccd_velocity:vec2<f32>,ccd_enabled:u32,ccd_island_size:u32,
  neighbors:array<u32,4>,
 };

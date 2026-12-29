@@ -32,7 +32,7 @@ pub struct GpuGrains {
     snapshot_pipeline: ComputePipeline,
     link_pipeline: ComputePipeline,
     jump_pipelines: [ComputePipeline; 2],
-    ccd_pipelines: [ComputePipeline; 5],
+    ccd_pipelines: [ComputePipeline; 6],
     occupants: Buffer,
     claims: Buffer,
     collision_bind: BindGroup,
@@ -261,6 +261,7 @@ impl GpuGrains {
             ccd_candidates,
             ccd_contacts,
             ccd_islands,
+            ccd_chains,
             ccd_apply,
             link_pipeline,
             jump_even,
@@ -271,12 +272,13 @@ impl GpuGrains {
             "GPU raster exclusion and granular flight",
             &pool_layout,
             format!(
-                "{}\n{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 include_str!("engine/gpu_particles.wgsl"),
                 include_str!("engine/gpu_particle_settling.wgsl"),
                 include_str!("engine/gpu_particle_exclusion.wgsl"),
                 include_str!("engine/gpu_particle_ccd.wgsl"),
                 include_str!("engine/gpu_particle_islands.wgsl"),
+                include_str!("engine/gpu_particle_chains.wgsl"),
                 include_str!("engine/gpu_particle_pool.wgsl")
             ),
             [
@@ -286,6 +288,7 @@ impl GpuGrains {
                 "ccd_candidates",
                 "ccd_contacts",
                 "ccd_islands",
+                "ccd_chains",
                 "ccd_apply",
                 "pool_link",
                 "jump_even",
@@ -299,6 +302,7 @@ impl GpuGrains {
             ccd_candidates,
             ccd_contacts,
             ccd_islands,
+            ccd_chains,
             ccd_apply,
         ];
         let collision_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -530,7 +534,7 @@ impl GpuGrains {
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
                 p.set_pipeline(&self.pool_pipeline);
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
-                let first = if self.active > 1 { 0 } else { 4 };
+                let first = if self.active > 1 { 0 } else { 5 };
                 // With one live grain no broad-phase pair exists. The final
                 // apply entry still reserves its endpoint for raster exclusion.
                 for pipeline in &self.ccd_pipelines[first..] {

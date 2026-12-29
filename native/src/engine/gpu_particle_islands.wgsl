@@ -90,7 +90,7 @@ fn ccd_islands(@builtin(global_invocation_id) id:vec3<u32>){
  for(var a=0u;a<size;a++){for(var b=a+1u;b<size;b++){
   if all(abs(final_positions[a]-final_positions[b])<vec2<f32>(0.9999))||all(vec2<i32>(floor(final_positions[a]))==vec2<i32>(floor(final_positions[b]))){return;}
  }}
- for(var i=0u;i<size;i++){frame[ids[i]].ccd_island_size=size;}
+ for(var i=0u;i<size;i++){frame[ids[i]].ccd_island_size=size;frame[ids[i]].small_island=1u;}
  if first>1.0{return;}
  var at:array<vec2<f32>,4>;
  for(var i=0u;i<size;i++){at[i]=mix(frame[ids[i]].before.motion.xy,frame[ids[i]].predicted.motion.xy,first);}
