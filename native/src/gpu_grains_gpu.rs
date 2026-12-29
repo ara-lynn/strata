@@ -5,6 +5,7 @@ use strata_native::{
         gpu_cell_release::{CellParams, CellPolicy, GpuCellRelease},
         gpu_particle_feedback::{Kind, ParticleFeedback},
         gpu_particles::{GpuParticles, MotionMaterial, Particle, SettlingMaterial},
+        kinematic_boxes::{Boundary, History, LIMIT, Translation},
         slot_pool::SlotPool,
     },
     gpu_grains::CAPACITY,
@@ -19,6 +20,7 @@ struct Commands {
     counts: [u32; 4],
     air: [f32; 4],
     impulses: [[f32; 4]; 256],
+    boxes: [Translation; LIMIT],
 }
 pub struct GpuGrains {
     pub backend: GpuParticles,
@@ -38,6 +40,8 @@ pub struct GpuGrains {
     pub(super) cluster_indirect: Buffer,
     pub(super) occupants: Buffer,
     pub(super) contact_reference: bool,
+    pub(super) boundary_reference: bool,
+    pub(super) boundary_count: usize,
     claims: Buffer,
     collision_bind: BindGroup,
     collision_pipeline: ComputePipeline,
@@ -54,6 +58,8 @@ pub struct GpuGrains {
     want_snapshot: bool,
     snapshot_pending: bool,
     pub steps: u64,
+    boundary_history: History,
+    boundaries: Vec<Boundary>,
 }
 fn storage(binding: u32, read_only: bool) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
@@ -286,7 +292,7 @@ impl GpuGrains {
             "GPU raster exclusion and granular flight",
             &pool_layout,
             format!(
-                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 include_str!("engine/gpu_particles.wgsl"),
                 include_str!("engine/gpu_particle_settling.wgsl"),
                 include_str!("engine/gpu_particle_exclusion.wgsl"),
@@ -297,6 +303,7 @@ impl GpuGrains {
                 include_str!("engine/gpu_particle_clusters.wgsl"),
                 include_str!("engine/gpu_particle_contact_paths.wgsl"),
                 include_str!("engine/gpu_particle_cluster_group.wgsl"),
+                include_str!("engine/gpu_particle_kinematic.wgsl"),
                 include_str!("engine/gpu_particle_pool.wgsl")
             ),
             [
@@ -436,6 +443,8 @@ impl GpuGrains {
             cluster_indirect,
             occupants,
             contact_reference: false,
+            boundary_reference: false,
+            boundary_count: 0,
             claims,
             collision_bind,
             collision_pipeline,
@@ -452,13 +461,19 @@ impl GpuGrains {
             want_snapshot: false,
             snapshot_pending: false,
             steps: 0,
+            boundary_history: History::default(),
+            boundaries: Vec::new(),
         })
     }
     #[cfg(debug_assertions)]
     pub fn inject_readback_failure(&self) {
         self.feedback.fail_next.set(true);
     }
-    pub fn prepare(&mut self, sim: &mut Simulation) -> Result<()> {
+    pub fn prepare(
+        &mut self,
+        sim: &mut Simulation,
+        bodies: &[strata_native::physics::BodyInstance],
+    ) -> Result<()> {
         sim.gpu_grains.region = Some([
             sim.camera[0],
             sim.camera[1],
@@ -500,6 +515,46 @@ impl GpuGrains {
             sim.gpu_grains.blasts.len() <= 256,
             "GPU radial command budget exceeded"
         );
+        self.boundaries.clear();
+        for b in bodies.iter().filter(|b| b.meta[3] == 0.0) {
+            // Only exact, unrotated cuboids. Never approximate a raster,
+            // skeleton, circle, door or deforming tree by a solid rectangle.
+            let exact_box = b.art[3] == 0.0
+                && b.shape[2] == 0.0
+                && b.skeleton[3] == 0.0
+                && b.construction[0] == 0.0
+                && b.pose[2] == 1.0
+                && b.pose[3] == 0.0
+                && b.motion[2] == 0.0;
+            let legacy_margin = if b.flex_right[3] != 0.0 {
+                b.flex_left[..3]
+                    .iter()
+                    .chain(&b.flex_right[..3])
+                    .fold(0.0f32, |a, v| a.max(v.abs()))
+                    * b.shape[0]
+                    * 0.5
+            } else {
+                0.0
+            };
+            let radius = b.meta[1].hypot(b.meta[2]) + b.flex_right[0].abs() + legacy_margin + 2.0;
+            self.boundaries.push(Boundary {
+                id: b.meta[0] as u32,
+                center: [b.pose[0], b.pose[1]],
+                half: if exact_box {
+                    [b.shape[0] * 0.5, b.shape[1] * 0.5]
+                } else {
+                    [radius; 2]
+                },
+                exact_box,
+            });
+        }
+        let (boxes, box_count) = self.boundary_history.update(
+            sim.tick,
+            self.last,
+            &self.boundaries,
+            self.active > 0 && !self.boundary_reference,
+        );
+        self.boundary_count = box_count;
         let mut commands = Commands {
             counts: [
                 u32::from(
@@ -511,8 +566,9 @@ impl GpuGrains {
                 254,
                 u32::from(self.contact_reference),
             ],
-            air: [sim.wind, 0.0, 0.0, 0.0],
+            air: [sim.wind, 0.0, 0.0, box_count as f32],
             impulses: [[0.0; 4]; 256],
+            boxes,
         };
         for (s, b) in commands
             .impulses

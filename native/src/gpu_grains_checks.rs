@@ -213,6 +213,7 @@ pub fn run() -> Result<()> {
         "GPU GAME PHASE CONTACT PASS: GPU-frozen cells stop flight before CPU material feedback"
     );
     static_contacts(&mut g)?;
+    crate::gpu_boundary_checks::run(&mut g)?;
     crate::gpu_exclusion_checks::run(&mut g)?;
     crate::gpu_pair_checks::run(&mut g)?;
     crate::gpu_island_checks::run(&mut g)?;

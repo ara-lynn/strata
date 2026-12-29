@@ -9,10 +9,15 @@ fn inside(c:vec2<i32>)->bool {return all(c>=p.grid.xy)&&all(c<p.grid.xy+p.grid.z
 fn cell(c:vec2<i32>)->u32 {if !inside(c){return 0u;}let local=c-p.grid.xy;return cells[u32(local.y*p.grid.z+local.x)];}
 fn known(c:vec2<i32>)->bool {if !inside(c){return false;}return cell(c)<256u;}
 struct Hit {point:vec2<f32>,normal:vec2<f32>,material:u32,flags:u32};
-fn trace(start_pos:vec2<f32>,end_pos:vec2<f32>)->Hit {
+fn trace_cell(c:vec2<i32>,ignored:u32,box:vec4<f32>)->u32 {
+ let value=cell(c);let center=vec2<f32>(c)+0.5;
+ if ignored!=0u&&value==ignored&&all(center>=box.xy)&&all(center<=box.zw){return 0u;}
+ return value;
+}
+fn trace_filtered(start_pos:vec2<f32>,end_pos:vec2<f32>,ignored:u32,box:vec4<f32>)->Hit {
  var c=vec2<i32>(floor(start_pos));let end=vec2<i32>(floor(end_pos));
  if !known(c){return Hit(start_pos,vec2<f32>(0),0u,4u);}
- let initial=cell(c);if initial!=0u{return Hit(start_pos,vec2<f32>(0),initial,2u);}
+ let initial=trace_cell(c,ignored,box);if initial!=0u{return Hit(start_pos,vec2<f32>(0),initial,2u);}
  let delta=end_pos-start_pos;let direction=vec2<i32>(sign(delta));
  let interval=vec2<f32>(1.0)/max(abs(delta),vec2<f32>(1e-20));
  let boundary=vec2<f32>(c)+select(vec2<f32>(0),vec2<f32>(1),direction>vec2<i32>(0));
@@ -24,26 +29,32 @@ fn trace(start_pos:vec2<f32>,end_pos:vec2<f32>)->Hit {
   if abs(next.x-next.y)<=1e-5 {
    let x=c+vec2<i32>(direction.x,0);let y=c+vec2<i32>(0,direction.y);
    if !known(x)||!known(y){return Hit(point,vec2<f32>(0),0u,4u);}
-   if cell(x)!=0u{return Hit(point,vec2<f32>(-f32(direction.x),0),cell(x),1u);}
-   if cell(y)!=0u{return Hit(point,vec2<f32>(0,-f32(direction.y)),cell(y),1u);}
+   if trace_cell(x,ignored,box)!=0u{return Hit(point,vec2<f32>(-f32(direction.x),0),cell(x),1u);}
+   if trace_cell(y,ignored,box)!=0u{return Hit(point,vec2<f32>(0,-f32(direction.y)),cell(y),1u);}
    c+=direction;next+=interval;
    if !known(c){return Hit(point,vec2<f32>(0),0u,4u);}
-   if cell(c)!=0u{return Hit(point,normalize(-vec2<f32>(direction)),cell(c),1u);}
+   if trace_cell(c,ignored,box)!=0u{return Hit(point,normalize(-vec2<f32>(direction)),cell(c),1u);}
   }else {
    let axis=select(0u,1u,next.y<next.x);c[axis]+=direction[axis];next[axis]+=interval[axis];
    if !known(c){return Hit(point,vec2<f32>(0),0u,4u);}
    var normal=vec2<f32>(0);normal[axis]=-f32(direction[axis]);
-   if cell(c)!=0u{return Hit(point,normal,cell(c),1u);}
+   if trace_cell(c,ignored,box)!=0u{return Hit(point,normal,cell(c),1u);}
   }
  }
  return Hit(end_pos,vec2<f32>(0),0u,0u);
+}
+fn trace(start_pos:vec2<f32>,end_pos:vec2<f32>)->Hit {return trace_filtered(start_pos,end_pos,0u,vec4<f32>(0));}
+fn flight_velocity(a:Particle)->vec2<f32> {
+ let m=materials[a.identity.x];let dt=1.0/60.0;
+ var v=clamp((a.motion.zw+m.dynamics.xy*dt)*exp(-select(vec2<f32>(m.contact.x),vec2<f32>(m.contact.x,0.0),(p.info.y&1u)!=0u)*dt),-m.dynamics.zw,m.dynamics.zw);
+ if (p.info.y&2u)!=0u {v=vec2<f32>(clamp((a.motion.z+m.dynamics.x*dt)*exp(-m.contact.x*dt),-m.dynamics.z,m.dynamics.z),clamp(a.motion.w+m.dynamics.y*dt,-m.dynamics.z,m.dynamics.w));}
+ return v;
 }
 fn integrate(input:Particle)->Particle {
  var a=input;let m=materials[a.identity.x];let dt=1.0/60.0;
  if !known(vec2<i32>(floor(a.motion.xy))){a.identity.z=4u;return a;}
  if cell(vec2<i32>(floor(a.motion.xy)))!=0u {a.identity.z=2u;return a;}
- var v=clamp((a.motion.zw+m.dynamics.xy*dt)*exp(-select(vec2<f32>(m.contact.x),vec2<f32>(m.contact.x,0.0),(p.info.y&1u)!=0u)*dt),-m.dynamics.zw,m.dynamics.zw);
- if (p.info.y&2u)!=0u {v=vec2<f32>(clamp((a.motion.z+m.dynamics.x*dt)*exp(-m.contact.x*dt),-m.dynamics.z,m.dynamics.z),clamp(a.motion.w+m.dynamics.y*dt,-m.dynamics.z,m.dynamics.w));}
+ var v=flight_velocity(a);
  var position=a.motion.xy;var remaining=dt;var flags=0u;var blocked=false;
  for(var contact=0u;contact<3u;contact++) {
   let movement=v*remaining;let hit=trace(position,position+movement);flags=flags|hit.flags;

@@ -59,3 +59,4 @@ pub mod slot_pool;
 pub mod gpu_particle_feedback;
 
 pub mod gpu_cell_release;
+pub mod kinematic_boxes;

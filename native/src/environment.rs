@@ -375,7 +375,7 @@ impl GpuEnvironment {
             sim.gpu_grains.enabled = self.grains.is_some();
         }
         if let Some(grains) = &mut self.grains
-            && let Err(error) = grains.prepare(sim)
+            && let Err(error) = grains.prepare(sim, bodies)
         {
             self.warning = Some(error.to_string());
             grains.begin_checkpoint(device, sim);

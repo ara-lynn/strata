@@ -18,5 +18,6 @@ fn collision(@builtin(global_invocation_id) id:vec3<u32>){
  let phase=water[FIELD*6u+index];
  if (phase&65535u)>0u{material=solid[256];}else if (phase&131072u)!=0u&&material==solid[256]{material=0u;}
  grid[output]=select(0u,material,solid[material]!=0u);
- if mask[u32(slot)*16384u+u32(local.y*128+local.x)]!=0u{grid[output]=254u;}
+ // A body overlapping terrain must never hide the terrain from filtered CCD.
+ if grid[output]==0u&&mask[u32(slot)*16384u+u32(local.y*128+local.x)]!=0u{grid[output]=254u;}
 }

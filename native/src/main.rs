@@ -26,6 +26,7 @@ mod frame_bench;
 mod gas;
 mod gas_checks;
 mod glow_checks;
+mod gpu_boundary_checks;
 mod gpu_cell_checks;
 mod gpu_chain_checks;
 mod gpu_cluster_checks;
@@ -1527,6 +1528,13 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--gpu-grains-test") {
         return gpu_grains_checks::run();
+    }
+    if std::env::args().any(|a| a == "--gpu-boundary-test") {
+        let mut g = pollster::block_on(renderer::Renderer::new(None))?;
+        return gpu_boundary_checks::run(&mut g);
+    }
+    if std::env::args().any(|a| a == "--gpu-boundary-bench") {
+        return gpu_boundary_checks::benchmark();
     }
     if std::env::args().any(|a| a == "--gpu-grain-contact-bench") {
         return gpu_exclusion_checks::benchmark();

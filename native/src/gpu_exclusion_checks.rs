@@ -305,7 +305,7 @@ pub(super) fn time_step(
     for sample in 0..24 {
         s.tick += 1;
         let gpu = g.environment.grains.as_mut().unwrap();
-        gpu.prepare(s)?;
+        gpu.prepare(s, &[])?;
         g.queue
             .write_buffer(&gpu.backend.states, 0, bytemuck::cast_slice(initial));
         // Reset/upload outside the timed region. No per-step particle readback.

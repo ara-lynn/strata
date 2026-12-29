@@ -13,7 +13,9 @@ fn swept_overlap(a:vec4<f32>,b:vec4<f32>)->bool{return all(a.xy<=b.zw)&&all(b.xy
 fn ccd_build(@builtin(global_invocation_id) id:vec3<u32>){
  if id.x>=p.info.x||frame[id.x].before.identity.y==0u{return;}
  let a=frame[id.x].before.motion.xy;let b=frame[id.x].predicted.motion.xy;
- let bounds=vec4<f32>(min(a,b)-0.5,max(a,b)+0.5);frame[id.x].bounds=bounds;
+ var bounds=vec4<f32>(min(a,b)-0.5,max(a,b)+0.5);
+ if frame[id.x].reserved==2u {bounds=frame[id.x].bounds;}
+ frame[id.x].bounds=bounds;
  let lo=bin_low(bounds);let hi=bin_high(bounds);let bins=ccd_bins();let word=id.x/32u;
  for(var y=lo.y;y<=hi.y;y++){for(var x=lo.x;x<=hi.x;x++){
   let bin=u32(y*bins.x+x);
