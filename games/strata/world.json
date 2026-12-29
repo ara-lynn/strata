@@ -71,6 +71,7 @@
     }
   },
   "thermal": {
+    "body_contact_conductance": 5,
     "freeze_growth_radius": 24,
     "freeze_growth_conductance": 12,
     "ice_bond_impulse": [100, 100],

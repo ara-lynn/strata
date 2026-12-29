@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub body_contact_conductance: f32,
     pub freeze_growth_radius: f32,
     pub freeze_growth_conductance: f32,
     pub ice_bond_impulse: [f32; 2],
@@ -20,6 +21,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            body_contact_conductance: 5.0,
             freeze_growth_radius: 24.0,
             freeze_growth_conductance: 12.0,
             ice_bond_impulse: [100.0, 100.0],
@@ -39,7 +41,9 @@ impl Default for Settings {
 impl Settings {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.freeze_growth_radius.is_finite()
+            self.body_contact_conductance.is_finite()
+                && (0.0..=100.0).contains(&self.body_contact_conductance)
+                && self.freeze_growth_radius.is_finite()
                 && (1.0..=48.0).contains(&self.freeze_growth_radius)
                 && self.freeze_growth_radius >= self.freeze_radius
                 && self.freeze_growth_conductance.is_finite()

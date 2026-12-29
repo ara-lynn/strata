@@ -171,6 +171,56 @@ impl ThermalDef {
     }
 }
 impl ThermalCurve {
+    /// Conservative pair exchange, bounded below the smallest sensible capacity.
+    /// No mutation on invalid input; latent plateaus remain in the enthalpy model.
+    /// Returns signed energy received by `a`. Both curves must share energy units.
+    pub fn exchange_contact(
+        &self,
+        a: &mut ThermalState,
+        other: &Self,
+        b: &mut ThermalState,
+        conductance: f64,
+        dt: f64,
+    ) -> Result<f64> {
+        ensure!(
+            conductance.is_finite() && conductance >= 0.0 && dt.is_finite() && dt >= 0.0,
+            "invalid thermal contact"
+        );
+        let difference = other.sample(*b)?.temperature_k - self.sample(*a)?.temperature_k;
+        if difference == 0.0 || conductance == 0.0 || dt == 0.0 {
+            return Ok(0.0);
+        }
+        let ca = self
+            .stages
+            .iter()
+            .map(|s| s.specific_heat)
+            .fold(f64::INFINITY, f64::min)
+            * a.mass;
+        let cb = other
+            .stages
+            .iter()
+            .map(|s| s.specific_heat)
+            .fold(f64::INFINITY, f64::min)
+            * b.mass;
+        let bound = difference.abs() * ca.min(cb) * 0.25;
+        let requested = difference * conductance * dt;
+        ensure!(
+            bound.is_finite() && requested.is_finite(),
+            "thermal contact overflow"
+        );
+        let q = requested.clamp(-bound, bound);
+        let next_a = ThermalState::new(a.mass, a.enthalpy + q)?;
+        let next_b = ThermalState::new(b.mass, b.enthalpy - q)?;
+        self.sample(next_a)?;
+        other.sample(next_b)?;
+        // A sub-ULP transfer must not repeatedly heat only its smaller endpoint.
+        if next_a.enthalpy == a.enthalpy || next_b.enthalpy == b.enthalpy {
+            return Ok(0.0);
+        }
+        *a = next_a;
+        *b = next_b;
+        Ok(q)
+    }
     pub fn boundary_temperature(&self, lower: Phase, upper: Phase) -> Option<f64> {
         self.stages
             .windows(2)

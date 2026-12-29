@@ -39,6 +39,11 @@ fn pose(p: [f32; 3]) -> Pose {
     Pose::new(Vector::new(p[0], p[1]), p[2])
 }
 impl Welds {
+    pub fn body_pairs(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.links
+            .iter()
+            .filter_map(|w| w.spec.b.map(|b| (w.spec.a, b)))
+    }
     pub fn specs(&self) -> Vec<WeldSpec> {
         self.links.iter().map(|w| w.spec.clone()).collect()
     }

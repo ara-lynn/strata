@@ -19,6 +19,9 @@ fn game_heat_profile_resolves_both_phases_from_the_material_catalog() {
     invalid = settings.clone();
     invalid.freeze_temperature_k = 300.0;
     assert!(thermal::compiled_curve(catalog::get(), &invalid).is_err());
+    invalid = settings.clone();
+    invalid.body_contact_conductance = -1.0;
+    assert!(invalid.validate().is_err());
     invalid = settings;
     invalid.conductivity = f32::NAN;
     assert!(invalid.validate().is_err());

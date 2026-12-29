@@ -9,6 +9,7 @@ use crate::{
 use std::collections::{BTreeSet, HashSet};
 #[derive(Default)]
 pub struct IceSystem {
+    contacts: crate::engine::thermal_contacts::ThermalContacts,
     held: bool,
     check_after: u64,
     dirty: bool,
@@ -307,16 +308,17 @@ impl IceSystem {
             {
                 continue;
             }
+            let mut pixels = None;
             for &(position, radius, target, k) in sources.iter() {
                 let reach = radius + p.size[0].hypot(p.size[1]) * 0.5;
                 let distance = (t.x - position[0]).hypot(t.y - position[1]);
                 if distance >= reach {
                     continue;
                 }
+                let pixels = *pixels
+                    .get_or_insert_with(|| p.raster.as_ref().map_or(1, |r| r.count()) as f32);
                 let coverage = (1.0 - distance / reach).powi(2)
-                    * (std::f32::consts::PI * radius * radius
-                        / (p.raster.as_ref().map_or(1, |r| r.count()) as f32))
-                        .min(1.0);
+                    * (std::f32::consts::PI * radius * radius / pixels).min(1.0);
                 let temperature = curve.sample(state).unwrap().temperature_k;
                 let target_h = curve
                     .at_temperature(
@@ -338,9 +340,48 @@ impl IceSystem {
                 curve.apply_energy(&mut state, heat).unwrap();
             }
             p.thermal = Some(state);
-            let sample = curve.sample(state).unwrap();
+        }
+        let props = &mut sim.physics.props;
+        let camera = sim.camera;
+        if settings.body_contact_conductance > 0.0 {
+            let bodies = props
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    if p.thermal.is_none() || !p.physics_enabled {
+                        return false;
+                    }
+                    let t = sim.physics.scene.bodies[p.handle].translation() * crate::physics::PX;
+                    true && t.x >= camera[0] - 64.0
+                        && t.x <= camera[0] + 464.0
+                        && t.y >= camera[1] - 64.0
+                        && t.y <= camera[1] + 364.0
+                })
+                .map(|(i, p)| (p.id, p.handle, i));
+            for &(a, b) in
+                self.contacts
+                    .rebuild(&sim.physics.scene, bodies, sim.physics.welds.body_pairs())
+            {
+                let (left, right) = props.split_at_mut(b);
+                curve
+                    .exchange_contact(
+                        left[a].thermal.as_mut().unwrap(),
+                        curve,
+                        right[0].thermal.as_mut().unwrap(),
+                        f64::from(settings.body_contact_conductance),
+                        f64::from(dt),
+                    )
+                    .unwrap();
+            }
+        }
+        // Reconcile after all heat transfers; a previously liquid body may have
+        // been cooled again while its GPU ownership checkpoint was deferred.
+        for p in props.iter().filter(|p| p.thermal.is_some()) {
+            let sample = curve.sample(p.thermal.unwrap()).unwrap();
             if sample.lower == Phase::Liquid && sample.upper == Phase::Liquid {
                 self.melt.insert(p.id);
+            } else {
+                self.melt.remove(&p.id);
             }
         }
         if self.held {
