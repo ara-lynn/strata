@@ -6,7 +6,9 @@ struct Commands {counts:vec4<u32>,air:vec4<f32>,impulses:array<vec4<f32>,256>};
 @compute @workgroup_size(64)
 fn pool_step(@builtin(global_invocation_id) id:vec3<u32>){
  if id.x>=p.info.x{return;}
- var a=particles[id.x];if a.identity.y==0u||(a.identity.z&65536u)!=0u{return;}
+ var a=frame[id.x].before;if a.identity.y==0u{return;}
+ if (a.identity.z&65536u)!=0u {reserve_endpoint(a);return;}
+ if known(endpoint(a))&&raster_owner(endpoint(a))!=a.identity.y {a.identity.z=2u;frame[id.x].predicted=a;reserve_endpoint(a);return;}
  if (a.identity.z&131072u)==0u {
    for(var n=0u;n<commands.counts.y;n++){
     let s=commands.impulses[n];let delta=a.motion.xy-s.xy;let d=max(length(delta),1.0);
@@ -19,17 +21,12 @@ fn pool_step(@builtin(global_invocation_id) id:vec3<u32>){
   a=integrate(a);
  }else{a.identity.z=4u;}
  if a.identity.z==1u {a=static_settle(a);}
- particles[id.x]=a;
+ frame[id.x].predicted=a;reserve_endpoint(a);
 }
 @compute @workgroup_size(64)
 fn settle_resolve(@builtin(global_invocation_id) id:vec3<u32>){
  if id.x>=p.info.x{return;}
- var a=particles[id.x];if a.identity.y==0u||(a.identity.z&65536u)!=0u{return;}
- if (a.identity.z&8u)!=0u {
-  if atomicLoad(&claims[site(vec2<i32>(floor(a.motion.xy)))])!=~a.identity.y {
-   a.identity.z=0u;particles[id.x]=a;return;
-  }
- }
+ var a=exclude_commit(id.x);if a.identity.y==0u||(a.identity.z&65536u)!=0u{return;}
  if (a.identity.z&15u)!=0u {
   let at=atomicAdd(&events.count,1u);
   // Capacity equals the slot pool: at most one event per live slot per tick.

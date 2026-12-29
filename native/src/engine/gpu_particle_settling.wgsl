@@ -27,8 +27,7 @@ fn static_settle(input:Particle)->Particle {
  if abs(a.motion.z)<8.0 {
   // A complete occupied pixel must be supported. No ranked CPU search is needed.
   a.motion=vec4<f32>(vec2<f32>(c)+0.5,0.0,0.0);a.identity.z=8u;
-  // Zero-cleared grid; the smallest live ticket wins independently of scheduling.
-  atomicMax(&claims[site(c)],~a.identity.y);
+  // The common endpoint reservation/graph validates this deposition candidate.
  }
  return a;
 }

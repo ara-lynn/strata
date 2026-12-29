@@ -29,6 +29,10 @@ pub struct GpuGrains {
     pool_bind: BindGroup,
     pool_pipeline: ComputePipeline,
     resolve_pipeline: ComputePipeline,
+    snapshot_pipeline: ComputePipeline,
+    link_pipeline: ComputePipeline,
+    jump_pipelines: [ComputePipeline; 2],
+    occupants: Buffer,
     claims: Buffer,
     collision_bind: BindGroup,
     collision_pipeline: ComputePipeline,
@@ -70,6 +74,33 @@ fn uniform(binding: u32) -> BindGroupLayoutEntry {
         count: None,
     }
 }
+fn pipelines<const N: usize>(
+    device: &Device,
+    label: &str,
+    layout: &BindGroupLayout,
+    source: String,
+    entries: [&str; N],
+) -> [ComputePipeline; N] {
+    let shader = device.create_shader_module(ShaderModuleDescriptor {
+        label: Some(label),
+        source: ShaderSource::Wgsl(source.into()),
+    });
+    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    entries.map(|entry| {
+        device.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&layout),
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    })
+}
 fn pipeline(
     device: &Device,
     label: &str,
@@ -77,23 +108,8 @@ fn pipeline(
     source: String,
     entry: &str,
 ) -> ComputePipeline {
-    let shader = device.create_shader_module(ShaderModuleDescriptor {
-        label: Some(label),
-        source: ShaderSource::Wgsl(source.into()),
-    });
-    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-        label: None,
-        bind_group_layouts: &[Some(layout)],
-        immediate_size: 0,
-    });
-    device.create_compute_pipeline(&ComputePipelineDescriptor {
-        label: Some(label),
-        layout: Some(&layout),
-        module: &shader,
-        entry_point: Some(entry),
-        compilation_options: Default::default(),
-        cache: None,
-    })
+    let [only] = pipelines(device, label, layout, source, [entry]);
+    only
 }
 fn bind(device: &Device, layout: &BindGroupLayout, buffers: &[&Buffer]) -> BindGroup {
     device.create_bind_group(&BindGroupDescriptor {
@@ -191,6 +207,18 @@ impl GpuGrains {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let occupants = device.create_buffer(&BufferDescriptor {
+            label: Some("GPU raster source occupancy"),
+            size: 512 * 384 * 4,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let frame = device.create_buffer(&BufferDescriptor {
+            label: Some("GPU immutable granular predictions"),
+            size: (CAPACITY * 80) as u64,
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let pool_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -202,6 +230,8 @@ impl GpuGrains {
                 uniform(5),
                 storage(6, true),
                 storage(7, false),
+                storage(8, false),
+                storage(9, false),
             ],
         });
         let pool_bind = bind(
@@ -216,32 +246,38 @@ impl GpuGrains {
                 &commands,
                 &policies,
                 &claims,
+                &occupants,
+                &frame,
             ],
         );
-        let pool_pipeline = pipeline(
+        let [
+            snapshot_pipeline,
+            pool_pipeline,
+            link_pipeline,
+            jump_even,
+            jump_odd,
+            resolve_pipeline,
+        ] = pipelines(
             device,
-            "leased GPU particle flight",
+            "GPU raster exclusion and granular flight",
             &pool_layout,
             format!(
-                "{}\n{}\n{}",
+                "{}\n{}\n{}\n{}",
                 include_str!("engine/gpu_particles.wgsl"),
                 include_str!("engine/gpu_particle_settling.wgsl"),
+                include_str!("engine/gpu_particle_exclusion.wgsl"),
                 include_str!("engine/gpu_particle_pool.wgsl")
             ),
-            "pool_step",
+            [
+                "pool_snapshot",
+                "pool_step",
+                "pool_link",
+                "jump_even",
+                "jump_odd",
+                "settle_resolve",
+            ],
         );
-        let resolve_pipeline = pipeline(
-            device,
-            "GPU deterministic deposition resolution",
-            &pool_layout,
-            format!(
-                "{}\n{}\n{}",
-                include_str!("engine/gpu_particles.wgsl"),
-                include_str!("engine/gpu_particle_settling.wgsl"),
-                include_str!("engine/gpu_particle_pool.wgsl")
-            ),
-            "settle_resolve",
-        );
+        let jump_pipelines = [jump_even, jump_odd];
         let collision_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -342,6 +378,10 @@ impl GpuGrains {
             pool_bind,
             pool_pipeline,
             resolve_pipeline,
+            snapshot_pipeline,
+            link_pipeline,
+            jump_pipelines,
+            occupants,
             claims,
             collision_bind,
             collision_pipeline,
@@ -442,6 +482,7 @@ impl GpuGrains {
         if self.active > 0 {
             e.clear_buffer(&self.events, 0, Some(4));
             e.clear_buffer(&self.claims, 0, None);
+            e.clear_buffer(&self.occupants, 0, None);
         }
         {
             let mut p = e.begin_compute_pass(&ComputePassDescriptor {
@@ -452,9 +493,19 @@ impl GpuGrains {
             p.set_bind_group(0, &self.collision_bind, &[]);
             p.dispatch_workgroups(64, 48, 1);
             if self.active > 0 {
-                p.set_pipeline(&self.pool_pipeline);
                 p.set_bind_group(0, &self.pool_bind, &[]);
+                p.set_pipeline(&self.snapshot_pipeline);
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                p.set_pipeline(&self.pool_pipeline);
+                p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                p.set_pipeline(&self.link_pipeline);
+                p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                let log = usize::BITS - self.high_water.max(1).saturating_sub(1).leading_zeros();
+                let rounds = log.div_ceil(2) * 2;
+                for n in 0..rounds {
+                    p.set_pipeline(&self.jump_pipelines[(n % 2) as usize]);
+                    p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                }
                 p.set_pipeline(&self.resolve_pipeline);
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
             }

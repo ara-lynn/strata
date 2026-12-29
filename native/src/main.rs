@@ -27,6 +27,7 @@ mod gas;
 mod gas_checks;
 mod glow_checks;
 mod gpu_cell_checks;
+mod gpu_exclusion_checks;
 mod gpu_field_checks;
 mod gpu_flow_checks;
 mod gpu_grains_checks;
@@ -1519,6 +1520,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--gpu-grains-test") {
         return gpu_grains_checks::run();
+    }
+    if std::env::args().any(|a| a == "--gpu-grain-contact-bench") {
+        return gpu_exclusion_checks::benchmark();
     }
     if std::env::args().any(|a| a == "--gpu-physics-test") {
         return gpu_physics_checks::run(None);
