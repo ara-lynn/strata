@@ -108,3 +108,12 @@ open native/target/STRATA.app
 Точность сокращённых проверок волн: `./native/run.sh run --release --locked -- --water-wave-reads-test`. Парный замер: `./native/run.sh run --release --locked -- --water-wave-reads-bench` — среда с GPU wait и отдельные пакеты повторного wave-pass на нулевом поле; время отправки/ожидания пакета нормировано на 32 прохода, не является полным FPS или GPU timestamp.
 
 Универсальная библиотека и тепловое ядро: `./native/run.sh run --release --locked -- --material-model-test`. Это headless-пример нагрева, частичного плавления, охлаждения и сериализации компонента по настоящему каталогу игры; он не включает тепловую симуляцию клеток мира. Независимые тесты: `./native/run.sh test --locked --test material_model --test material_library_catalog`.
+
+Проверочный тепловой стенд на настоящих клетках World:
+
+```sh
+./native/run.sh run --release --locked -- --thermal-world-test
+./native/run.sh run --release --locked -- --thermal-world-report /tmp/strata-thermal-world.html
+```
+
+Откройте HTML в браузере и нажмите «Воспроизвести» или двигайте ползунок. Проверьте температурную полку 0 °C во время частичного плавления, неизменную массу и возврат к исходному льду после охлаждения. Слева показан материал реальных ячеек мира, справа — доля жидкой фазы. Кадры рассчитывает Rust; браузер только показывает запись. Это изолированный CPU-стенд без течения, не включение новой термики в обычной сцене. Целевой массовый тепловой решатель будет GPU; CPU-версия нужна как эталон сравнения. Тесты адаптера: `./native/run.sh test --locked --test thermal_world`.

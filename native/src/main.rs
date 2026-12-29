@@ -50,6 +50,7 @@ mod spark_checks;
 mod surface;
 mod surface_checks;
 mod terrain_speck_checks;
+mod thermal_world_checks;
 mod water;
 mod water_checks;
 mod water_column_checks;
@@ -1501,6 +1502,18 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--material-model-test") {
         return material_model_checks::run();
+    }
+    if std::env::args().any(|a| a == "--thermal-world-test") {
+        return thermal_world_checks::run(None);
+    }
+    if std::env::args().any(|a| a == "--thermal-world-report") {
+        let path = std::env::args()
+            .skip_while(|a| a != "--thermal-world-report")
+            .nth(1)
+            .ok_or_else(|| {
+                anyhow::anyhow!("--thermal-world-report requires an HTML output path")
+            })?;
+        return thermal_world_checks::run(Some(std::path::Path::new(&path)));
     }
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();

@@ -1,0 +1,17 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>STRATA — тепловой стенд</title>
+<style>body{background:#111923;color:#e3edf3;font:16px system-ui;max-width:950px;margin:40px auto;padding:0 24px}h1{font-size:28px}p{line-height:1.5;color:#b7c9d5}.views{display:flex;gap:32px;flex-wrap:wrap}canvas{width:320px;height:240px;image-rendering:pixelated;background:#182c38;border:1px solid #456}input{width:100%;margin:24px 0}button{font:inherit;padding:8px 20px;background:#244b64;color:white;border:1px solid #6890a5;border-radius:6px}pre{line-height:1.8;white-space:pre-wrap}small{color:#97afbe}</style>
+<h1>Нагрев → плавление → охлаждение → замерзание</h1>
+<p>101 снимок настоящих ячеек World, рассчитанный тепловым ядром Rust. Ползунок только выбирает готовый кадр — браузер не пересчитывает физику. Стенд пересекает границу чанков x=128 посередине области.</p>
+<button id="play">Воспроизвести</button><span id="time"></span><input id="seek" type="range" min="0" max="100" value="0" aria-label="Шаг симуляции">
+<div class="views"><div>Материал ячейки мира<br><canvas id="world" width="8" height="6"></canvas></div><div>Доля жидкой фазы в носителе<br><canvas id="phase" width="8" height="6"></canvas></div></div>
+<pre id="stats"></pre><p>Светлый цвет — лёд, синий — вода. При частичном плавлении ячейка удерживает смесь: энергия расходуется на переход, температура остаётся 0 °C. Свободная вода появляется после полного плавления ячейки. При охлаждении процесс идёт обратно.</p>
+<small>Изолированный CPU-стенд: 48 ячеек, 60 физических шагов/с. Жидкость здесь не течёт. Калибровка стенда: одна ячейка льда = 1 MU = 4096 единиц воды. Она не переопределяет плотности игры или коэффициент таяния снега. В обычной сцене новая термика пока не включена.</small>
+<script>
+const frames=__FRAMES__, seek=document.getElementById('seek'), play=document.getElementById('play');let timer;
+function draw(){const f=frames[+seek.value], temps=f.pixels.map(p=>p.temperature), average=f.pixels.reduce((s,p)=>s+p.fraction,0)/48;
+for(const id of ['world','phase']){const c=document.getElementById(id).getContext('2d');f.pixels.forEach((p,i)=>{const fraction=id==='world'?(p.solid?0:1):p.fraction;c.fillStyle=`rgb(${Math.round(207-173*fraction)},${Math.round(232-82*fraction)},${Math.round(248-57*fraction)})`;c.fillRect(i%8,Math.floor(i/8),1,1)});}
+document.getElementById('time').textContent=`  ${(f.tick/60).toFixed(2)} с · ${f.tick<=120?'нагрев':'охлаждение'}`;
+document.getElementById('stats').textContent=`Масса: ${f.mass.toFixed(3)} MU (сохраняется)\nЭнтальпия: ${f.enthalpy.toFixed(3)} EU\nТемпература: ${Math.min(...temps).toFixed(2)} … ${Math.max(...temps).toFixed(2)} °C\nЖидкая фаза: ${(average*100).toFixed(1)} %\nСвободная вода: ${f.pixels.reduce((s,p)=>s+p.water,0).toFixed(3)} ячеек`;
+}
+seek.oninput=draw;play.onclick=()=>{if(timer){clearInterval(timer);timer=null;play.textContent='Воспроизвести';return}if(+seek.value===100)seek.value=0;play.textContent='Остановить';timer=setInterval(()=>{seek.value=+seek.value+1;draw();if(+seek.value===100){clearInterval(timer);timer=null;play.textContent='Воспроизвести'}},50)};draw();
+</script></html>

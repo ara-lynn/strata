@@ -1,0 +1,9 @@
+{
+  "solid": 13,
+  "liquid": 255,
+  "mass_per_cell": 1.0,
+  "water_fill_per_cell": 1.0,
+  "initial_temperature_k": 253.15,
+  "heat_power": 240.0,
+  "cooling_power": 300.0
+}
