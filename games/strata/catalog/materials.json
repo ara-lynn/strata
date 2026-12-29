@@ -49,7 +49,8 @@
       },
       "flow_response": {
         "linear_drag": 0
-      }
+      },
+      "substance": "atmosphere"
     },
     {
       "id": 1,
@@ -108,7 +109,8 @@
       },
       "flow_response": {
         "linear_drag": 1
-      }
+      },
+      "substance": "rock"
     },
     {
       "id": 2,
@@ -167,7 +169,8 @@
       },
       "flow_response": {
         "linear_drag": 1
-      }
+      },
+      "substance": "rock"
     },
     {
       "id": 3,
@@ -221,7 +224,8 @@
       },
       "flow_response": {
         "linear_drag": 10
-      }
+      },
+      "substance": "rock"
     },
     {
       "id": 4,
@@ -275,7 +279,8 @@
       },
       "flow_response": {
         "linear_drag": 3
-      }
+      },
+      "substance": "rock"
     },
     {
       "id": 5,
@@ -329,7 +334,8 @@
       },
       "flow_response": {
         "linear_drag": 6
-      }
+      },
+      "substance": "soil"
     },
     {
       "id": 6,
@@ -390,7 +396,8 @@
       },
       "flow_response": {
         "linear_drag": 3
-      }
+      },
+      "substance": "clay"
     },
     {
       "id": 7,
@@ -444,7 +451,8 @@
       },
       "flow_response": {
         "linear_drag": 3
-      }
+      },
+      "substance": "clay"
     },
     {
       "id": 8,
@@ -498,7 +506,8 @@
       },
       "flow_response": {
         "linear_drag": 12
-      }
+      },
+      "substance": "wood"
     },
     {
       "id": 9,
@@ -552,7 +561,8 @@
       },
       "flow_response": {
         "linear_drag": 1
-      }
+      },
+      "substance": "foundation"
     },
     {
       "id": 10,
@@ -606,7 +616,8 @@
       },
       "flow_response": {
         "linear_drag": 6
-      }
+      },
+      "substance": "soil"
     },
     {
       "id": 11,
@@ -660,7 +671,8 @@
       },
       "flow_response": {
         "linear_drag": 50
-      }
+      },
+      "substance": "ash"
     },
     {
       "id": 12,
@@ -714,7 +726,8 @@
       },
       "flow_response": {
         "linear_drag": 6
-      }
+      },
+      "substance": "soil"
     },
     {
       "id": 13,
@@ -768,7 +781,8 @@
       },
       "flow_response": {
         "linear_drag": 2
-      }
+      },
+      "substance": "water"
     },
     {
       "id": 14,
@@ -818,7 +832,8 @@
       },
       "flow_response": {
         "linear_drag": 50
-      }
+      },
+      "substance": "foliage"
     },
     {
       "id": 15,
@@ -872,7 +887,8 @@
       },
       "flow_response": {
         "linear_drag": 12
-      }
+      },
+      "substance": "wood"
     },
     {
       "id": 16,
@@ -922,7 +938,8 @@
       },
       "flow_response": {
         "linear_drag": 0
-      }
+      },
+      "substance": "reserved"
     },
     {
       "id": 17,
@@ -976,7 +993,8 @@
       },
       "flow_response": {
         "linear_drag": 10
-      }
+      },
+      "substance": "carbon"
     },
     {
       "id": 18,
@@ -1039,7 +1057,8 @@
       },
       "flow_response": {
         "linear_drag": 2.0
-      }
+      },
+      "substance": "rock"
     },
     {
       "id": 19,
@@ -1096,7 +1115,8 @@
       },
       "flow_response": {
         "linear_drag": 10.0
-      }
+      },
+      "substance": "acid"
     },
     {
       "id": 20,
@@ -1150,7 +1170,8 @@
       },
       "flow_response": {
         "linear_drag": 0.4
-      }
+      },
+      "substance": "metal"
     },
     {
       "id": 21,
@@ -1204,7 +1225,8 @@
       },
       "flow_response": {
         "linear_drag": 12
-      }
+      },
+      "substance": "water"
     },
     {
       "id": 255,
@@ -1254,7 +1276,8 @@
       },
       "flow_response": {
         "linear_drag": 6.0
-      }
+      },
+      "substance": "water"
     }
   ],
   "editor_palette": [
@@ -1276,5 +1299,153 @@
     20,
     21,
     0
+  ],
+  "substances": [
+    {
+      "id": "atmosphere",
+      "phases": [
+        {
+          "phase": "gas",
+          "material": "air"
+        }
+      ]
+    },
+    {
+      "id": "rock",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "stone"
+        },
+        {
+          "phase": "liquid",
+          "material": "lava"
+        }
+      ]
+    },
+    {
+      "id": "soil",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "earth"
+        }
+      ]
+    },
+    {
+      "id": "clay",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "clay"
+        }
+      ]
+    },
+    {
+      "id": "wood",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "wood"
+        }
+      ]
+    },
+    {
+      "id": "foliage",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "leaves"
+        }
+      ]
+    },
+    {
+      "id": "ash",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "ash"
+        }
+      ]
+    },
+    {
+      "id": "carbon",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "charcoal"
+        }
+      ]
+    },
+    {
+      "id": "metal",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "metal"
+        }
+      ]
+    },
+    {
+      "id": "acid",
+      "phases": [
+        {
+          "phase": "liquid",
+          "material": "acid"
+        }
+      ]
+    },
+    {
+      "id": "water",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "ice"
+        },
+        {
+          "phase": "liquid",
+          "material": "water"
+        }
+      ],
+      "thermal": {
+        "reference_temperature_k": 273.15,
+        "phases": [
+          {
+            "phase": "solid",
+            "specific_heat": 2.1
+          },
+          {
+            "phase": "liquid",
+            "specific_heat": 4.18
+          }
+        ],
+        "transitions": [
+          {
+            "temperature_k": 273.15,
+            "latent_heat": 334.0
+          }
+        ],
+        "version": 1,
+        "units": "reference_mass_energy_v1"
+      }
+    },
+    {
+      "id": "foundation",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "foundation"
+        }
+      ]
+    },
+    {
+      "id": "reserved",
+      "phases": [
+        {
+          "phase": "solid",
+          "material": "reserved"
+        }
+      ]
+    }
   ]
 }

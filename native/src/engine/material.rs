@@ -11,6 +11,17 @@ pub enum Phase {
     Plasma,
 }
 
+impl Phase {
+    pub const fn slot(self) -> usize {
+        match self {
+            Self::Solid => 0,
+            Self::Liquid => 1,
+            Self::Gas => 2,
+            Self::Plasma => 3,
+        }
+    }
+}
+
 /// Dimensionless response to the initial selective attraction channel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

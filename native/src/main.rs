@@ -38,6 +38,7 @@ mod leaf_water_checks;
 mod light_pass_checks;
 #[cfg(target_os = "macos")]
 mod macos_quit;
+mod material_model_checks;
 mod motion_checks;
 mod outcrop_checks;
 mod reactive_checks;
@@ -1497,6 +1498,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--water-equilibrium-test") {
         return water_equilibrium_checks::run();
+    }
+    if std::env::args().any(|a| a == "--material-model-test") {
+        return material_model_checks::run();
     }
     if std::env::args().any(|a| a == "--wave-test") {
         return wave_checks::run();

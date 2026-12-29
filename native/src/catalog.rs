@@ -15,6 +15,8 @@ static CATALOG: OnceLock<Catalog> = OnceLock::new();
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substance: Option<String>,
     #[serde(default)]
     pub flow_response: crate::engine::flows::FlowResponse,
     #[serde(default)]
@@ -96,6 +98,8 @@ pub struct ObjectPreset {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialFile {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub substances: Vec<crate::engine::material_library::SubstanceDef>,
     pub version: u32,
     pub materials: Vec<MaterialDef>,
     pub editor_palette: Vec<u8>,
@@ -144,6 +148,8 @@ pub struct Catalog {
     pub presets: Vec<ObjectPreset>,
     params: [MaterialParams; 256],
     profiles: [crate::engine::material::MaterialProfile; 256],
+    material_library: crate::engine::material_library::MaterialLibrary,
+    material_indices: [Option<crate::engine::material_library::MaterialIndex>; 256],
     bodies: Vec<BodyDef>,
     pub fire_glow: crate::glow::Glow,
 }
@@ -159,6 +165,12 @@ fn positive(v: f32, max: f32) -> bool {
 impl Catalog {
     pub fn parse(materials: &str, objects: &str) -> Result<Self> {
         let mut m: MaterialFile = serde_json::from_str(materials).context("materials.json")?;
+        let legacy_library =
+            m.substances.is_empty() && m.materials.iter().all(|d| d.substance.is_none());
+        ensure!(
+            legacy_library || !m.substances.is_empty(),
+            "material substance references require substance definitions"
+        );
         let mut o: ObjectFile = serde_json::from_str(objects).context("objects.json")?;
         let shipped: ObjectFile = serde_json::from_str(OBJECTS_JSON)?;
         for body in &mut o.bodies {
@@ -431,12 +443,53 @@ impl Catalog {
                 "missing preset for {asset:?}"
             );
         }
+        let library_defs = m
+            .materials
+            .iter()
+            .map(|d| {
+                let substance = d
+                    .substance
+                    .clone()
+                    .or_else(|| {
+                        legacy_library
+                            .then(|| {
+                                original
+                                    .materials
+                                    .iter()
+                                    .find(|v| v.id == d.id)
+                                    .and_then(|v| v.substance.clone())
+                            })
+                            .flatten()
+                    })
+                    .with_context(|| format!("missing substance for {}", d.key))?;
+                Ok(crate::engine::material_library::MaterialDef {
+                    id: d.key.clone(),
+                    substance,
+                    phase: profiles[d.id as usize].phase,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let substance_defs = if legacy_library {
+            original.substances.clone()
+        } else {
+            m.substances
+        };
+        let material_library = crate::engine::material_library::MaterialLibrary::compile(
+            substance_defs,
+            library_defs,
+        )?;
+        let mut material_indices = [None; 256];
+        for d in &m.materials {
+            material_indices[d.id as usize] = material_library.find_material(&d.key);
+        }
         Ok(Self {
             materials: m.materials,
             palette: m.editor_palette,
             presets: o.presets,
             params,
             profiles,
+            material_library,
+            material_indices,
             bodies: o.bodies,
             fire_glow: o.fire_glow,
             insects: o.insects,
@@ -456,6 +509,13 @@ impl Catalog {
             &std::fs::read_to_string(dir.join("objects.json")).context("read objects.json")?,
         )
         .with_context(|| format!("catalog {}", dir.display()))
+    }
+    pub fn material_library(&self) -> &crate::engine::material_library::MaterialLibrary {
+        &self.material_library
+    }
+    #[inline]
+    pub fn material_index(&self, id: u8) -> Option<crate::engine::material_library::MaterialIndex> {
+        self.material_indices[id as usize]
     }
     #[inline]
     pub fn material_profile(&self, id: u8) -> &crate::engine::material::MaterialProfile {

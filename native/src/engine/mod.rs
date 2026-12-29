@@ -44,3 +44,6 @@ pub mod contact_patch;
 pub mod gpu_activity;
 
 pub mod snapshot_ranges;
+
+pub mod material_library;
+pub mod thermal;
