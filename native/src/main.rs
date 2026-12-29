@@ -34,6 +34,7 @@ mod gpu_field_checks;
 mod gpu_flow_checks;
 mod gpu_grains_checks;
 mod gpu_grains_gpu;
+mod gpu_group_checks;
 mod gpu_island_checks;
 mod gpu_pair_checks;
 mod gpu_physics_checks;

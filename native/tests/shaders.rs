@@ -90,21 +90,53 @@ fn gpu_particle_physics_shader_is_valid() {
     validate(include_str!("../src/engine/gpu_particles.wgsl").into());
 }
 
-#[test]
-fn gpu_live_flight_shaders_are_valid() {
-    validate(format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+fn granular_shader_source() -> String {
+    format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         include_str!("../src/engine/gpu_particles.wgsl"),
         include_str!("../src/engine/gpu_particle_settling.wgsl"),
         include_str!("../src/engine/gpu_particle_exclusion.wgsl"),
         include_str!("../src/engine/gpu_particle_ccd.wgsl"),
         include_str!("../src/engine/gpu_particle_islands.wgsl"),
         include_str!("../src/engine/gpu_particle_chains.wgsl"),
+        include_str!("../src/engine/gpu_particle_cluster_small.wgsl"),
         include_str!("../src/engine/gpu_particle_clusters.wgsl"),
+        include_str!("../src/engine/gpu_particle_cluster_group.wgsl"),
         include_str!("../src/engine/gpu_particle_pool.wgsl")
-    ));
+    )
+}
+
+#[test]
+fn gpu_live_flight_shaders_are_valid() {
+    validate(granular_shader_source());
     validate(include_str!("../src/gpu_grain_collision.wgsl").into());
     validate(include_str!("../src/gpu_grain_pack.wgsl").into());
+}
+
+#[test]
+fn gpu_contact_workgroup_fits_portable_shared_memory() {
+    let module = naga::front::wgsl::parse_str(&granular_shader_source()).unwrap();
+    let mut layout = naga::proc::Layouter::default();
+    layout.update(module.to_ctx()).unwrap();
+    let mut bytes = 0u32;
+    for (_, var) in module.global_variables.iter() {
+        if var.space == naga::AddressSpace::WorkGroup {
+            let ty = layout[var.ty];
+            bytes = ty.alignment.round_up(bytes) + ty.size;
+        }
+    }
+    bytes = naga::proc::Alignment::SIXTEEN.round_up(bytes);
+    assert!(
+        module
+            .entry_points
+            .iter()
+            .any(|p| p.name == "ccd_cluster_solve")
+    );
+    assert!(
+        bytes > 0 && bytes <= 16384,
+        "GPU contact workgroup needs {bytes} shared bytes, portable budget is 16384"
+    );
+    println!("GPU WORKGROUP STORAGE: {bytes} bytes, budget 16384");
 }
 
 #[test]

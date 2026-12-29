@@ -218,6 +218,7 @@ pub fn run() -> Result<()> {
     crate::gpu_island_checks::run(&mut g)?;
     crate::gpu_chain_checks::run(&mut g)?;
     crate::gpu_cluster_checks::run(&mut g)?;
+    crate::gpu_group_checks::run(&mut g)?;
     crate::gpu_cell_checks::run(&mut g)?;
     g.reset_world(0);
     let mut streamed = setup();

@@ -274,33 +274,37 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     g.reset_world(0);
     let mut s = setup();
     g.advance_environment(&mut s)?;
-    for i in 0..17 {
-        let (x, y) = if i < 16 {
-            (100.5 + (i % 4) as f32, 150.5 + (i / 4) as f32)
+    for i in 0..33 {
+        let (x, y) = if i < 30 {
+            (100.5 + (i % 6) as f32, 150.5 + (i / 6) as f32)
         } else {
-            (104.5, 153.5)
+            (106.5, 151.5 + (i - 30) as f32)
         };
         add(
             &mut s,
             4,
             x,
             y,
-            if i % 4 == 0 && i < 16 { 60.0 } else { 0.0 },
+            if i % 6 == 0 && i < 30 { 60.0 } else { 0.0 },
             0.0,
             1 + i as u32,
         )?;
     }
     steps(g, &mut s, 1, true)?;
-    let p = read(g, 17)?;
+    let p = read(g, 33)?;
     unique(&p)?;
+    ensure!(
+        crate::gpu_group_checks::args(g)? == [0, 1, 1],
+        "oversized cluster entered the work queue"
+    );
     ensure!(
         p.iter().all(|p| p.motion[2] == 0.0),
         "oversized 2D component projected an arbitrary subset"
     );
     drain(g, &mut s)?;
-    ensure!(s.grains.len() == 17, "oversized cluster lost material");
+    ensure!(s.grains.len() == 33, "oversized cluster lost material");
     println!(
-        "GPU CLUSTER LIMIT PASS: component of 17 falls back whole, without partial impulses or material loss"
+        "GPU CLUSTER LIMIT PASS: component of 33 falls back whole, without partial impulses or material loss"
     );
     let mut outcomes = Vec::new();
     for poll in [false, true] {

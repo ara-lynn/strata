@@ -33,6 +33,9 @@ pub struct GpuGrains {
     link_pipeline: ComputePipeline,
     jump_pipelines: [ComputePipeline; 2],
     ccd_pipelines: [ComputePipeline; 7],
+    ccd_apply: ComputePipeline,
+    cluster_pipeline: ComputePipeline,
+    pub(super) cluster_indirect: Buffer,
     occupants: Buffer,
     claims: Buffer,
     collision_bind: BindGroup,
@@ -211,10 +214,17 @@ impl GpuGrains {
         let occupants = device.create_buffer(&BufferDescriptor {
             label: Some("GPU raster source occupancy"),
             size: (512 * 384
-                + (32 * 24) * (CAPACITY.div_ceil(32) + CAPACITY.div_ceil(32).div_ceil(32)))
-                as u64
+                + (32 * 24) * (CAPACITY.div_ceil(32) + CAPACITY.div_ceil(32).div_ceil(32))
+                + CAPACITY
+                + 3) as u64
                 * 4,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let cluster_indirect = device.create_buffer(&BufferDescriptor {
+            label: Some("GPU contact job dispatch"),
+            size: 12,
+            usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let frame = device.create_buffer(&BufferDescriptor {
@@ -262,7 +272,9 @@ impl GpuGrains {
             ccd_contacts,
             ccd_islands,
             ccd_chains,
-            ccd_clusters,
+            ccd_clusters16,
+            ccd_cluster_jobs,
+            cluster_pipeline,
             ccd_apply,
             link_pipeline,
             jump_even,
@@ -273,14 +285,16 @@ impl GpuGrains {
             "GPU raster exclusion and granular flight",
             &pool_layout,
             format!(
-                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 include_str!("engine/gpu_particles.wgsl"),
                 include_str!("engine/gpu_particle_settling.wgsl"),
                 include_str!("engine/gpu_particle_exclusion.wgsl"),
                 include_str!("engine/gpu_particle_ccd.wgsl"),
                 include_str!("engine/gpu_particle_islands.wgsl"),
                 include_str!("engine/gpu_particle_chains.wgsl"),
+                include_str!("engine/gpu_particle_cluster_small.wgsl"),
                 include_str!("engine/gpu_particle_clusters.wgsl"),
+                include_str!("engine/gpu_particle_cluster_group.wgsl"),
                 include_str!("engine/gpu_particle_pool.wgsl")
             ),
             [
@@ -291,7 +305,9 @@ impl GpuGrains {
                 "ccd_contacts",
                 "ccd_islands",
                 "ccd_chains",
-                "ccd_clusters",
+                "ccd_clusters16",
+                "ccd_cluster_jobs",
+                "ccd_cluster_solve",
                 "ccd_apply",
                 "pool_link",
                 "jump_even",
@@ -306,8 +322,8 @@ impl GpuGrains {
             ccd_contacts,
             ccd_islands,
             ccd_chains,
-            ccd_clusters,
-            ccd_apply,
+            ccd_clusters16,
+            ccd_cluster_jobs,
         ];
         let collision_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
@@ -413,6 +429,9 @@ impl GpuGrains {
             link_pipeline,
             jump_pipelines,
             ccd_pipelines,
+            ccd_apply,
+            cluster_pipeline,
+            cluster_indirect,
             occupants,
             claims,
             collision_bind,
@@ -538,24 +557,42 @@ impl GpuGrains {
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
                 p.set_pipeline(&self.pool_pipeline);
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
-                let first = if self.active > 1 { 0 } else { 6 };
-                // With one live grain no broad-phase pair exists. The final
-                // apply entry still reserves its endpoint for raster exclusion.
-                for pipeline in &self.ccd_pipelines[first..] {
-                    p.set_pipeline(pipeline);
-                    p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                if self.active > 1 {
+                    for pipeline in &self.ccd_pipelines {
+                        p.set_pipeline(pipeline);
+                        p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                    }
                 }
-                p.set_pipeline(&self.link_pipeline);
-                p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
-                let log = usize::BITS - self.high_water.max(1).saturating_sub(1).leading_zeros();
-                let rounds = log.div_ceil(2) * 2;
-                for n in 0..rounds {
-                    p.set_pipeline(&self.jump_pipelines[(n % 2) as usize]);
-                    p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
-                }
-                p.set_pipeline(&self.resolve_pipeline);
+            }
+        }
+        if self.active > 0 {
+            if self.active > 1 {
+                let offset = self.occupants.size() - ((CAPACITY + 3) * 4) as u64;
+                // GPU-to-GPU only: keep indirect args separate from the RW
+                // storage binding to avoid simultaneous storage/indirect use.
+                e.copy_buffer_to_buffer(&self.occupants, offset, &self.cluster_indirect, 0, 12);
+            }
+            let mut p = e.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("GPU contact jobs and commit"),
+                timestamp_writes: None,
+            });
+            p.set_bind_group(0, &self.pool_bind, &[]);
+            if self.active > 1 {
+                p.set_pipeline(&self.cluster_pipeline);
+                p.dispatch_workgroups_indirect(&self.cluster_indirect, 0);
+            }
+            p.set_pipeline(&self.ccd_apply);
+            p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+            p.set_pipeline(&self.link_pipeline);
+            p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+            let log = usize::BITS - self.high_water.max(1).saturating_sub(1).leading_zeros();
+            let rounds = log.div_ceil(2) * 2;
+            for n in 0..rounds {
+                p.set_pipeline(&self.jump_pipelines[(n % 2) as usize]);
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
             }
+            p.set_pipeline(&self.resolve_pipeline);
+            p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
         }
         self.cells.encode(e);
         self.need_feedback = self.active > 0;

@@ -62,15 +62,15 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     g.advance_environment(&mut s)?;
     enqueue(&mut s, 100.5, 150.5, 60.0, cancel, 1)?;
     enqueue(&mut s, 102.5, 150.5, -60.0, cancel, 2)?;
-    // More than sixteen connected swept bodies force raster fallback.
+    // More than thirty-two connected swept bodies force raster fallback.
     enqueue(&mut s, 101.5, 151.5, 0.0, cancel, 3)?;
     enqueue(&mut s, 100.5, 152.5, 0.0, cancel, 4)?;
     enqueue(&mut s, 102.5, 152.5, 0.0, cancel, 5)?;
-    for i in 0..12 {
+    for i in 0..28 {
         enqueue(&mut s, 101.5, 153.5 + i as f32, 0.0, cancel, 6 + i)?;
     }
     steps(g, &mut s, 1, true)?;
-    let particles = read(g, 17)?;
+    let particles = read(g, 33)?;
     unique(&particles)?;
     ensure!(
         particles[0].motion[0].floor() == 101.0
@@ -79,7 +79,7 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         "empty-cell contention did not select a stable winner/stop its rejected peer"
     );
     drain(g, &mut s)?;
-    ensure!(s.grains.len() == 17, "contention lost material");
+    ensure!(s.grains.len() == 33, "contention lost material");
     // Reuse the same buffers with newer slot generations; no old claim may remain.
     s.grains.clear();
     s.gpu_grains.enabled = true;
@@ -87,7 +87,7 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     enqueue(&mut s, 224.5, 150.5, -60.0, cancel, 4)?;
     g.advance_environment(&mut s)?;
     steps(g, &mut s, 1, true)?;
-    let reused = read(g, 17)?;
+    let reused = read(g, 33)?;
     unique(&reused)?;
     ensure!(
         reused
@@ -122,23 +122,23 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     let mut s = setup();
     g.advance_environment(&mut s)?;
     let mut ring = Vec::new();
-    for x in 100..106 {
+    for x in 100..111 {
         ring.push([x as f32 + 0.5, 150.5, 60.0, 0.0]);
     }
-    for y in 150..153 {
-        ring.push([106.5, y as f32 + 0.5, 0.0, 60.0]);
+    for y in 150..156 {
+        ring.push([111.5, y as f32 + 0.5, 0.0, 60.0]);
     }
-    for x in (101..107).rev() {
-        ring.push([x as f32 + 0.5, 153.5, -60.0, 0.0]);
+    for x in (101..112).rev() {
+        ring.push([x as f32 + 0.5, 156.5, -60.0, 0.0]);
     }
-    for y in (151..154).rev() {
+    for y in (151..157).rev() {
         ring.push([100.5, y as f32 + 0.5, 0.0, -60.0]);
     }
     for (i, p) in ring.iter().enumerate() {
         enqueue(&mut s, p[0], p[1], p[2], p[3] + cancel, 1 + i as u32)?;
     }
     steps(g, &mut s, 1, true)?;
-    let cycle = read(g, 18)?;
+    let cycle = read(g, 34)?;
     unique(&cycle)?;
     ensure!(
         cycle
@@ -148,9 +148,9 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         "crowded cycle passed raster dependencies"
     );
     drain(g, &mut s)?;
-    ensure!(s.grains.len() == 18, "crowded cycle lost mass");
+    ensure!(s.grains.len() == 34, "crowded cycle lost mass");
     println!(
-        "GPU EXCLUSION DENSE CYCLE PASS: eighteen-way occupied cycle remains blocked above the closed-island limit"
+        "GPU EXCLUSION DENSE CYCLE PASS: thirty-four-way occupied cycle remains blocked above the closed-island limit"
     );
 
     g.reset_world(0);
@@ -290,7 +290,8 @@ pub fn benchmark() -> Result<()> {
     crate::gpu_pair_checks::benchmark(&mut g)?;
     crate::gpu_island_checks::benchmark(&mut g)?;
     crate::gpu_chain_checks::benchmark(&mut g)?;
-    crate::gpu_cluster_checks::benchmark(&mut g)
+    crate::gpu_cluster_checks::benchmark(&mut g)?;
+    crate::gpu_group_checks::benchmark(&mut g)
 }
 pub(super) fn time_step(
     g: &mut Renderer,
