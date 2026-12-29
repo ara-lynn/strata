@@ -21,6 +21,18 @@ pub(super) fn args(g: &Renderer) -> Result<[u32; 3]> {
         u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap())
     }))
 }
+pub(super) fn tags(g: &Renderer, n: usize) -> Result<Vec<u32>> {
+    let buffer = &g.environment.grains.as_ref().unwrap().occupants;
+    let offset = buffer.size() - ((strata_native::gpu_grains::CAPACITY + 3) * 4) as u64 + 12;
+    let bytes =
+        crate::capture::read_storage_range(&g.device, &g.queue, buffer, offset, (n * 4) as u64)?;
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
+        .collect())
+}
 pub fn run(g: &mut Renderer) -> Result<()> {
     for (width, height) in [(5usize, 5usize), (6, 5), (4, 8)] {
         for reverse in [false, true] {
@@ -47,6 +59,10 @@ pub fn run(g: &mut Renderer) -> Result<()> {
             ensure!(
                 args(g)? == [1, 1, 1],
                 "complete large grid did not create exactly one GPU job"
+            );
+            ensure!(
+                tags(g, 1)?[0] & 0x80000000 != 0,
+                "regular free grid did not use its certified path projection"
             );
             let p = read(g, n)?;
             unique(&p)?;
@@ -94,6 +110,10 @@ pub fn run(g: &mut Renderer) -> Result<()> {
                 p.motion[2].abs() < 0.003
             }),
         "32-grain held workgroup failed actual first TOI"
+    );
+    ensure!(
+        tags(g, 1)?[0] & 0xc0000000 == 0x40000000,
+        "held graph bypassed the general solver"
     );
     drain(g, &mut s)?;
     ensure!(s.grains.len() == 32, "held workgroup lost material");
@@ -194,6 +214,24 @@ pub fn benchmark(g: &mut Renderer) -> Result<()> {
             .all(|p| (p.motion[2] - damped(60.0) / 4.0).abs() < 0.003),
         "large workgroup benchmark skipped projections"
     );
+    ensure!(
+        tags(g, 512)?.iter().all(|v| v & 0x80000000 != 0),
+        "benchmark failed to certify all path projections"
+    );
+    g.environment.grains.as_mut().unwrap().contact_reference = true;
+    time_step(g, &mut s, &initial, "GPU GROUP32 REFERENCE BENCH")?;
+    let reference = read(g, n)?;
+    ensure!(
+        tags(g, 512)?.iter().all(|v| v & 0xc0000000 == 0x40000000),
+        "reference did not execute the colored solver"
+    );
+    ensure!(
+        p.iter().zip(&reference).all(|(a, b)| a.meta == b.meta
+            && a.motion[..2] == b.motion[..2]
+            && (2..4).all(|i| (a.motion[i] - b.motion[i]).abs() < 0.003)),
+        "path/reference results diverged"
+    );
+    g.environment.grains.as_mut().unwrap().contact_reference = false;
     drain(g, &mut s)?;
     ensure!(
         s.grains.len() == n,

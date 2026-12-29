@@ -92,7 +92,7 @@ fn gpu_particle_physics_shader_is_valid() {
 
 fn granular_shader_source() -> String {
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         include_str!("../src/engine/gpu_particles.wgsl"),
         include_str!("../src/engine/gpu_particle_settling.wgsl"),
         include_str!("../src/engine/gpu_particle_exclusion.wgsl"),
@@ -101,6 +101,7 @@ fn granular_shader_source() -> String {
         include_str!("../src/engine/gpu_particle_chains.wgsl"),
         include_str!("../src/engine/gpu_particle_cluster_small.wgsl"),
         include_str!("../src/engine/gpu_particle_clusters.wgsl"),
+        include_str!("../src/engine/gpu_particle_contact_paths.wgsl"),
         include_str!("../src/engine/gpu_particle_cluster_group.wgsl"),
         include_str!("../src/engine/gpu_particle_pool.wgsl")
     )

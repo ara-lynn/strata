@@ -93,6 +93,14 @@ fn ccd_cluster_solve(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invoc
  if lane==0u{
   cg_count=0u;cg_done=0u;cg_colors=0u;
   for(var edge=0u;edge<pairs;edge++){let code=cg_contacts[edge];if code!=REJECT{cg_contacts[cg_count]=code;cg_count+=1u;}}
+ }
+ let count=workgroupUniformLoad(&cg_count);
+ var fast_path=false;
+ if commands.counts.w==0u{fast_path=contact_path_projection(lane,size,count,tolerance);}
+ if !fast_path{
+  if lane<size{cg_velocity[lane]=cg_original[lane];}
+  workgroupBarrier();
+  if lane==0u{
   // Deterministic edge coloring: a color contains no shared endpoints, so
   // every contact in it owns both velocity writes, without float atomics.
   var used:array<u32,32>;var sizes:array<u32,32>;var cursor:array<u32,32>;
@@ -111,7 +119,6 @@ fn ccd_cluster_solve(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invoc
   }}
  }
  if workgroupUniformLoad(&cg_valid)==0u{return;}
- let count=workgroupUniformLoad(&cg_count);
  let colors=workgroupUniformLoad(&cg_colors);
  for(var contact=lane;contact<count;contact+=32u){cg_contacts[contact]=cg_hits[contact].axes;cg_lambda[contact]=vec2<f32>(0);}
  workgroupBarrier();
@@ -146,6 +153,7 @@ fn ccd_cluster_solve(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invoc
   }
   if workgroupUniformLoad(&cg_done)!=0u{break;}
  }
+ }else{if lane==0u{cg_done=1u;}}
  if workgroupUniformLoad(&cg_done)==0u{return;}
  cg_checks[lane]=vec4<f32>(0);cg_error[lane]=0u;
  if lane<size{
@@ -161,6 +169,7 @@ fn ccd_cluster_solve(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invoc
   if all_free&&any(abs(total.zw)>vec2<f32>(max(1.0,mass)*0.00002)){cg_valid=0u;}
  }
  if workgroupUniformLoad(&cg_valid)==0u{return;}
+ if lane==0u{atomicOr(&occupants[cluster_queue_offset()+3u+group.x],select(1073741824u,2147483648u,fast_path));}
  if lane<size{
   let node=cg_ids[lane];frame[node].ccd_island_size=size;
   if cg_inverse[lane]>0.0{frame[node].ccd_time=safe;frame[node].ccd_velocity=cg_velocity[lane];frame[node].ccd_enabled=1u;}
