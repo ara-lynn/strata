@@ -781,6 +781,9 @@ impl Simulation {
         }
     }
     pub fn release_detached(&mut self) {
+        if !self.world.structural_changes.is_empty() {
+            self.thermal.ice.changed(self.tick);
+        }
         self.world
             .structural_changes
             .retain(|&(x, y)| !self.buildings.contains(x, y));
@@ -881,6 +884,12 @@ impl Simulation {
         }
     }
     pub fn step(&mut self, input: &Input, aim: [f32; 2], dt: f32) {
+        if self.thermal.ice.input(
+            input.fire && self.weapon == Weapon::Freezer && !input.flame,
+            self.tick,
+        ) {
+            self.thermal.cold.clear();
+        }
         if !self.free_camera && !self.physics.scene.bodies[self.physics.player].is_enabled() {
             self.world
                 .bootstrap(self.player.x as i32, self.player.y as i32);
@@ -1901,6 +1910,9 @@ impl Simulation {
                 }
             }
         }
+        let mut ice = std::mem::take(&mut self.thermal.ice);
+        ice.step(self, dt);
+        self.thermal.ice = ice;
     }
 }
 

@@ -4,6 +4,7 @@ pub mod fire;
 pub mod flexible;
 pub mod fracture;
 pub mod granular;
+pub mod ice;
 pub mod material_thermal;
 pub mod noise;
 pub mod physics;

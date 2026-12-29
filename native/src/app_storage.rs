@@ -247,9 +247,7 @@ impl App {
 
     fn capture_map(&mut self) -> Result<Option<strata_native::save::PendingSnapshot>> {
         let r = self.renderer.as_mut().unwrap();
-        r.environment
-            .water
-            .collect(&r.device, &mut self.sim.world)?;
+        r.environment.collect(&r.device, &mut self.sim)?;
         if r.environment.water.checkpoint_ready() {
             Ok(Some(Snapshot::capture_deferred(&self.sim)?))
         } else {

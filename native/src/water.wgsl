@@ -47,6 +47,13 @@ fn transport_momentum(ia:u32,ib:u32,va:u32,vb:u32,transfer:i32){
  else if transfer<0{let amount=f32(-transfer);let v=(velocity(ia)*f32(va)+velocity(ib)*amount)/max(1.0,f32(va)+amount);water[FIELD+ia]=bitcast<u32>(v.x);water[FIELD*2u+ia]=bitcast<u32>(v.y);}
 }
 
+// A cold accretion front can nucleate only on existing solid contact.
+fn freezing_front(pos:vec2<i32>)->bool {
+ let offsets=array<vec2<i32>,4>(vec2<i32>(1,0),vec2<i32>(-1,0),vec2<i32>(0,1),vec2<i32>(0,-1));
+ for(var n=0u;n<4u;n++){let at=pos+offsets[n];if !valid(at){continue;}
+  if textureLoad(materials,at%1024,0).r!=0u||(atomicLoad(&dynamic_mask[index(at)])&2u)!=0u{return true;}
+ }return false;
+}
 // The phase carrier owns exactly the removed integer volume. A full event queue
 // postpones a transition, retaining its energy and quantity for a later tick.
 @compute @workgroup_size(64)
@@ -82,6 +89,12 @@ fn thermal_step(@builtin(global_invocation_id) id:vec3<u32>) {
    let d=distance(vec2<f32>(pos)+vec2<f32>(0.5),a.xy);
    if d<a.z {let weight=1.0-d/a.z;
     q+=phase_source_energy(q,mass,is_ice,a.w,b.x*weight,f32(p.extra.y)/60.0,p.curve);
+   } else if b.y>a.z && d<b.y && a.w<p.curve.x && freezing_front(pos) {
+    let delta=vec2<f32>(pos)+vec2<f32>(0.5)-a.xy;
+    let direction=atan2(delta.y,delta.x);
+    let crystal=0.5+0.5*pow(abs(cos(direction*3.0)),4.0);
+    let weight=(1.0-d/b.y)*crystal;
+    q+=phase_source_energy(q,mass,is_ice,a.w,b.z*weight,f32(p.extra.y)/60.0,p.curve);
    }
   }
  }
@@ -131,6 +144,18 @@ fn thermal_contact(@builtin(global_invocation_id) id:vec3<u32>) {
  let scale=p.reserved.x/f32(UNIT);
  let heat=phase_contact_energy(qa,f32(ca.x)*scale,ca.y!=0u,qb,f32(cb.x)*scale,cb.y!=0u,p.reserved.y,f32(p.extra.y)/60.0,p.curve);
  water[FIELD*5u+ia]=bitcast<u32>(qa+heat);water[FIELD*5u+ib]=bitcast<u32>(qb-heat);
+ // Consolidate supercooled subcells at a contact instead of leaving a liquid
+ // seam between the grown pixel and the solid. Disjoint pairs preserve volume/Q.
+ if ca.y==0u&&cb.y==0u&&!solid(a)&&!solid(b) {
+  let va=water[ia];let vb=water[ib];var transfer=0i;
+  let cold_a=qa+heat< -p.curve.w*f32(va)*scale*0.2;
+  let cold_b=qb-heat< -p.curve.w*f32(vb)*scale*0.2;
+  if va<UNIT&&cold_a&&freezing_front(a) && (!cold_b||va>=vb||!freezing_front(b)) {
+   transfer=-i32(min(UNIT-va,vb));
+  }else if vb<UNIT&&cold_b&&freezing_front(b) {transfer=i32(min(UNIT-vb,va));}
+  if transfer!=0i {transport_momentum(ia,ib,va,vb,transfer);water[ia]=u32(i32(va)-transfer);water[ib]=u32(i32(vb)+transfer);}
+ }
+
 }
 // One invocation owns one velocity pair. Integer volume and wave fields are untouched.
 @compute @workgroup_size(8,8)
@@ -165,7 +190,7 @@ fn stamp(@builtin(global_invocation_id) id:vec3<u32>) {
     let count=select(u32(pours[64u+(header+1u)/4u][(header+1u)%4u]),p.extra.x,full);
     for(var j=0u;j<count;j++){
         var n=j;if !full{let at=start+j;n=u32(pours[64u+at/4u][at%4u]);}
-        let b=rigids[n];if rigid_inside(b,vec2<f32>(pos)+vec2<f32>(0.5)){occupied=1u;if atomicLoad(&dynamic_mask[ii])==0u&&water[ii]>0u&&b.motion.y>60.0&&max(liquid(vec2<i32>(b.pose.xy+vec2<f32>(-b.details.y-9.0,-b.details.z-2.0))),liquid(vec2<i32>(b.pose.xy+vec2<f32>(b.details.y+9.0,-b.details.z-2.0))))<0.1 {let side=select(-1.0,1.0,f32(pos.x)>b.pose.x);let size=min(1.4,sqrt(b.shape.x*b.shape.y)/20.0);let energy=clamp(b.motion.y*size,0.0,260.0);kick=vec2<f32>(side*energy*0.8+b.motion.x*0.3,-energy*1.1);}break;}
+        let b=rigids[n];if rigid_inside(b,vec2<f32>(pos)+vec2<f32>(0.5)){occupied=1u;if b.art.w>0.5&&rigid_material(b,rigid_local(b,vec2<f32>(pos)+vec2<f32>(0.5))+b.shape.xy*0.5)==p.thermal.x {occupied=3u;}if atomicLoad(&dynamic_mask[ii])==0u&&water[ii]>0u&&b.motion.y>60.0&&max(liquid(vec2<i32>(b.pose.xy+vec2<f32>(-b.details.y-9.0,-b.details.z-2.0))),liquid(vec2<i32>(b.pose.xy+vec2<f32>(b.details.y+9.0,-b.details.z-2.0))))<0.1 {let side=select(-1.0,1.0,f32(pos.x)>b.pose.x);let size=min(1.4,sqrt(b.shape.x*b.shape.y)/20.0);let energy=clamp(b.motion.y*size,0.0,260.0);kick=vec2<f32>(side*energy*0.8+b.motion.x*0.3,-energy*1.1);}break;}
     }}atomicStore(&dynamic_mask[ii],occupied);
     if p.extra.y>0u{v=(v+kick)*exp(-f32(p.extra.y)*0.025);if textureLoad(materials,pos%1024,0).r!=0u{v=vec2<f32>(0);}water[FIELD+ii]=bitcast<u32>(v.x);water[FIELD*2u+ii]=bitcast<u32>(v.y);}
 

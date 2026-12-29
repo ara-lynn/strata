@@ -1,6 +1,23 @@
 //! Material semantics shared by solvers. No game identities or legacy density units.
 use serde::{Deserialize, Serialize};
 
+/// Coulomb contact friction. Zero allows free sliding; independent of cohesion.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SurfaceProperties {
+    pub friction: f32,
+}
+impl Default for SurfaceProperties {
+    fn default() -> Self {
+        Self { friction: 0.85 }
+    }
+}
+impl SurfaceProperties {
+    pub fn valid(self) -> bool {
+        self.friction.is_finite() && (0.0..=2.0).contains(&self.friction)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -77,6 +94,7 @@ impl ResponseMass {
 /// Separate dense metadata table: do not widen legacy hot-loop material parameters.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MaterialProfile {
+    pub surface: SurfaceProperties,
     pub flow_response: super::flows::FlowResponse,
     pub phase: Phase,
     pub field_response: FieldResponse,

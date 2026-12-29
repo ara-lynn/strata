@@ -28,6 +28,7 @@ mod gas_checks;
 mod glow_checks;
 mod gpu_field_checks;
 mod gpu_flow_checks;
+mod ice_body_checks;
 mod insect_checks;
 mod insect_force_checks;
 mod kikimora_checks;
@@ -263,7 +264,7 @@ impl App {
         }
         if self.editor.waiting && !self.storage_blocks_input() {
             let r = self.renderer.as_mut().unwrap();
-            if let Err(error) = r.environment.water.collect(&r.device, &mut self.sim.world) {
+            if let Err(error) = r.environment.collect(&r.device, &mut self.sim) {
                 self.status = format!("Повторяем чтение воды: {error}");
                 r.environment.water.retry_failed();
             }
@@ -1520,6 +1521,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--thermal-gameplay-test") {
         return thermal_gameplay_checks::run();
+    }
+    if std::env::args().any(|a| a == "--ice-bodies-test") {
+        return ice_body_checks::run();
     }
     if std::env::args().any(|a| a == "--thermal-world-report") {
         let path = std::env::args()

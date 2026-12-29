@@ -14,6 +14,8 @@ fn hot_tables(c: &Catalog) -> serde_json::Value {
     let values: Vec<_> = (0..=255)
         .map(|id| {
             let MaterialParams {
+                friction,
+                collision_class,
                 liquid,
                 spark_contact,
                 density,
@@ -29,6 +31,8 @@ fn hot_tables(c: &Catalog) -> serde_json::Value {
                 terminal_speed,
             } = *c.material(id);
             serde_json::json!([
+                friction,
+                collision_class,
                 liquid,
                 spark_contact,
                 density,
@@ -57,8 +61,8 @@ fn legacy_adapter_preserves_all_hot_parameters_profiles_and_shader_constants() {
         let a = modern.material_profile(id);
         let b = old.material_profile(id);
         assert_eq!(
-            (a.phase, a.field_response, a.flow_response),
-            (b.phase, b.field_response, b.flow_response)
+            (a.phase, a.field_response, a.flow_response, a.surface),
+            (b.phase, b.field_response, b.flow_response, b.surface)
         );
         assert_eq!(modern.material_index(id), old.material_index(id));
     }

@@ -45,5 +45,8 @@ pub mod gpu_activity;
 
 pub mod snapshot_ranges;
 
+pub mod connected_support;
 pub mod material_library;
+pub mod surface_motion;
 pub mod thermal;
+pub mod welds;

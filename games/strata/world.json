@@ -71,6 +71,9 @@
     }
   },
   "thermal": {
+    "freeze_growth_radius": 24,
+    "freeze_growth_conductance": 12,
+    "ice_bond_impulse": [100, 100],
     "solid": 13,
     "liquid": 255,
     "freeze_temperature_k": 223.15,

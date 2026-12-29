@@ -93,6 +93,8 @@ pub struct FluidSample {
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedProp {
+    #[serde(default)]
+    pub thermal: Option<crate::engine::thermal::ThermalState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<crate::glow::Glow>,
     #[serde(default)]
@@ -126,6 +128,7 @@ pub struct SavedProp {
     pub fracture_cooldown: f32,
 }
 pub struct Prop {
+    pub thermal: Option<crate::engine::thermal::ThermalState>,
     field_composition: crate::engine::material::ResponseMass,
     last_field_acceleration: [f32; 2],
     last_field_revision: u64,
@@ -234,6 +237,7 @@ struct StreamRest {
     gravity: Vector,
 }
 pub struct Physics {
+    pub welds: crate::engine::welds::Welds,
     player_water_motion: Option<crate::engine::medium_drag::MediumSample>,
     pub flows: crate::engine::flows::Flows,
     flow_loads: HashMap<u32, FlowLoad>,
@@ -275,6 +279,51 @@ struct FragmentMotion {
     old_com: Vector,
 }
 impl Physics {
+    fn surface_friction(&self, world: &World, feet: [f32; 2]) -> f32 {
+        let mut result = 0.85f32;
+        for dx in [-3.0, 0.0, 3.0] {
+            let point = [feet[0] + dx, feet[1]];
+            if let Some(mat) = world.get(point[0].floor() as i32, point[1].floor() as i32)
+                && crate::reactive_liquids::solid_material(mat)
+            {
+                result = result.min(crate::catalog::get().material(mat).friction);
+            }
+            for p in self
+                .props
+                .iter()
+                .filter(|p| p.physics_enabled && !p.passable)
+            {
+                let body = &self.scene.bodies[p.handle];
+                if !body.is_enabled() {
+                    continue;
+                }
+                let centre = body.translation() * PX;
+                let reach = (p.size[0] + p.size[1]) * 0.5 + 1.0;
+                if (centre.x - point[0]).abs() > reach || (centre.y - point[1]).abs() > reach {
+                    continue;
+                }
+                let local = body
+                    .position()
+                    .inverse_transform_point(Vector::new(point[0], point[1]) / PX)
+                    * PX;
+                let mat = if let Some(r) = &p.raster {
+                    if r.actor_solid_at(local.x, local.y) {
+                        r.at(local.x, local.y)
+                    } else {
+                        0
+                    }
+                } else if local.x.abs() <= p.size[0] * 0.5 && local.y.abs() <= p.size[1] * 0.5 {
+                    crate::catalog::get().body(p.kind).material.unwrap_or(2)
+                } else {
+                    0
+                };
+                if mat != 0 {
+                    result = result.min(crate::catalog::get().material(mat).friction);
+                }
+            }
+        }
+        result
+    }
     /// Validate an editor replacement before removing its current live body.
     pub fn check_restore(&self, saved: &SavedProp, replacing: Option<u32>) -> anyhow::Result<()> {
         let removed = self.props.iter().find(|p| Some(p.id) == replacing);
@@ -336,6 +385,7 @@ impl Physics {
     fn save_prop(&self, p: &Prop) -> SavedProp {
         let b = &self.scene.bodies[p.handle];
         SavedProp {
+            thermal: p.thermal,
             glow: Some(p.glow),
             wood_damage: p.wood_damage.clone(),
             id: p.id,
@@ -817,6 +867,7 @@ impl Physics {
         }
         .ok_or_else(|| anyhow::anyhow!("body storage limit exceeded"))?;
         let prop = self.props.iter_mut().find(|q| q.id == id).unwrap();
+        prop.thermal = p.thermal;
         if let Some(glow) = p.glow {
             anyhow::ensure!(glow.valid(), "invalid object glow");
             prop.glow = glow;
@@ -2210,7 +2261,8 @@ impl Physics {
                     .sensor(!actor)
                     .collision_groups(wood_groups(!raster.trunk.is_empty(), actor))
                     .density(density(mat))
-                    .friction(0.85)
+                    .friction(materials[mat as usize].friction)
+                    .friction_combine_rule(CoefficientCombineRule::Min)
                     .restitution(0.0),
                 Some(handle),
             );
@@ -2226,6 +2278,7 @@ impl Physics {
         let id = self.next_id;
         self.next_id += 1;
         self.props.push(Prop {
+            thermal: None,
             field_composition,
             last_field_acceleration: [0.0; 2],
             last_field_revision: u64::MAX,
@@ -2392,6 +2445,7 @@ impl Physics {
         );
         scene.bodies[player].recompute_mass_properties_from_colliders(&scene.colliders);
         Self {
+            welds: Default::default(),
             player_water_motion: None,
             flows: Default::default(),
             flow_loads: Default::default(),
@@ -2487,9 +2541,18 @@ impl Physics {
             None
         };
         let raster_mass = raster.as_ref().map(|r| r.mass());
+        let material_id = if raster.is_some() {
+            2
+        } else {
+            crate::catalog::get()
+                .body(kind)
+                .material
+                .expect("validated body material")
+        };
         let mut collider = shape
             .density(kind.density())
-            .friction(0.85)
+            .friction(crate::catalog::get().material(material_id).friction)
+            .friction_combine_rule(CoefficientCombineRule::Min)
             .restitution(0.0);
         if let Some(mass) = mass {
             collider = collider.mass(mass);
@@ -2508,14 +2571,6 @@ impl Physics {
         self.scene.bodies[handle].recompute_mass_properties_from_colliders(&self.scene.colliders);
         let id = self.next_id;
         self.next_id += 1;
-        let material_id = if raster.is_some() {
-            2
-        } else {
-            crate::catalog::get()
-                .body(kind)
-                .material
-                .expect("validated body material")
-        };
         let m = crate::catalog::get().material_profile(material_id);
         let reference_mass = raster_mass.map_or_else(
             || size[0] * size[1] * crate::catalog::get().material(material_id).density,
@@ -2524,6 +2579,7 @@ impl Physics {
         let mut field_composition = crate::engine::material::ResponseMass::default();
         field_composition.add_profile(f64::from(reference_mass), m);
         self.props.push(Prop {
+            thermal: None,
             field_composition,
             last_field_acceleration: [0.0; 2],
             last_field_revision: u64::MAX,
@@ -2828,12 +2884,8 @@ impl Physics {
                 world.material_row(tx * 32, ty * 32 + y, &mut materials, 2);
                 for (x, &mat) in materials.iter().enumerate() {
                     if crate::reactive_liquids::solid_material(mat) {
-                        classes[y as usize * 32 + x] = if crate::catalog::get().material(mat).loose
-                        {
-                            2
-                        } else {
-                            1
-                        };
+                        classes[y as usize * 32 + x] =
+                            crate::catalog::get().material(mat).collision_class;
                     }
                 }
             }
@@ -2841,7 +2893,12 @@ impl Physics {
             let colliders = rects
                 .iter()
                 .map(|&r| {
+                    let mat = world.get(tx * 32 + r[0], ty * 32 + r[1]).unwrap_or(2);
+                    let friction = crate::catalog::get().material(mat).friction;
                     if let Some(h) = reusable.remove(&r) {
+                        self.scene.colliders[h].set_friction(friction);
+                        self.scene.colliders[h]
+                            .set_friction_combine_rule(CoefficientCombineRule::Min);
                         return h;
                     }
                     self.scene.insert_collider(
@@ -2850,7 +2907,8 @@ impl Physics {
                                 (tx as f32 * 32.0 + r[0] as f32 + r[2] as f32 * 0.5) / PX,
                                 (ty as f32 * 32.0 + r[1] as f32 + r[3] as f32 * 0.5) / PX,
                             ))
-                            .friction(0.85)
+                            .friction(friction)
+                            .friction_combine_rule(CoefficientCombineRule::Min)
                             .restitution(0.0),
                         None,
                     )
@@ -2958,6 +3016,21 @@ impl Physics {
         for p in &mut self.props {
             p.fracture_cooldown = (p.fracture_cooldown - dt).max(0.0);
         }
+        let props = &self.props;
+        let dormant = &self.dormant;
+        self.welds.sync(
+            &mut self.scene,
+            |id| {
+                if let Some(p) = props.iter().find(|p| p.id == id) {
+                    crate::engine::welds::Body::Live(p.handle)
+                } else if dormant.values().any(|list| list.iter().any(|p| p.id == id)) {
+                    crate::engine::welds::Body::Dormant
+                } else {
+                    crate::engine::welds::Body::Missing
+                }
+            },
+            |[x, y, tag]| world.get(x, y).is_none_or(|m| m == tag as u8),
+        );
         self.sync_terrain(
             world,
             if free_camera {
@@ -3009,6 +3082,11 @@ impl Physics {
                 || flow.coverage > 0.0
                 || water.coverage > 0.0 && profile.water_resistance > 0.0
                 || self.player_field_drive.0 != 0.0);
+        let surface_friction = if !free_camera && grounded {
+            self.surface_friction(world, [player.x, player.y + 19.6])
+        } else {
+            0.85
+        };
         let mut field_command = 0.0;
         let mut applied_delta = field_acceleration.map(|a| a * dt);
         {
@@ -3028,6 +3106,15 @@ impl Physics {
                 } else {
                     direction * 76.0 / PX * (1.0 + (lava_motion.actor_speed - 1.0) * actor_lava)
                 };
+                if !wall && grounded && surface_friction < 0.8 {
+                    v.x = crate::engine::surface_motion::approach(
+                        b.linvel().x * PX,
+                        v.x * PX,
+                        surface_friction,
+                        GRAVITY * PX,
+                        dt,
+                    ) / PX;
+                }
                 if driven {
                     field_command = v.x * PX;
                     let carry = self

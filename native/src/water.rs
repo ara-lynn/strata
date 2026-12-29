@@ -142,6 +142,63 @@ pub struct GpuWater {
     last_hydro_tick: u64,
 }
 impl GpuWater {
+    /// A rare ownership checkpoint for a connected solid handoff. Keep tags and
+    /// residency intact so waiting for the asynchronous copy never blanks the scene.
+    pub fn snapshot_resident(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, keys: &[Key]) {
+        for &key in keys {
+            let slot = Self::slot(key);
+            if self.slots.get(&slot) == Some(&key) && !self.readbacks.contains_key(&key) {
+                self.capture(device, queue, slot, key);
+            }
+        }
+    }
+    pub fn commit_resident(&mut self, queue: &wgpu::Queue, world: &mut World, keys: &[Key]) {
+        for &key in keys {
+            let slot = Self::slot(key);
+            if self.slots.get(&slot) != Some(&key) {
+                continue;
+            }
+            let Some(c) = world.chunks.get_mut(&key) else {
+                continue;
+            };
+            if c.water_on_gpu {
+                continue;
+            }
+            let units: Vec<u32> = c
+                .water
+                .iter()
+                .map(|v| (v.clamp(0.0, 8.0) * UNIT as f32).round() as u32)
+                .collect();
+            queue.write_buffer(
+                &self.buffer,
+                slot as u64 * TILE_BYTES,
+                bytemuck::cast_slice(&units),
+            );
+            self.contact_water_possible |= units.iter().any(|&v| v > 0);
+            if let Some(thermal) = world.water_thermal.remove(&key) {
+                self.thermal_active = true;
+                self.thermal_slots |= 1u64 << slot;
+                for field in 0..2 {
+                    queue.write_buffer(
+                        &self.buffer,
+                        ((5 + field) * SLOTS + slot) as u64 * TILE_BYTES,
+                        bytemuck::cast_slice(&thermal[field * AREA..(field + 1) * AREA]),
+                    );
+                }
+            } else if self.thermal_slots & (1u64 << slot) != 0 {
+                let clear = vec![0; AREA];
+                for field in 5..=6 {
+                    queue.write_buffer(
+                        &self.buffer,
+                        (field * SLOTS + slot) as u64 * TILE_BYTES,
+                        bytemuck::cast_slice(&clear),
+                    );
+                }
+            }
+            world.water_momentum.remove(&key);
+            c.water_on_gpu = true;
+        }
+    }
     pub fn acknowledge_thermal(&mut self, queue: &wgpu::Queue, world: &World) {
         if self.thermal_acks.is_empty() {
             return;
@@ -204,14 +261,20 @@ impl GpuWater {
                 s[2].to_bits(),
                 s[3].to_bits(),
             ];
-            self.thermal_upload[i * 2 + 1] = [s[4].to_bits(), 0, 0, 0];
+            self.thermal_upload[i * 2 + 1] = [
+                s[4].to_bits(),
+                s[5].to_bits(),
+                s[6].to_bits(),
+                s[7].to_bits(),
+            ];
+            let radius = s[2].max(s[5]);
             let a = [
-                ((s[0] - s[2] - self.rect[0] as f32) / 16.0).floor() as i32,
-                ((s[1] - s[2] - self.rect[1] as f32) / 16.0).floor() as i32,
+                ((s[0] - radius - self.rect[0] as f32) / 16.0).floor() as i32,
+                ((s[1] - radius - self.rect[1] as f32) / 16.0).floor() as i32,
             ];
             let b = [
-                ((s[0] + s[2] - self.rect[0] as f32) / 16.0).floor() as i32,
-                ((s[1] + s[2] - self.rect[1] as f32) / 16.0).floor() as i32,
+                ((s[0] + radius - self.rect[0] as f32) / 16.0).floor() as i32,
+                ((s[1] + radius - self.rect[1] as f32) / 16.0).floor() as i32,
             ];
             for y in a[1].max(0)..=b[1].min(23) {
                 for x in a[0].max(0)..=b[0].min(31) {

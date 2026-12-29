@@ -165,6 +165,7 @@ fn default_material_tables_preserve_previous_physics() {
             18 => 88.0,
             19 => 35.0,
             20 => 150.0,
+            13 => 27.5,
             14 => 0.0,
             17 | 21 => 12.0,
             _ => 45.0,

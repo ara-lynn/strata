@@ -171,6 +171,14 @@ impl ThermalDef {
     }
 }
 impl ThermalCurve {
+    pub fn boundary_temperature(&self, lower: Phase, upper: Phase) -> Option<f64> {
+        self.stages
+            .windows(2)
+            .zip(&self.boundaries)
+            .find_map(|(stages, b)| {
+                (stages[0].phase == lower && stages[1].phase == upper).then_some(b.temperature)
+            })
+    }
     /// Compact two-phase GPU profile: melting K, solid/liquid cp, latent EU/MU.
     /// Enthalpy on the GPU is stored relative to the current carrier at melting K.
     pub fn solid_liquid_parameters(&self) -> Result<[f32; 4]> {

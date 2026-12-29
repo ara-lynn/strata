@@ -11,10 +11,15 @@ use std::{
 pub const MATERIALS_JSON: &str = include_str!("../../games/strata/catalog/materials.json");
 pub const OBJECTS_JSON: &str = include_str!("../../games/strata/catalog/objects.json");
 static CATALOG: OnceLock<Catalog> = OnceLock::new();
+fn default_friction() -> f32 {
+    crate::engine::material::SurfaceProperties::default().friction
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
+    #[serde(default = "default_friction")]
+    pub friction: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub substance: Option<String>,
     #[serde(default)]
@@ -54,6 +59,8 @@ pub struct MaterialDef {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct MaterialParams {
+    pub friction: f32,
+    pub collision_class: u8,
     pub liquid: Option<crate::reactive_liquids::LiquidParams>,
     pub spark_contact: crate::spark_physics::SparkContact,
     pub density: f32,
@@ -244,6 +251,8 @@ impl Catalog {
             "material IDs 0..21 and water tool 255 must remain stable and unique"
         );
         let mut params = std::array::from_fn(|i| MaterialParams {
+            friction: default_friction(),
+            collision_class: 1,
             liquid: None,
             spark_contact: crate::spark_physics::SparkContact::for_material(i as u8),
             density: 45.0,
@@ -304,6 +313,8 @@ impl Catalog {
             );
             ensure!(
                 d.density.is_finite()
+                    && d.friction.is_finite()
+                    && (0.0..=2.0).contains(&d.friction)
                     && (0.0..=1000.0).contains(&d.density)
                     && d.slump_depth <= 8
                     && (!d.loose || d.slump_depth > 0)
@@ -338,11 +349,16 @@ impl Catalog {
                 d.key
             );
             profiles[d.id as usize] = crate::engine::material::MaterialProfile {
+                surface: crate::engine::material::SurfaceProperties {
+                    friction: d.friction,
+                },
                 flow_response: d.flow_response,
                 phase,
                 field_response: d.field_response,
             };
             params[d.id as usize] = MaterialParams {
+                friction: d.friction,
+                collision_class: 1,
                 liquid: d.liquid,
                 spark_contact: d
                     .spark_contact
@@ -359,6 +375,22 @@ impl Catalog {
                 acceleration: d.acceleration,
                 terminal_speed: d.terminal_speed,
             };
+        }
+        let classes: std::collections::BTreeSet<_> = params
+            .iter()
+            .map(|m| (m.loose, m.friction.to_bits()))
+            .collect();
+        ensure!(
+            classes.len() < 256,
+            "too many distinct surface collision classes"
+        );
+        let classes: std::collections::BTreeMap<_, _> = classes
+            .into_iter()
+            .enumerate()
+            .map(|(i, k)| (k, (i + 1) as u8))
+            .collect();
+        for p in &mut params {
+            p.collision_class = classes[&(p.loose, p.friction.to_bits())];
         }
         ensure!(
             m.editor_palette.len() <= 24

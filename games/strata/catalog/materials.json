@@ -732,6 +732,7 @@
     {
       "id": 13,
       "key": "ice",
+      "friction": 0.03,
       "name": "Лёд",
       "color": [
         124,
@@ -739,7 +740,7 @@
         210
       ],
       "editor_color": 8947848,
-      "density": 45,
+      "density": 27.5,
       "cohesive": false,
       "debris": 13,
       "loose": false,

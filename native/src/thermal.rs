@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub freeze_growth_radius: f32,
+    pub freeze_growth_conductance: f32,
+    pub ice_bond_impulse: [f32; 2],
     pub solid: u8,
     pub liquid: u8,
     pub freeze_temperature_k: f32,
@@ -17,6 +20,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            freeze_growth_radius: 24.0,
+            freeze_growth_conductance: 12.0,
+            ice_bond_impulse: [100.0, 100.0],
             solid: 13,
             liquid: 255,
             freeze_temperature_k: 223.15,
@@ -33,7 +39,16 @@ impl Default for Settings {
 impl Settings {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.conductivity.is_finite()
+            self.freeze_growth_radius.is_finite()
+                && (1.0..=48.0).contains(&self.freeze_growth_radius)
+                && self.freeze_growth_radius >= self.freeze_radius
+                && self.freeze_growth_conductance.is_finite()
+                && (0.0..=100.0).contains(&self.freeze_growth_conductance)
+                && self
+                    .ice_bond_impulse
+                    .iter()
+                    .all(|v| v.is_finite() && (0.001..=1000000.0).contains(v))
+                && self.conductivity.is_finite()
                 && (0.0..=100.0).contains(&self.conductivity)
                 && self.reference_mass_per_cell.is_finite()
                 && (0.001..=1000.0).contains(&self.reference_mass_per_cell)
@@ -152,6 +167,7 @@ pub struct ColdJet {
 #[derive(Default)]
 pub struct Sources {
     pub cold: Vec<ColdJet>,
+    pub ice: crate::ice::IceSystem,
 }
 impl Sources {
     pub fn emit(&mut self, position: [f32; 2], direction: [f32; 2]) {

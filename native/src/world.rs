@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::{collections::HashSet, sync::mpsc, thread};
 pub type Key = (i32, i32);
 pub struct World {
+    pub phase_revision: u64,
     pub liquid_changes: Vec<(i32, i32)>,
     pub terrain: Terrain,
     pub(crate) archive: crate::world_archive::Archive,
@@ -44,6 +45,7 @@ impl World {
             })
             .expect("terrain worker");
         Self {
+            phase_revision: 0,
             terrain,
             liquid_changes: Vec::new(),
             archive: crate::world_archive::Archive::new(),
@@ -325,6 +327,11 @@ impl World {
         if let Some(c) = self.chunks.get_mut(&key) {
             if c.cells[i] == mat {
                 return true;
+            }
+            if mat == crate::game_data::initial().world.thermal.solid
+                || c.cells[i] == crate::game_data::initial().world.thermal.solid
+            {
+                self.phase_revision = self.phase_revision.wrapping_add(1);
             }
             if mat == 0
                 && crate::fracture::cohesive(c.cells[i])

@@ -120,6 +120,8 @@ pub(crate) struct SavedChunk {
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
+    welds: Vec<crate::engine::welds::WeldSpec>,
+    #[serde(default)]
     thermal_curve: Option<[f32; 4]>,
     #[serde(default)]
     thermal_mass_per_cell: Option<f32>,
@@ -242,6 +244,7 @@ impl Snapshot {
             "water checkpoint is not complete"
         );
         let header = Self {
+            welds: s.physics.welds.specs(),
             thermal_curve: Some(crate::thermal::curve()?),
             thermal_mass_per_cell: Some(
                 crate::game_data::initial()
@@ -513,6 +516,7 @@ impl Snapshot {
                 .or_default()
                 .push(grain);
         }
+        s.physics.welds.restore(self.welds)?;
         s.teleport(self.player[0], self.player[1]);
         s.facing = self.facing;
         s.facing.aiming = false;

@@ -7,6 +7,9 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 use strata_native::{physics::BodyInstance, simulation::Simulation, terrain::CHUNK};
 pub struct GpuEnvironment {
+    ice_snapshot: Option<Vec<strata_native::world::Key>>,
+    ice_request: Option<Vec<strata_native::world::Key>>,
+    ice_commit: Option<Vec<strata_native::world::Key>>,
     thermal_sources: Vec<[f32; 8]>,
     pub flows: strata_native::engine::gpu_flows::GpuFlows,
     pub fields: strata_native::engine::gpu_fields::GpuFields,
@@ -36,6 +39,9 @@ impl GpuEnvironment {
         );
         let gas = GpuGas::new(device, atlas, &water, &flows.texture, &fields.texture);
         Self {
+            ice_snapshot: None,
+            ice_request: None,
+            ice_commit: None,
             thermal_sources: Vec::new(),
             flows,
             fields,
@@ -48,6 +54,9 @@ impl GpuEnvironment {
         }
     }
     pub fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tick: u64) {
+        self.ice_snapshot = None;
+        self.ice_request = None;
+        self.ice_commit = None;
         self.reset_contacts = true;
         self.warning = None;
         self.pending_heat.clear();
@@ -72,6 +81,13 @@ impl GpuEnvironment {
             self.warning = Some(error.to_string());
         }
         self.water.retry_failed();
+        if self.ice_snapshot.is_some() && self.water.checkpoint_ready() {
+            let keys = self.ice_snapshot.take().unwrap();
+            let mut ice = std::mem::take(&mut sim.thermal.ice);
+            ice.detach(sim);
+            sim.thermal.ice = ice;
+            self.ice_commit = Some(keys);
+        }
         for sample in self.gas.collect()? {
             self.pending_heat
                 .entry(sample.tick)
@@ -163,7 +179,9 @@ impl GpuEnvironment {
     pub fn ready(&mut self, device: &wgpu::Device, sim: &mut Simulation) -> Result<bool> {
         self.collect(device, sim)?;
         let target = sim.tick.saturating_add(1);
-        Ok(!self.water.feedback_due(target) && !self.gas.feedback_due(target))
+        Ok(self.ice_snapshot.is_none()
+            && !self.water.feedback_due(target)
+            && !self.gas.feedback_due(target))
     }
     pub fn synchronize(
         &mut self,
@@ -172,6 +190,12 @@ impl GpuEnvironment {
         sim: &mut Simulation,
         bodies: &[BodyInstance],
     ) {
+        if self.ice_snapshot.is_some() {
+            return;
+        }
+        if let Some(keys) = self.ice_commit.take() {
+            self.water.commit_resident(queue, &mut sim.world, &keys);
+        }
         sim.reactive_liquids
             .prepare(&mut sim.world, sim.camera, sim.tick);
         let cx = (sim.camera[0] as i32).div_euclid(CHUNK);
@@ -220,8 +244,8 @@ impl GpuEnvironment {
                 thermal.freeze_radius,
                 thermal.freeze_temperature_k,
                 thermal.conductance,
-                0.0,
-                0.0,
+                thermal.freeze_growth_radius,
+                thermal.freeze_growth_conductance,
                 0.0,
             ]);
         }
@@ -297,8 +321,19 @@ impl GpuEnvironment {
                     .then_some([field_response.smoke.magnetic, field_response.flame.magnetic]),
             },
         );
+        if sim.thermal.ice.holding() {
+            self.ice_request = None;
+        }
+        if self.ice_request.is_none() {
+            let mut ice = std::mem::take(&mut sim.thermal.ice);
+            self.ice_request = ice.snapshot_keys(sim);
+            sim.thermal.ice = ice;
+        }
     }
     pub fn advance(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.ice_snapshot.is_some() {
+            return;
+        }
         let mut encoder = device.create_command_encoder(&Default::default());
         self.flows.encode(&mut encoder);
         self.fields.encode(&mut encoder);
@@ -307,5 +342,9 @@ impl GpuEnvironment {
         queue.submit([encoder.finish()]);
         self.water.request_feedback(device, queue);
         self.gas.request_feedback(device, queue);
+        if let Some(keys) = self.ice_request.take() {
+            self.water.snapshot_resident(device, queue, &keys);
+            self.ice_snapshot = Some(keys);
+        }
     }
 }
