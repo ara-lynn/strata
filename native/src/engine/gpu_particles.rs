@@ -24,7 +24,7 @@ pub struct SettlingMaterial {
     pub retention: f32,
     pub depth: u32,
     pub enabled: u32,
-    pub reserved: u32,
+    pub mass: f32,
 }
 impl MotionMaterial {
     pub fn valid(self) -> bool {

@@ -1,6 +1,6 @@
 // Generic static-surface settling. The caller supplies repose and retention;
 // dynamic contacts and unsupported profiles remain an explicit handoff.
-struct Settling {retention:f32,depth:u32,enabled:u32,reserved:u32};
+struct Settling {retention:f32,depth:u32,enabled:u32,mass:f32};
 @group(0) @binding(6) var<storage,read> settling:array<Settling>;
 @group(0) @binding(7) var<storage,read_write> claims:array<atomic<u32>>;
 fn site(c:vec2<i32>)->u32 {let local=c-p.grid.xy;return u32(local.y*p.grid.z+local.x);}

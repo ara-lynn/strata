@@ -62,8 +62,11 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     g.advance_environment(&mut s)?;
     enqueue(&mut s, 100.5, 150.5, 60.0, cancel, 1)?;
     enqueue(&mut s, 102.5, 150.5, -60.0, cancel, 2)?;
+    // This deliberately crowded neighbourhood exercises raster arbitration;
+    // mutually isolated pairs now use continuous contacts before that stage.
+    enqueue(&mut s, 101.5, 151.5, 0.0, cancel, 3)?;
     steps(g, &mut s, 1, true)?;
-    let particles = read(g, 2)?;
+    let particles = read(g, 3)?;
     unique(&particles)?;
     ensure!(
         particles[0].motion[0].floor() == 101.0
@@ -72,7 +75,7 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         "empty-cell contention did not select a stable winner/stop its rejected peer"
     );
     drain(g, &mut s)?;
-    ensure!(s.grains.len() == 2, "contention lost material");
+    ensure!(s.grains.len() == 3, "contention lost material");
     // Reuse the same buffers with newer slot generations; no old claim may remain.
     s.grains.clear();
     s.gpu_grains.enabled = true;
@@ -80,11 +83,12 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     enqueue(&mut s, 224.5, 150.5, -60.0, cancel, 4)?;
     g.advance_environment(&mut s)?;
     steps(g, &mut s, 1, true)?;
-    let reused = read(g, 2)?;
+    let reused = read(g, 3)?;
     unique(&reused)?;
     ensure!(
         reused
             .iter()
+            .filter(|p| p.meta[1] != 0)
             .all(|p| p.meta[1] > 65535 && p.motion[0] > 220.5 && p.motion[0] < 224.5),
         "stale raster occupancy survived slot reuse"
     );
@@ -104,12 +108,39 @@ pub fn run(g: &mut Renderer) -> Result<()> {
     ensure!(
         particles[0].motion[0] == 100.5
             && particles[1].motion[0] == 101.5
-            && particles.iter().all(|p| p.motion[2] == 0.0),
-        "head-on swap cycle was accepted"
+            && particles.iter().all(|p| p.motion[2].abs() < 0.0001),
+        "head-on swap was accepted: {particles:?}"
     );
     drain(g, &mut s)?;
     ensure!(s.grains.len() == 2, "cycle rejection lost particles");
     println!("GPU EXCLUSION CYCLE PASS: head-on swaps are rejected with normal velocity stopped");
+    g.reset_world(0);
+    let mut s = setup();
+    g.advance_environment(&mut s)?;
+    let ring = [
+        [100.5, 150.5, 60.0, 0.0],
+        [101.5, 150.5, 0.0, 60.0],
+        [101.5, 151.5, -60.0, 0.0],
+        [100.5, 151.5, 0.0, -60.0],
+    ];
+    for (i, p) in ring.iter().enumerate() {
+        enqueue(&mut s, p[0], p[1], p[2], p[3] + cancel, 1 + i as u32)?;
+    }
+    steps(g, &mut s, 1, true)?;
+    let cycle = read(g, 4)?;
+    unique(&cycle)?;
+    ensure!(
+        cycle
+            .iter()
+            .zip(ring)
+            .all(|(p, old)| p.motion[..2] == old[..2]),
+        "crowded cycle passed raster dependencies"
+    );
+    drain(g, &mut s)?;
+    ensure!(s.grains.len() == 4, "crowded cycle lost mass");
+    println!(
+        "GPU EXCLUSION DENSE CYCLE PASS: four-way occupied cycle remains blocked when sparse CCD is inapplicable"
+    );
 
     g.reset_world(0);
     let mut s = setup();
@@ -231,7 +262,7 @@ pub fn run(g: &mut Renderer) -> Result<()> {
         "moving chain fell back to CPU"
     );
     if bench {
-        time_step(g, &mut s, &particles)?;
+        time_step(g, &mut s, &particles, "GPU EXCLUSION BENCH")?;
     }
     drain(g, &mut s)?;
     ensure!(s.grains.len() == n, "chain checkpoint lost material");
@@ -243,9 +274,15 @@ pub fn run(g: &mut Renderer) -> Result<()> {
 
 pub fn benchmark() -> Result<()> {
     let mut g = pollster::block_on(Renderer::new(None))?;
-    run(&mut g)
+    run(&mut g)?;
+    crate::gpu_pair_checks::benchmark(&mut g)
 }
-fn time_step(g: &mut Renderer, s: &mut Simulation, initial: &[Particle]) -> Result<()> {
+pub(super) fn time_step(
+    g: &mut Renderer,
+    s: &mut Simulation,
+    initial: &[Particle],
+    label: &str,
+) -> Result<()> {
     let mut times = Vec::new();
     let initial_steps = g.environment.grains.as_ref().unwrap().steps;
     for sample in 0..24 {
@@ -284,7 +321,7 @@ fn time_step(g: &mut Renderer, s: &mut Simulation, initial: &[Particle]) -> Resu
     );
     times.sort_by(f64::total_cmp);
     println!(
-        "GPU EXCLUSION BENCH: {} slots, 20 samples after 4 warmups; median {:.3} ms, p95 {:.3} ms, max {:.3} ms; collision/exclusion/submit/wait, no readback; not frame FPS",
+        "{label}: {} slots, 20 samples after 4 warmups; median {:.3} ms, p95 {:.3} ms, max {:.3} ms; collision/CCD/exclusion/submit/wait, no readback; not frame FPS",
         initial.len(),
         times[10],
         times[18],

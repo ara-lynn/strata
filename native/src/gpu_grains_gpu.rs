@@ -32,6 +32,7 @@ pub struct GpuGrains {
     snapshot_pipeline: ComputePipeline,
     link_pipeline: ComputePipeline,
     jump_pipelines: [ComputePipeline; 2],
+    ccd_pipelines: [ComputePipeline; 4],
     occupants: Buffer,
     claims: Buffer,
     collision_bind: BindGroup,
@@ -193,7 +194,7 @@ impl GpuGrains {
                 retention: rates.floor(i as u8),
                 depth: u32::from(m.slump_depth),
                 enabled: u32::from(m.loose && m.slump_depth <= 16),
-                reserved: 0,
+                mass: m.density,
             }
         });
         let policies = device.create_buffer_init(&util::BufferInitDescriptor {
@@ -209,13 +210,16 @@ impl GpuGrains {
         });
         let occupants = device.create_buffer(&BufferDescriptor {
             label: Some("GPU raster source occupancy"),
-            size: 512 * 384 * 4,
+            size: (512 * 384
+                + (32 * 24) * (CAPACITY.div_ceil(32) + CAPACITY.div_ceil(32).div_ceil(32)))
+                as u64
+                * 4,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let frame = device.create_buffer(&BufferDescriptor {
             label: Some("GPU immutable granular predictions"),
-            size: (CAPACITY * 80) as u64,
+            size: (CAPACITY * 128) as u64,
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -253,6 +257,10 @@ impl GpuGrains {
         let [
             snapshot_pipeline,
             pool_pipeline,
+            ccd_build,
+            ccd_candidates,
+            ccd_contacts,
+            ccd_apply,
             link_pipeline,
             jump_even,
             jump_odd,
@@ -262,15 +270,20 @@ impl GpuGrains {
             "GPU raster exclusion and granular flight",
             &pool_layout,
             format!(
-                "{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}",
                 include_str!("engine/gpu_particles.wgsl"),
                 include_str!("engine/gpu_particle_settling.wgsl"),
                 include_str!("engine/gpu_particle_exclusion.wgsl"),
+                include_str!("engine/gpu_particle_ccd.wgsl"),
                 include_str!("engine/gpu_particle_pool.wgsl")
             ),
             [
                 "pool_snapshot",
                 "pool_step",
+                "ccd_build",
+                "ccd_candidates",
+                "ccd_contacts",
+                "ccd_apply",
                 "pool_link",
                 "jump_even",
                 "jump_odd",
@@ -278,6 +291,7 @@ impl GpuGrains {
             ],
         );
         let jump_pipelines = [jump_even, jump_odd];
+        let ccd_pipelines = [ccd_build, ccd_candidates, ccd_contacts, ccd_apply];
         let collision_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -381,6 +395,7 @@ impl GpuGrains {
             snapshot_pipeline,
             link_pipeline,
             jump_pipelines,
+            ccd_pipelines,
             occupants,
             claims,
             collision_bind,
@@ -482,7 +497,15 @@ impl GpuGrains {
         if self.active > 0 {
             e.clear_buffer(&self.events, 0, Some(4));
             e.clear_buffer(&self.claims, 0, None);
-            e.clear_buffer(&self.occupants, 0, None);
+            e.clear_buffer(
+                &self.occupants,
+                0,
+                if self.active > 1 {
+                    None
+                } else {
+                    Some(512 * 384 * 4)
+                },
+            );
         }
         {
             let mut p = e.begin_compute_pass(&ComputePassDescriptor {
@@ -498,6 +521,13 @@ impl GpuGrains {
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
                 p.set_pipeline(&self.pool_pipeline);
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                let first = if self.active > 1 { 0 } else { 3 };
+                // With one live grain no broad-phase pair exists. The final
+                // apply entry still reserves its endpoint for raster exclusion.
+                for pipeline in &self.ccd_pipelines[first..] {
+                    p.set_pipeline(pipeline);
+                    p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
+                }
                 p.set_pipeline(&self.link_pipeline);
                 p.dispatch_workgroups((self.high_water as u32).div_ceil(64), 1, 1);
                 let log = usize::BITS - self.high_water.max(1).saturating_sub(1).leading_zeros();

@@ -7,8 +7,8 @@ struct Commands {counts:vec4<u32>,air:vec4<f32>,impulses:array<vec4<f32>,256>};
 fn pool_step(@builtin(global_invocation_id) id:vec3<u32>){
  if id.x>=p.info.x{return;}
  var a=frame[id.x].before;if a.identity.y==0u{return;}
- if (a.identity.z&65536u)!=0u {reserve_endpoint(a);return;}
- if known(endpoint(a))&&raster_owner(endpoint(a))!=a.identity.y {a.identity.z=2u;frame[id.x].predicted=a;reserve_endpoint(a);return;}
+ if (a.identity.z&65536u)!=0u {return;}
+ if known(endpoint(a))&&raster_owner(endpoint(a))!=a.identity.y {a.identity.z=2u;frame[id.x].predicted=a;return;}
  if (a.identity.z&131072u)==0u {
    for(var n=0u;n<commands.counts.y;n++){
     let s=commands.impulses[n];let delta=a.motion.xy-s.xy;let d=max(length(delta),1.0);
@@ -18,10 +18,10 @@ fn pool_step(@builtin(global_invocation_id) id:vec3<u32>){
  if commands.counts.x==0u&&max(abs(a.motion.z),abs(a.motion.w))<=10000.0 {
   // Integrator damps horizontal velocity; add the matching constant-air term.
   a.motion.z+=commands.air.x*(exp(materials[a.identity.x].contact.x/60.0)-1.0);
-  a=integrate(a);
+  a=integrate(a);frame[id.x].reserved=select(0u,1u,(a.identity.z&3u)!=0u);
  }else{a.identity.z=4u;}
  if a.identity.z==1u {a=static_settle(a);}
- frame[id.x].predicted=a;reserve_endpoint(a);
+ frame[id.x].predicted=a;
 }
 @compute @workgroup_size(64)
 fn settle_resolve(@builtin(global_invocation_id) id:vec3<u32>){
