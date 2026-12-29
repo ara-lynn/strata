@@ -5,7 +5,7 @@ struct FrameState {
  parent_a:u32,parent_b:u32,peer:u32,reserved:u32,
  bounds:vec4<f32>,ccd_peer:u32,ccd_count:u32,ccd_time:f32,small_island:u32,
  ccd_velocity:vec2<f32>,ccd_enabled:u32,ccd_island_size:u32,
- neighbors:array<u32,4>,
+ neighbors:array<u32,8>,
 };
 @group(0) @binding(8) var<storage,read_write> occupants:array<atomic<u32>>;
 @group(0) @binding(9) var<storage,read_write> frame:array<FrameState>;
@@ -19,7 +19,7 @@ fn endpoint(a:Particle)->vec2<i32>{return vec2<i32>(floor(a.motion.xy));}
 @compute @workgroup_size(64)
 fn pool_snapshot(@builtin(global_invocation_id) id:vec3<u32>){
  if id.x>=p.info.x{return;}
- let a=particles[id.x];frame[id.x]=FrameState(a,a,REJECT,REJECT,REJECT,0u,vec4<f32>(0),REJECT,0u,1.0,0u,a.motion.zw,0u,0u,array<u32,4>(REJECT,REJECT,REJECT,REJECT));
+ let a=particles[id.x];frame[id.x]=FrameState(a,a,REJECT,REJECT,REJECT,0u,vec4<f32>(0),REJECT,0u,1.0,0u,a.motion.zw,0u,0u,array<u32,8>(REJECT,REJECT,REJECT,REJECT,REJECT,REJECT,REJECT,REJECT));
  if a.identity.y!=0u&&known(endpoint(a)){atomicMax(&occupants[site(endpoint(a))],~a.identity.y);}
 }
 fn reserve_endpoint(a:Particle){

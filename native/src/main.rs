@@ -28,6 +28,7 @@ mod gas_checks;
 mod glow_checks;
 mod gpu_cell_checks;
 mod gpu_chain_checks;
+mod gpu_cluster_checks;
 mod gpu_exclusion_checks;
 mod gpu_field_checks;
 mod gpu_flow_checks;

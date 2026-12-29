@@ -25,7 +25,7 @@ fn ccd_build(@builtin(global_invocation_id) id:vec3<u32>){
 fn ccd_candidates(@builtin(global_invocation_id) id:vec3<u32>){
  if id.x>=p.info.x||frame[id.x].before.identity.y==0u{return;}
  let bounds=frame[id.x].bounds;let lo=bin_low(bounds);let hi=bin_high(bounds);let bins=ccd_bins();
- var found=array<u32,4>(REJECT,REJECT,REJECT,REJECT);var count=0u;let summaries=((p.info.x+31u)/32u+31u)/32u;
+ var found=array<u32,8>(REJECT,REJECT,REJECT,REJECT,REJECT,REJECT,REJECT,REJECT);var count=0u;let summaries=((p.info.x+31u)/32u+31u)/32u;
  for(var y=lo.y;y<=hi.y;y++){for(var x=lo.x;x<=hi.x;x++){
   let bin=u32(y*bins.x+x);
   for(var s=0u;s<summaries;s++){
@@ -39,8 +39,8 @@ fn ccd_candidates(@builtin(global_invocation_id) id:vec3<u32>){
      var repeated=false;for(var i=0u;i<count;i++){repeated=repeated||found[i]==peer;}
      if repeated{continue;}
      if frame[peer].before.identity.y!=0u&&swept_overlap(bounds,frame[peer].bounds){
+      if count==8u {frame[id.x].neighbors=found;frame[id.x].ccd_peer=REJECT;frame[id.x].ccd_count=9u;return;}
       found[count]=peer;count+=1u;
-      if count==4u {frame[id.x].neighbors=found;frame[id.x].ccd_peer=REJECT;frame[id.x].ccd_count=4u;return;}
      }
     }
    }

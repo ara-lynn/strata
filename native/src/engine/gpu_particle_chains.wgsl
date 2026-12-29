@@ -87,6 +87,8 @@ fn ccd_chains(@builtin(global_invocation_id) id:vec3<u32>){
  // Publish only after every member and final trajectory has been checked.
  for(var block=0u;block<top;block++){for(var i=begins[block];i<=ends[block];i++){
   let node=ids[i];frame[node].ccd_island_size=size;
+  // Phase-local scratch: pool_link reinitializes parent_b before graph use.
+  frame[node].parent_b=ACCEPT;
   if first<=1.0&&ccd_dynamic(node){
    var v=frame[node].predicted.motion.zw;v[axis]=speeds[block];
    frame[node].ccd_time=safe;frame[node].ccd_velocity=v;frame[node].ccd_enabled=1u;
