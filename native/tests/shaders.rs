@@ -84,3 +84,8 @@ fn radial_basis_shader_is_valid() {
 fn exact_grid_activity_shader_is_valid() {
     validate(include_str!("../src/engine/gpu_activity.wgsl").into());
 }
+
+#[test]
+fn gpu_particle_physics_shader_is_valid() {
+    validate(include_str!("../src/engine/gpu_particles.wgsl").into());
+}

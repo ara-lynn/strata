@@ -51,3 +51,5 @@ pub mod surface_motion;
 pub mod thermal;
 pub mod thermal_contacts;
 pub mod welds;
+
+pub mod gpu_particles;

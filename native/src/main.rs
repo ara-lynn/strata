@@ -28,6 +28,7 @@ mod gas_checks;
 mod glow_checks;
 mod gpu_field_checks;
 mod gpu_flow_checks;
+mod gpu_physics_checks;
 mod ice_body_checks;
 mod insect_checks;
 mod insect_force_checks;
@@ -1512,6 +1513,16 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--water-equilibrium-test") {
         return water_equilibrium_checks::run();
+    }
+    if std::env::args().any(|a| a == "--gpu-physics-test") {
+        return gpu_physics_checks::run(None);
+    }
+    if std::env::args().any(|a| a == "--gpu-physics-report") {
+        let path = std::env::args()
+            .skip_while(|a| a != "--gpu-physics-report")
+            .nth(1)
+            .ok_or_else(|| anyhow::anyhow!("--gpu-physics-report requires an HTML path"))?;
+        return gpu_physics_checks::run(Some(std::path::Path::new(&path)));
     }
     if std::env::args().any(|a| a == "--material-model-test") {
         return material_model_checks::run();
