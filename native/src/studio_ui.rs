@@ -675,7 +675,31 @@ impl Studio {
                                 .filter(|p| self.area.contains(*p) && image.contains(*p))
                             {
                                 if self.mode == Mode::Terrain
-                                    && app.editor.tool != MapTool::Rectangle
+                                    && editable
+                                    && app.editor.tool == MapTool::Sample
+                                {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                                    let world = layout.world([p.x, p.y], app.sim.camera);
+                                    let name = app.editor.sampled_material(&app.sim, world).map_or(
+                                        "Нет материала",
+                                        |id| {
+                                            strata_native::catalog::get()
+                                                .definition(id)
+                                                .name
+                                                .as_str()
+                                        },
+                                    );
+                                    painter.text(
+                                        p + egui::vec2(14.0, 14.0),
+                                        egui::Align2::LEFT_TOP,
+                                        name,
+                                        egui::FontId::proportional(13.0),
+                                        Color32::from_rgb(255, 220, 120),
+                                    );
+                                }
+                                if self.mode == Mode::Terrain
+                                    && editable
+                                    && matches!(app.editor.tool, MapTool::Brush | MapTool::Erase)
                                 {
                                     let color = if app.editor.tool == MapTool::Erase
                                         || app.editor.material == 0
@@ -860,6 +884,7 @@ impl Studio {
                     (MapTool::Brush, "Кисть · B"),
                     (MapTool::Erase, "Ластик · E"),
                     (MapTool::Rectangle, "Область · R"),
+                    (MapTool::Sample, "Пипетка · I"),
                 ] {
                     if ui
                         .selectable_label(app.editor.tool == tool, label)
@@ -869,7 +894,12 @@ impl Studio {
                     }
                 }
                 ui.separator();
-                ui.label("Материал");
+                ui.strong(format!(
+                    "Материал: {}",
+                    strata_native::catalog::get()
+                        .definition(app.editor.material)
+                        .name
+                ));
                 for &id in &strata_native::catalog::get().palette {
                     let d = strata_native::catalog::get().definition(id);
                     let color = if id == 255 {
@@ -1165,6 +1195,10 @@ impl Studio {
     fn inspector(&mut self, ui: &mut Ui, app: &mut App, actions: &mut Vec<Action>) {
         match self.mode {
             Mode::Terrain => {
+                if app.editor.tool == MapTool::Sample {
+                    ui.strong("Пипетка материала");
+                    ui.label("ЛКМ — выбрать материал и вернуться к кисти. Пустое место не меняет выбор. Esc — отмена.");
+                }
                 ui.label("Радиус кисти");
                 ui.add(egui::Slider::new(&mut app.editor.radius, 1..=48).suffix(" px"));
                 ui.checkbox(&mut app.editor.square, "Квадратная кисть");

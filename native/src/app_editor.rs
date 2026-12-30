@@ -162,11 +162,15 @@ impl App {
                 }
             }
             Action::Material(mat) => {
+                self.editor.end(&mut self.sim);
                 self.editor.material = mat;
                 if mat == 255 {
                     self.editor.background = false;
                 }
-                if self.editor.tool == MapTool::Select || self.editor.tool == MapTool::Place {
+                if matches!(
+                    self.editor.tool,
+                    MapTool::Select | MapTool::Place | MapTool::Sample
+                ) {
                     self.editor.tool = MapTool::Brush;
                 }
             }
@@ -459,7 +463,11 @@ impl App {
                         return true;
                     }
                     if self.editor.tab != 2 {
+                        let sampling = self.editor.tool == MapTool::Sample;
                         self.editor.begin(&mut self.sim, point);
+                        if sampling {
+                            self.status = self.editor.message.clone();
+                        }
                     }
                 }
                 return true;
@@ -598,16 +606,39 @@ impl App {
             }
             return !matches!(key, KeyCode::KeyS | KeyCode::KeyO);
         }
+        let terrain_tools = self.editor.paused
+            && self
+                .studio
+                .as_ref()
+                .is_none_or(|s| s.mode == crate::studio_ui::Mode::Terrain && !s.overview);
+        let object_tools = self.editor.paused
+            && self.studio.as_ref().is_none_or(|s| {
+                matches!(
+                    s.mode,
+                    crate::studio_ui::Mode::Scene | crate::studio_ui::Mode::Decoration
+                ) && !s.overview
+            });
         match key {
             KeyCode::KeyA | KeyCode::ArrowLeft => self.input.left = down,
             KeyCode::KeyD | KeyCode::ArrowRight => self.input.right = down,
             KeyCode::KeyW | KeyCode::ArrowUp => self.input.up = down,
             KeyCode::KeyS | KeyCode::ArrowDown => self.input.down = down,
-            KeyCode::KeyB if down => self.ui_action(Action::Tool(MapTool::Brush), None),
-            KeyCode::KeyE if down => self.ui_action(Action::Tool(MapTool::Erase), None),
-            KeyCode::KeyR if down => self.ui_action(Action::Tool(MapTool::Rectangle), None),
-            KeyCode::KeyV if down => self.ui_action(Action::Tool(MapTool::Select), None),
-            KeyCode::Delete | KeyCode::Backspace if down && !repeat && self.editor.paused => {
+            KeyCode::KeyB if down && !repeat && terrain_tools => {
+                self.ui_action(Action::Tool(MapTool::Brush), None)
+            }
+            KeyCode::KeyE if down && !repeat && terrain_tools => {
+                self.ui_action(Action::Tool(MapTool::Erase), None)
+            }
+            KeyCode::KeyR if down && !repeat && terrain_tools => {
+                self.ui_action(Action::Tool(MapTool::Rectangle), None)
+            }
+            KeyCode::KeyI if down && !repeat && terrain_tools => {
+                self.ui_action(Action::Tool(MapTool::Sample), None)
+            }
+            KeyCode::KeyV if down && !repeat && object_tools => {
+                self.ui_action(Action::Tool(MapTool::Select), None)
+            }
+            KeyCode::Delete | KeyCode::Backspace if down && !repeat && object_tools => {
                 self.ui_action(Action::Delete, None)
             }
             KeyCode::Space if down && !repeat => self.ui_action(Action::Run, None),
@@ -623,7 +654,20 @@ impl App {
                 }
                 self.editor.end(&mut self.sim);
                 self.editor.selected = None;
-                self.editor.tool = MapTool::Select;
+                self.editor.tool = if self
+                    .studio
+                    .as_ref()
+                    .is_some_and(|s| s.mode == crate::studio_ui::Mode::Terrain)
+                {
+                    MapTool::Brush
+                } else {
+                    MapTool::Select
+                };
+                if let Some(studio) = &mut self.studio {
+                    studio.selected_actor = None;
+                    studio.actor = None;
+                    studio.custom = None;
+                }
             }
             _ => {}
         }

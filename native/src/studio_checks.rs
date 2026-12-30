@@ -66,6 +66,92 @@ pub fn run() -> Result<()> {
         app.editor.paused && app.renderer.as_ref().unwrap().editor_light,
         "stop did not restore unlit editing"
     );
+    // Physical-key tool routing is limited to the active editor mode.
+    {
+        use winit::keyboard::KeyCode;
+        let mut studio = app.studio.take().unwrap();
+        studio.change_mode(Mode::Scene, &mut app);
+        app.studio = Some(studio);
+        for key in [KeyCode::KeyB, KeyCode::KeyE, KeyCode::KeyR, KeyCode::KeyI] {
+            app.editor_key(key, true, false, None);
+            ensure!(
+                app.editor.tool == MapTool::Place,
+                "terrain shortcut escaped into scene mode"
+            );
+        }
+        app.editor_key(KeyCode::KeyV, true, false, None);
+        ensure!(
+            app.editor.tool == MapTool::Select,
+            "object selection shortcut failed"
+        );
+        let mut studio = app.studio.take().unwrap();
+        studio.change_mode(Mode::Terrain, &mut app);
+        app.studio = Some(studio);
+        app.sim.camera = [0.0, 1000.0];
+        app.sim.world.bootstrap(132, 1140);
+        app.editor.material = 16;
+        app.editor.erase_rectangle = false;
+        app.editor_key(KeyCode::KeyR, true, false, None);
+        let revision = app.editor.map_revision();
+        app.editor.begin(&mut app.sim, [124.0, 1134.0]);
+        app.editor.drag(&mut app.sim, [140.0, 1146.0]);
+        app.editor_key(KeyCode::KeyI, true, true, None);
+        ensure!(
+            app.editor.dragging && app.editor.tool == MapTool::Rectangle,
+            "key repeat interrupted gesture"
+        );
+        app.editor_key(KeyCode::KeyI, true, false, None);
+        ensure!(
+            !app.editor.dragging && app.editor.tool == MapTool::Sample,
+            "picker did not finish rectangle"
+        );
+        app.editor.undo(&mut app.sim);
+        ensure!(
+            app.editor.map_revision() == revision,
+            "tool change split undo transaction"
+        );
+        app.editor.redo(&mut app.sim);
+        app.ui_action(crate::editor_ui::Action::Material(3), None);
+        app.editor_key(KeyCode::KeyI, true, false, None);
+        app.editor_key(KeyCode::KeyV, true, false, None);
+        ensure!(
+            app.editor.tool == MapTool::Sample,
+            "selection shortcut escaped into terrain mode"
+        );
+        app.studio_present();
+        let screen = app.layout().point([132.0, 1140.0], app.sim.camera);
+        app.cursor = winit::dpi::PhysicalPosition::new(screen[0] as f64, screen[1] as f64);
+        let revision = app.editor.map_revision();
+        app.editor_mouse(
+            winit::event::MouseButton::Left,
+            winit::event::ElementState::Pressed,
+        );
+        app.editor_mouse(
+            winit::event::MouseButton::Left,
+            winit::event::ElementState::Released,
+        );
+        ensure!(
+            app.editor.material == 16 && app.editor.tool == MapTool::Brush,
+            "viewport eyedropper did not sample material"
+        );
+        ensure!(
+            app.editor.map_revision() == revision && !app.editor.dragging,
+            "eyedropper painted map"
+        );
+        app.editor_key(KeyCode::KeyI, true, false, None);
+        app.editor_key(KeyCode::Escape, true, false, None);
+        ensure!(
+            app.editor.tool == MapTool::Brush,
+            "Escape did not cancel eyedropper"
+        );
+        app.studio.as_mut().unwrap().overview = true;
+        app.editor_key(KeyCode::KeyI, true, false, None);
+        ensure!(
+            app.editor.tool == MapTool::Brush,
+            "overview activated paint tool"
+        );
+        app.studio.as_mut().unwrap().overview = false;
+    }
     for dpi in [1.0, 2.0] {
         for zoom in [1.0 / 64.0, 1.0 / 32.0, 0.125, 0.5, 1.0, 2.0, 4.0, 8.0] {
             let area =

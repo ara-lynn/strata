@@ -14,6 +14,7 @@ pub enum MapTool {
     Brush,
     Erase,
     Rectangle,
+    Sample,
     Select,
     Place,
 }
@@ -859,8 +860,45 @@ impl Editor {
             self.message = format!("Выбран объект #{id}");
         }
     }
+    /// Read the paused checkpoint only; never stream or mutate the sampled cell.
+    pub fn sampled_material(&self, s: &Simulation, point: [f32; 2]) -> Option<u8> {
+        if !self.paused || self.waiting || !point.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        let [x, y] = point.map(|v| v.floor() as i32);
+        if !(0..crate::terrain::WIDTH).contains(&x) || !(0..crate::terrain::HEIGHT).contains(&y) {
+            return None;
+        }
+        let c = cell(s, x, y)?;
+        let id = if self.background {
+            c.back
+        } else if c.mat != 0 {
+            c.mat
+        } else if c.water > 0.025 {
+            255
+        } else if self.linked_background {
+            c.back
+        } else {
+            0
+        };
+        (id != 0).then_some(id)
+    }
     pub fn begin(&mut self, s: &mut Simulation, point: [f32; 2]) {
         if !self.paused || self.waiting {
+            return;
+        }
+        if self.tool == MapTool::Sample {
+            self.end(s);
+            if let Some(id) = self.sampled_material(s, point) {
+                self.material = id;
+                self.tool = MapTool::Brush;
+                self.message = format!(
+                    "Выбран материал: {}",
+                    crate::catalog::get().definition(id).name
+                );
+            } else {
+                self.message = "Здесь нет материала в выбранном слое".into();
+            }
             return;
         }
         let p = point.map(|v| v.floor() as i32);

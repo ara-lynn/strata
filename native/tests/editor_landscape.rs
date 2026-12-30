@@ -122,3 +122,79 @@ fn paired_erase_clears_existing_cave_wall_even_without_solid() {
     assert_eq!(read(&s, [122, 1072]), (0, 2, 0, 0.0));
     assert_eq!(s.world.chunks[&(0, 8)].cells.len(), AREA);
 }
+
+#[test]
+fn sampler_respects_layer_and_visible_material_priority() {
+    let mut s = map();
+    let mut e = Editor::default();
+    let (key, i) = World::location(122, 1072);
+    s.world.set(122, 1072, 16);
+    let c = s.world.chunks.get_mut(&key).unwrap();
+    c.background[i] = 2;
+    c.water[i] = 0.8;
+    assert_eq!(e.sampled_material(&s, [122.8, 1072.9]), Some(16));
+    e.set_terrain_layer(TerrainLayer::BackgroundOnly);
+    assert_eq!(e.sampled_material(&s, [122.8, 1072.9]), Some(2));
+    e.set_terrain_layer(TerrainLayer::GroundAndBackground);
+    s.world.set(122, 1072, 0);
+    assert_eq!(e.sampled_material(&s, [122.0, 1072.0]), Some(255));
+    s.world.chunks.get_mut(&key).unwrap().water[i] = 0.0;
+    assert_eq!(e.sampled_material(&s, [122.0, 1072.0]), Some(2));
+    e.set_terrain_layer(TerrainLayer::GroundOnly);
+    assert_eq!(e.sampled_material(&s, [122.0, 1072.0]), None);
+}
+#[test]
+fn sample_click_selects_brush_without_painting_or_history() {
+    let mut s = map();
+    let mut e = Editor::default();
+    s.world.set(128, 1072, 16);
+    let before = s.world.chunks[&(1, 8)].cells.clone();
+    let revision = e.map_revision();
+    e.material = 3;
+    e.tool = MapTool::Sample;
+    e.begin(&mut s, [128.0, 1072.0]);
+    assert_eq!(e.material, 16);
+    assert_eq!(e.tool, MapTool::Brush);
+    assert!(!e.dragging);
+    e.drag(&mut s, [140.0, 1075.0]);
+    e.end(&mut s);
+    assert_eq!(s.world.chunks[&(1, 8)].cells, before);
+    assert_eq!(e.map_revision(), revision);
+    assert!(!e.has_unsaved_changes());
+}
+#[test]
+fn empty_invalid_and_unloaded_samples_do_not_stream_or_change_selection() {
+    let mut s = map();
+    let mut e = Editor::default();
+    let count = s.world.chunks.len();
+    e.material = 16;
+    e.tool = MapTool::Sample;
+    for point in [
+        [122.0, 1072.0],
+        [-1.0, 1072.0],
+        [1024.0, 1072.0],
+        [f32::NAN, 1072.0],
+    ] {
+        e.begin(&mut s, point);
+        assert_eq!(e.material, 16);
+        assert_eq!(e.tool, MapTool::Sample);
+        assert!(!e.dragging);
+    }
+    assert_eq!(s.world.chunks.len(), count);
+    assert!(!e.has_unsaved_changes());
+    s.world.set(122, 1072, 2);
+    e.paused = false;
+    assert_eq!(e.sampled_material(&s, [122.0, 1072.0]), None);
+    e.paused = true;
+    e.waiting = true;
+    assert_eq!(e.sampled_material(&s, [122.0, 1072.0]), None);
+}
+#[test]
+fn sampling_at_a_chunk_seam_reads_the_correct_cell() {
+    let mut s = map();
+    let e = Editor::default();
+    s.world.set(127, 1072, 6);
+    s.world.set(128, 1072, 16);
+    assert_eq!(e.sampled_material(&s, [127.99, 1072.0]), Some(6));
+    assert_eq!(e.sampled_material(&s, [128.0, 1072.0]), Some(16));
+}
