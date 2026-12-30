@@ -170,6 +170,7 @@ struct App {
     storage: Storage,
     map_request: Option<MapRequest>,
     map_path: Option<std::path::PathBuf>,
+    project_root: Option<std::path::PathBuf>,
     status: String,
     editor: strata_native::editor::Editor,
     ui_frame: Option<editor_ui::Frame>,
@@ -210,6 +211,7 @@ impl App {
             storage: Storage::Idle,
             map_request: None,
             map_path: None,
+            project_root: None,
             status: String::new(),
             editor: Default::default(),
             ui_frame: None,
@@ -380,7 +382,8 @@ impl ApplicationHandler for App {
                         .with_min_inner_size(LogicalSize::new(1000.0, 800.0)),
                 )?,
             );
-            let renderer = pollster::block_on(Renderer::new(Some(w.clone())))?;
+            let mut renderer = pollster::block_on(Renderer::new(Some(w.clone())))?;
+            renderer.reset_world(self.sim.tick);
             Ok((w, renderer))
         })();
         match result {
@@ -1695,9 +1698,14 @@ fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--smoke-test") {
         return smoke_test();
     }
+    let mut app = App::new();
+    let legacy = strata_native::save::default_path();
+    app.open_project(
+        strata_native::game_data::initial().root.clone(),
+        Some(&legacy),
+    )?;
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new();
     event_loop.run_app(&mut app)?;
     if let Some(e) = app.error {
         anyhow::bail!(e)

@@ -76,6 +76,29 @@ fn suggested_save_name(path: &Path, editing: bool) -> String {
 }
 
 impl App {
+    pub(super) fn open_project(
+        &mut self,
+        root: Option<PathBuf>,
+        legacy: Option<&Path>,
+    ) -> Result<()> {
+        let path = strata_native::project::startup_map(root.as_deref(), legacy)?;
+        if let Some(path) = path {
+            let sim = Snapshot::read(&path)
+                .and_then(Snapshot::restore)
+                .map_err(|e| {
+                    anyhow!(
+                        "Не удалось открыть сохранённую карту {}: {e:#}",
+                        path.display()
+                    )
+                })?;
+            self.sim = sim;
+            self.map_path = Some(path.clone());
+            self.status = format!("Открыта карта: {}", path.display());
+        }
+        self.project_root = root;
+        Ok(())
+    }
+
     pub(super) fn storage_blocks_input(&self) -> bool {
         self.map_request.is_some()
             || matches!(
@@ -107,7 +130,13 @@ impl App {
     }
 
     pub(super) fn save_destination(&self) -> PathBuf {
-        self.map_path.clone().unwrap_or_else(save::default_path)
+        self.map_path.clone().unwrap_or_else(|| {
+            if self.editor.enabled || crate::editor_application() {
+                strata_native::project::default_map(self.project_root.as_deref())
+            } else {
+                save::default_path()
+            }
+        })
     }
 
     pub(super) fn map_name(&self) -> Cow<'_, str> {
@@ -219,13 +248,27 @@ impl App {
             MapAction::Close => self.map_request = Some(MapRequest::Exit),
             MapAction::Load(path) => {
                 let (tx, rx) = mpsc::channel();
+                let project = self
+                    .editor
+                    .enabled
+                    .then(|| self.project_root.clone())
+                    .flatten();
                 self.storage = Storage::Loading {
                     path: path.clone(),
                     result: rx,
                 };
                 self.status = "Загрузка…".into();
                 std::thread::spawn(move || {
-                    let _ = tx.send(Snapshot::read(&path).and_then(Snapshot::restore));
+                    let result =
+                        Snapshot::read(&path)
+                            .and_then(Snapshot::restore)
+                            .and_then(|sim| {
+                                if let Some(root) = project {
+                                    strata_native::project::remember_map(&root, &path)?;
+                                }
+                                Ok(sim)
+                            });
+                    let _ = tx.send(result);
                 });
             }
         }
@@ -266,14 +309,27 @@ impl App {
                     Ok(Some(snapshot)) => {
                         self.editor.waiting = false;
                         let (tx, result) = mpsc::channel();
+                        let project = self
+                            .editor
+                            .enabled
+                            .then(|| self.project_root.clone())
+                            .flatten();
                         self.storage = Storage::Writing {
                             path: path.clone(),
                             revision: self.editor.map_revision(),
                             result,
                         };
                         std::thread::spawn(move || {
-                            let _ = tx
-                                .send(snapshot.finish().and_then(|snapshot| snapshot.write(&path)));
+                            let result = snapshot
+                                .finish()
+                                .and_then(|snapshot| snapshot.write(&path))
+                                .and_then(|()| {
+                                    if let Some(root) = project {
+                                        strata_native::project::remember_map(&root, &path)?;
+                                    }
+                                    Ok(())
+                                });
+                            let _ = tx.send(result);
                         });
                     }
                     Err(error) => {
@@ -292,7 +348,7 @@ impl App {
                         Ok(()) => {
                             self.map_path = Some(path.clone());
                             self.editor.mark_map_saved(*revision);
-                            self.status = "Мир сохранён".into();
+                            self.status = format!("Мир сохранён: {}", path.display());
                             self.storage_completed();
                         }
                         Err(error) => self.map_failed("Ошибка сохранения", error),
@@ -369,6 +425,43 @@ mod tests {
         let mut settings = app.sim.map_metadata.fog.clone();
         settings.caves.color = color;
         app.editor.set_fog(&mut app.sim, settings);
+    }
+
+    #[test]
+    fn restart_restores_previous_version_save_without_rewriting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy = dir.path().join("previous-world.strata");
+        let mut old = App::new();
+        change_fog(&mut old, [71, 82, 93]);
+        Snapshot::capture(&old.sim).unwrap().write(&legacy).unwrap();
+        let before = std::fs::read(&legacy).unwrap();
+        let mut restarted = App::new();
+        restarted
+            .open_project(Some(root.clone()), Some(&legacy))
+            .unwrap();
+        assert_eq!(restarted.sim.map_metadata.fog.caves.color, [71, 82, 93]);
+        assert_eq!(restarted.map_path.as_ref(), Some(&legacy));
+        assert_eq!(std::fs::read(&legacy).unwrap(), before);
+        assert!(!root.join(".strata-workspace.json").exists());
+    }
+
+    #[test]
+    fn invalid_startup_map_does_not_replace_the_current_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let map = dir.path().join("broken.strata");
+        std::fs::write(&map, b"incomplete saved world").unwrap();
+        strata_native::project::remember_map(dir.path(), &map).unwrap();
+        let mut app = App::new();
+        change_fog(&mut app, [12, 34, 56]);
+        assert!(
+            app.open_project(Some(dir.path().to_path_buf()), None)
+                .is_err()
+        );
+        assert_eq!(app.sim.map_metadata.fog.caves.color, [12, 34, 56]);
+        assert!(app.project_root.is_none() && app.map_path.is_none());
+        assert_eq!(std::fs::read(map).unwrap(), b"incomplete saved world");
     }
 
     #[test]

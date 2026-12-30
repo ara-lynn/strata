@@ -2,3 +2,5 @@
 native/target/
 native/saves/
 .native-tools/
+.strata-workspace.json
+games/*/maps/

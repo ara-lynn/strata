@@ -1,10 +1,73 @@
 //! Startup-only project selection shared by game and editor hosts.
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MapState {
+    version: u32,
+    map: PathBuf,
+}
+
+pub fn default_map(root: Option<&Path>) -> PathBuf {
+    root.map_or_else(crate::save::default_path, |p| p.join("maps/world.strata"))
+}
+
+/// Read once at startup. An invalid remembered map is never silently replaced
+/// by a freshly generated world, which could then overwrite the user's work.
+pub fn startup_map(root: Option<&Path>, legacy: Option<&Path>) -> Result<Option<PathBuf>> {
+    if let Some(root) = root {
+        let state_path = root.join(".strata-workspace.json");
+        if state_path.try_exists()? {
+            let mut bytes = Vec::new();
+            std::fs::File::open(&state_path)?
+                .take(65537)
+                .read_to_end(&mut bytes)?;
+            anyhow::ensure!(bytes.len() <= 65536, "project map reference is too large");
+            let state: MapState = serde_json::from_slice(&bytes)
+                .with_context(|| format!("invalid map reference {}", state_path.display()))?;
+            anyhow::ensure!(
+                state.version == 1 && !state.map.as_os_str().is_empty(),
+                "invalid project map reference"
+            );
+            let path = root.join(state.map);
+            anyhow::ensure!(path.is_file(), "project map is missing: {}", path.display());
+            return Ok(Some(path.canonicalize()?));
+        }
+        let path = default_map(Some(root));
+        if path.try_exists()? {
+            anyhow::ensure!(
+                path.is_file(),
+                "project map is not a file: {}",
+                path.display()
+            );
+            return Ok(Some(path.canonicalize()?));
+        }
+    }
+    Ok(legacy.filter(|p| p.is_file()).map(Path::to_path_buf))
+}
+
+/// Called by the storage worker only after a complete map write/open succeeds.
+/// Internal paths stay relative so the entire project can be moved to another Mac.
+pub fn remember_map(root: &Path, map: &Path) -> Result<()> {
+    let root = root.canonicalize()?;
+    let map = map.canonicalize()?;
+    anyhow::ensure!(map.is_file(), "cannot remember a missing map");
+    let state = MapState {
+        version: 1,
+        map: map.strip_prefix(&root).unwrap_or(&map).to_path_buf(),
+    };
+    let mut file = tempfile::NamedTempFile::new_in(&root)?;
+    file.write_all(&serde_json::to_vec_pretty(&state)?)?;
+    file.as_file().sync_all()?;
+    file.persist(root.join(".strata-workspace.json"))?;
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

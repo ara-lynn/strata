@@ -290,9 +290,67 @@ pub fn run(legacy_map: Option<&Path>) -> Result<()> {
     let dir = tempfile::tempdir()?;
     check_draft_storage(&mut app, dir.path())?;
     check_file_selection(&mut app, dir.path(), legacy_map)?;
+    check_project_restart(&mut app, dir.path())?;
     println!(
-        "GPU EDITOR PASS: native UI · DPI mapping · object preview · water undo · test restore · unsaved draft prompts · save failure and retry · selected file round trip"
+        "GPU EDITOR PASS: native UI · DPI mapping · object preview · water undo · test restore · unsaved draft prompts · save failure and retry · selected file round trip · project restart"
     );
+    Ok(())
+}
+
+fn check_project_restart(app: &mut App, directory: &Path) -> Result<()> {
+    let root = directory.join("Общий проект");
+    std::fs::create_dir_all(&root)?;
+    let root = root.canonicalize()?;
+    app.project_root = Some(root.clone());
+    app.map_path = None;
+    app.map_request = None;
+    app.editor.enabled = true;
+    app.editor.paused = true;
+    let mut fog = app.sim.map_metadata.fog.clone();
+    fog.caves.color = [87, 39, 121];
+    app.editor.set_fog(&mut app.sim, fog.clone());
+    app.sim.world.set(100, 1100, 3);
+    app.ui_action(Action::Save, None);
+    wait_for_storage(app)?;
+    let first = root.join("maps/world.strata").canonicalize()?;
+    ensure!(
+        app.map_path.as_ref() == Some(&first) && !app.editor.has_unsaved_changes(),
+        "project save did not finish cleanly"
+    );
+    // Fresh application instances use the same startup path as both real hosts.
+    let mut restarted = App::new();
+    restarted.open_project(Some(root.clone()), None)?;
+    ensure!(
+        restarted.map_path.as_ref() == Some(&first)
+            && restarted.sim.world.get(100, 1100) == Some(3)
+            && restarted.sim.map_metadata.fog == fog,
+        "fresh application lost the saved project edits"
+    );
+
+    let selected = root.join("maps/Другая карта.strata");
+    fog.caves.color = [44, 99, 123];
+    app.editor.set_fog(&mut app.sim, fog.clone());
+    ensure!(
+        app.start_save(selected.clone()),
+        "project Save As did not start"
+    );
+    wait_for_storage(app)?;
+    restarted.open_project(Some(root.clone()), None)?;
+    ensure!(
+        restarted.map_path == Some(selected.canonicalize()?)
+            && restarted.sim.map_metadata.fog == fog,
+        "restart ignored the file chosen by Save As"
+    );
+
+    app.request_map_action(MapAction::Load(first.clone()));
+    wait_for_storage(app)?;
+    restarted.open_project(Some(root), None)?;
+    ensure!(
+        restarted.map_path == Some(first)
+            && restarted.sim.map_metadata.fog.caves.color == [87, 39, 121],
+        "restart ignored the explicitly opened file"
+    );
+    app.project_root = None;
     Ok(())
 }
 

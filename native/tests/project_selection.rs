@@ -3,7 +3,49 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use strata_native::project::resolve;
+use strata_native::project::{remember_map, resolve, startup_map};
+
+#[test]
+fn remembered_project_map_survives_a_move_and_stays_separate_from_legacy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("original");
+    let map = root.join("maps/Моя карта.strata");
+    std::fs::create_dir_all(map.parent().unwrap()).unwrap();
+    std::fs::write(&map, b"saved map").unwrap();
+    let legacy = dir.path().join("legacy.strata");
+    std::fs::write(&legacy, b"legacy").unwrap();
+    assert_eq!(
+        startup_map(Some(&root), Some(&legacy)).unwrap(),
+        Some(legacy.clone())
+    );
+    remember_map(&root, &map).unwrap();
+    let state = std::fs::read_to_string(root.join(".strata-workspace.json")).unwrap();
+    assert!(!state.contains(root.to_str().unwrap()));
+    let moved = dir.path().join("moved");
+    std::fs::rename(root, &moved).unwrap();
+    assert_eq!(
+        startup_map(Some(&moved), Some(&legacy)).unwrap(),
+        Some(moved.join("maps/Моя карта.strata").canonicalize().unwrap())
+    );
+    std::fs::remove_file(moved.join("maps/Моя карта.strata")).unwrap();
+    assert!(startup_map(Some(&moved), Some(&legacy)).is_err());
+}
+
+#[test]
+fn failed_map_publication_keeps_the_last_good_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.strata");
+    std::fs::write(&first, b"saved map").unwrap();
+    remember_map(dir.path(), &first).unwrap();
+    let before = std::fs::read(dir.path().join(".strata-workspace.json")).unwrap();
+    assert!(remember_map(dir.path(), &dir.path().join("missing.strata")).is_err());
+    assert_eq!(
+        std::fs::read(dir.path().join(".strata-workspace.json")).unwrap(),
+        before
+    );
+    std::fs::write(dir.path().join(".strata-workspace.json"), b"{broken").unwrap();
+    assert!(startup_map(Some(dir.path()), None).is_err());
+}
 
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
