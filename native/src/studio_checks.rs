@@ -589,6 +589,7 @@ pub fn run() -> Result<()> {
         timings[60], timings[114]
     );
     scene_layers(&mut app)?;
+    transforms(&mut app)?;
     println!(
         "GPU STUDIO PASS: 5 egui modes · native mesh painter · canvas input · actor undo/redo · DPI/zoom picking · cursor anchored zoom"
     );
@@ -736,6 +737,74 @@ fn scene_layers(app: &mut App) -> Result<()> {
     app.studio_present();
     println!(
         "SCENE LAYERS PASS: draw-order picking · Alt cycle · plane locks · exact-ID drag · no wake on selection"
+    );
+    Ok(())
+}
+
+fn transforms(app: &mut App) -> Result<()> {
+    use crate::studio_scene::{self as scene, Target};
+    use strata_native::editor::{Asset, Editor};
+    use winit::keyboard::{KeyCode, ModifiersState};
+    let mut studio = app.studio.take().unwrap();
+    studio.change_mode(Mode::Scene, app);
+    app.editor.choose_asset(Asset::Crate);
+    app.editor.place(&mut app.sim, [620, 1400]);
+    let id = app.editor.selected.unwrap();
+    scene::choose(&mut studio, app, Target::Prop(id));
+    app.studio = Some(studio);
+    let old = Editor::object_pose(&app.sim, id).unwrap();
+    let revision = app.editor.map_revision();
+    app.editor.snap = false;
+    app.editor_key(KeyCode::ArrowRight, true, false, None);
+    let next = Editor::object_pose(&app.sim, id).unwrap();
+    ensure!(
+        (next.0[0] - old.0[0] - 1.0).abs() < 0.001,
+        "arrow did not nudge selection"
+    );
+    ensure!(!app.input.right, "nudge also moved camera");
+    app.editor_key(KeyCode::ArrowRight, true, true, None);
+    ensure!(
+        app.editor.map_revision() == revision + 1,
+        "held arrow created more transactions"
+    );
+    app.editor_key(KeyCode::ArrowRight, false, false, None);
+    app.editor.undo(&mut app.sim);
+    ensure!(
+        app.editor.map_revision() == revision,
+        "nudge undo was not atomic"
+    );
+    app.modifiers = ModifiersState::SHIFT;
+    app.editor_key(KeyCode::ArrowDown, true, false, None);
+    ensure!(
+        (Editor::object_pose(&app.sim, id).unwrap().0[1] - old.0[1] - 8.0).abs() < 0.001,
+        "Shift nudge not 8px"
+    );
+    app.editor_key(KeyCode::ArrowDown, false, false, None);
+    app.modifiers = ModifiersState::empty();
+    app.editor.snap = true;
+    app.editor_key(KeyCode::ArrowLeft, true, false, None);
+    ensure!(
+        (Editor::object_pose(&app.sim, id).unwrap().0[0] - old.0[0] + 8.0).abs() < 0.001,
+        "grid nudge not 8px"
+    );
+    app.editor_key(KeyCode::ArrowLeft, false, false, None);
+    app.editor.snap = false;
+    app.studio_present(); // real numeric inspector builds and paints
+    app.editor_key(KeyCode::KeyA, true, false, None);
+    ensure!(app.input.left, "selection blocked WASD camera");
+    app.editor_key(KeyCode::KeyA, false, false, None);
+    let mut studio = app.studio.take().unwrap();
+    studio.change_mode(Mode::Terrain, app);
+    app.studio = Some(studio);
+    let rev = app.editor.map_revision();
+    app.editor_key(KeyCode::ArrowRight, true, false, None);
+    ensure!(
+        app.input.right && app.editor.map_revision() == rev,
+        "terrain arrows edited props"
+    );
+    app.editor_key(KeyCode::ArrowRight, false, false, None);
+    println!(
+        "TRANSFORMS PASS: real inspector · arrow nudge · Shift/grid step · no held repeat · atomic undo · camera ownership"
     );
     Ok(())
 }

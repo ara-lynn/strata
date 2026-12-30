@@ -335,6 +335,7 @@ fn uprooting_does_not_turn_the_last_hit_into_a_permanent_shake() {
         y: 270.0,
         local,
         shake: 0.1,
+        base_angle: 0.0,
         branch_angles: [0.0; 6],
         branch_velocity: [0.0; 6],
     });

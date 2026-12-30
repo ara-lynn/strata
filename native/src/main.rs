@@ -815,6 +815,7 @@ fn branch_test() -> Result<()> {
             y: 270.0,
             local,
             shake: 0.0,
+            base_angle: 0.0,
             branch_angles: [0.0; 6],
             branch_velocity: [0.0; 6],
         });

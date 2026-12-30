@@ -400,6 +400,105 @@ impl Editor {
         });
         true
     }
+    /// Live numeric pose: no raster serialization while drawing the inspector.
+    /// Rooted vegetation uses its world anchor; other props use their center.
+    pub fn object_pose(s: &Simulation, id: u32) -> Option<([f32; 2], f32)> {
+        let prop = s.physics.props.iter().find(|p| p.id == id)?;
+        let body = s.physics.scene.bodies.get(prop.handle)?;
+        let pos = body.translation() * PX;
+        let pivot = s
+            .forest
+            .roots
+            .iter()
+            .find(|r| r.id == id)
+            .map_or([pos.x, pos.y], |r| [r.x, r.y]);
+        Some((pivot, body.rotation().angle()))
+    }
+    fn valid_position(position: [f32; 2]) -> bool {
+        position.into_iter().all(f32::is_finite)
+            && (0.0..crate::terrain::WIDTH as f32).contains(&position[0])
+            && (0.0..crate::terrain::HEIGHT as f32).contains(&position[1])
+    }
+    /// Mutate only the pose; callers own the single history transaction.
+    fn pose_object(s: &mut Simulation, id: u32, pivot: [f32; 2], angle: f32) -> bool {
+        let Some((old_pivot, old_angle)) = Self::object_pose(s, id) else {
+            return false;
+        };
+        let Some(prop) = s.physics.props.iter().find(|p| p.id == id) else {
+            return false;
+        };
+        let body = &mut s.physics.scene.bodies[prop.handle];
+        let pos = body.translation() * PX;
+        let delta = angle - old_angle;
+        let offset = [old_pivot[0] - pos.x, old_pivot[1] - pos.y];
+        let (sin, cos) = delta.sin_cos();
+        let center = [
+            pivot[0] - offset[0] * cos + offset[1] * sin,
+            pivot[1] - offset[0] * sin - offset[1] * cos,
+        ];
+        body.set_translation(
+            rapier2d::prelude::Vector::new(center[0] / PX, center[1] / PX),
+            true,
+        );
+        body.set_rotation(rapier2d::prelude::Rotation::new(angle), true);
+        if let Some(root) = s.forest.roots.iter_mut().find(|r| r.id == id) {
+            root.x = pivot[0];
+            root.y = pivot[1];
+            root.base_angle += delta;
+        }
+        true
+    }
+    pub fn set_object_pose(
+        &mut self,
+        s: &mut Simulation,
+        id: u32,
+        pivot: [f32; 2],
+        angle: f32,
+    ) -> bool {
+        if !self.paused || self.waiting || !Self::valid_position(pivot) || !angle.is_finite() {
+            return false;
+        }
+        self.end(s);
+        let angle =
+            (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let Some((old, old_angle)) = Self::object_pose(s, id) else {
+            return false;
+        };
+        if old == pivot && (old_angle - angle).abs() < 0.00001 {
+            return true;
+        }
+        let Some(before) = Self::state(s, id) else {
+            return false;
+        };
+        if !Self::pose_object(s, id, pivot, angle) {
+            return false;
+        }
+        let after = Self::state(s, id).map(Box::new);
+        self.push(Edit::Object {
+            before: Some(Box::new(before)),
+            after,
+        });
+        self.message = "Положение объекта применено".into();
+        true
+    }
+    pub fn move_actor_to(&mut self, s: &mut Simulation, id: u32, position: [f32; 2]) -> bool {
+        if !self.paused || self.waiting || !Self::valid_position(position) {
+            return false;
+        }
+        self.end(s);
+        let Some(mut actor) = s.enemies.entities.iter().find(|e| e.id == id).cloned() else {
+            return false;
+        };
+        if actor.position == position {
+            return true;
+        }
+        actor.home = std::array::from_fn(|i| actor.home[i] + position[i] - actor.position[i]);
+        actor.position = position;
+        if actor.flight.is_some() {
+            actor.flight = Some(crate::raven::Flight::new(position));
+        }
+        self.edit_actor(s, id, Some(actor))
+    }
     /// One history transaction for a whole pointer gesture, never one per frame.
     pub fn begin_actor_move(&mut self, s: &mut Simulation, id: u32, point: [f32; 2]) -> bool {
         if !self.paused || self.waiting || !point.into_iter().all(f32::is_finite) {
@@ -1053,6 +1152,7 @@ impl Editor {
                     y: base[1] as f32,
                     local,
                     shake: 0.0,
+                    base_angle: 0.0,
                     branch_angles: [0.0; 6],
                     branch_velocity: [0.0; 6],
                 });
@@ -1180,6 +1280,11 @@ impl Editor {
         Self::remove(s, id);
         if let Some(next) = self.spawn(s, point) {
             self.selected = Some(next);
+            let pivot = before
+                .root
+                .as_ref()
+                .map_or(before.prop.position, |r| [r.x, r.y]);
+            Self::pose_object(s, next, pivot, before.prop.angle);
             let after = Self::state(s, next).map(Box::new);
             self.push(Edit::Object {
                 before: Some(Box::new(before)),

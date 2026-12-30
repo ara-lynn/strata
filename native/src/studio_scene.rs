@@ -13,6 +13,121 @@ pub enum Target {
     Actor(u32),
     Prop(u32),
 }
+pub struct TransformDraft {
+    target: Target,
+    baseline: [f32; 3],
+    values: [f32; 3],
+}
+fn pose(app: &App, target: Target) -> Option<[f32; 3]> {
+    match target {
+        Target::Prop(id) => {
+            let (p, angle) = strata_native::editor::Editor::object_pose(&app.sim, id)?;
+            Some([p[0], p[1], angle.to_degrees()])
+        }
+        Target::Actor(id) => {
+            let e = app.sim.enemies.entities.iter().find(|e| e.id == id)?;
+            Some([e.position[0], e.position[1], 0.0])
+        }
+    }
+}
+fn apply_pose(app: &mut App, target: Target, values: [f32; 3]) -> bool {
+    match target {
+        Target::Prop(id) => app.editor.set_object_pose(
+            &mut app.sim,
+            id,
+            [values[0], values[1]],
+            values[2].to_radians(),
+        ),
+        Target::Actor(id) => app
+            .editor
+            .move_actor_to(&mut app.sim, id, [values[0], values[1]]),
+    }
+}
+pub fn transform_controls(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App, target: Target) {
+    let Some(current) = pose(app, target) else {
+        return;
+    };
+    if studio
+        .transform
+        .as_ref()
+        .is_none_or(|d| d.target != target || d.baseline != current)
+    {
+        studio.transform = Some(TransformDraft {
+            target,
+            baseline: current,
+            values: current,
+        });
+    }
+    ui.separator();
+    ui.strong("Положение");
+    let rooted =
+        matches!(target, Target::Prop(id) if app.sim.forest.roots.iter().any(|r| r.id == id));
+    ui.small(if rooted {
+        "X/Y — корень дерева, в пикселях мира"
+    } else if matches!(target, Target::Actor(_)) {
+        "X/Y — опорная точка существа, в пикселях мира"
+    } else {
+        "X/Y — центр объекта, в пикселях мира"
+    });
+    let draft = studio.transform.as_mut().unwrap();
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::DragValue::new(&mut draft.values[0])
+                .prefix("X ")
+                .speed(1.0),
+        );
+        ui.add(
+            egui::DragValue::new(&mut draft.values[1])
+                .prefix("Y ")
+                .speed(1.0),
+        );
+    });
+    if matches!(target, Target::Prop(_)) {
+        ui.add(
+            egui::DragValue::new(&mut draft.values[2])
+                .prefix("Угол ")
+                .suffix("°")
+                .speed(1.0),
+        );
+    }
+    let dirty = draft.values != draft.baseline;
+    let values = draft.values;
+    let mut commit = false;
+    let mut reset = false;
+    ui.horizontal(|ui| {
+        commit = ui
+            .add_enabled(
+                dirty && app.editor.paused && !app.editor.waiting,
+                egui::Button::new("Применить положение"),
+            )
+            .clicked();
+        reset = ui
+            .add_enabled(dirty, egui::Button::new("Сбросить"))
+            .clicked();
+    });
+    let applied = commit && apply_pose(app, target, values);
+    if commit && !applied {
+        app.editor.message = "Не удалось применить положение: проверьте координаты".into();
+    }
+    if reset || applied {
+        studio.transform = None;
+    }
+    ui.small("Стрелки — сдвиг на 1 px; Shift или сетка — на 8 px. WASD — камера.");
+    ui.separator();
+}
+/// One key press is one transaction; held repeat never serializes large rasters.
+pub fn nudge(studio: &Studio, app: &mut App, delta: [f32; 2]) -> bool {
+    let Some(target) = selected(studio, app).filter(|t| selectable(studio, app, *t)) else {
+        return false;
+    };
+    let Some(mut values) = pose(app, target) else {
+        return false;
+    };
+    values[0] += delta[0];
+    values[1] += delta[1];
+    apply_pose(app, target, values);
+    true
+}
 /// Match the sprite origin and foot adjustment used by render.wgsl.
 pub fn actor_bounds(actor: &strata_native::kikimora::Enemy) -> [f32; 4] {
     let d = &strata_native::game_data::initial().actors[actor.kind as usize + 1];
@@ -103,6 +218,9 @@ pub fn clear(studio: &mut Studio, app: &mut App) {
     app.preview_pending = false;
 }
 pub fn choose(studio: &mut Studio, app: &mut App, target: Target) {
+    if selected(studio, app) != Some(target) {
+        studio.transform = None;
+    }
     if !selectable(studio, app, target) {
         return;
     }

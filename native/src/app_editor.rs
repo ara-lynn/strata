@@ -618,6 +618,39 @@ impl App {
                     crate::studio_ui::Mode::Scene | crate::studio_ui::Mode::Decoration
                 ) && !s.overview
             });
+        let arrow = match key {
+            KeyCode::ArrowLeft => Some([-1.0, 0.0]),
+            KeyCode::ArrowRight => Some([1.0, 0.0]),
+            KeyCode::ArrowUp => Some([0.0, -1.0]),
+            KeyCode::ArrowDown => Some([0.0, 1.0]),
+            _ => None,
+        };
+        if object_tools
+            && let Some(delta) = arrow
+            && let Some(studio) = self.studio.take()
+        {
+            let selected = crate::studio_scene::selected(&studio, self)
+                .is_some_and(|t| crate::studio_scene::selectable(&studio, self, t));
+            if selected && down && !repeat {
+                let step = if self.editor.snap || self.modifiers.shift_key() {
+                    8.0
+                } else {
+                    1.0
+                };
+                crate::studio_scene::nudge(&studio, self, delta.map(|v| v * step));
+            }
+            self.studio = Some(studio);
+            if selected {
+                match key {
+                    KeyCode::ArrowLeft => self.input.left = false,
+                    KeyCode::ArrowRight => self.input.right = false,
+                    KeyCode::ArrowUp => self.input.up = false,
+                    KeyCode::ArrowDown => self.input.down = false,
+                    _ => {}
+                }
+                return true;
+            }
+        }
         match key {
             KeyCode::KeyA | KeyCode::ArrowLeft => self.input.left = down,
             KeyCode::KeyD | KeyCode::ArrowRight => self.input.right = down,
@@ -665,6 +698,7 @@ impl App {
                 };
                 if let Some(studio) = &mut self.studio {
                     studio.selected_actor = None;
+                    studio.transform = None;
                     studio.actor = None;
                     studio.custom = None;
                 }

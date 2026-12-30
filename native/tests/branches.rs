@@ -87,6 +87,7 @@ fn branch_springs_respond_independently_and_settle_after_an_impact() {
         y: 300.0,
         local,
         shake: 0.0,
+        base_angle: 0.0,
         branch_angles: [0.0; 6],
         branch_velocity: [0.0; 6],
     });

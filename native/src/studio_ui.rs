@@ -56,6 +56,7 @@ pub struct Studio {
     pub actor: Option<Kind>,
     pub custom: Option<usize>,
     pub selected_actor: Option<u32>,
+    pub(super) transform: Option<crate::studio_scene::TransformDraft>,
     pub pick_planes: [bool; 3],
     pub pending_map: Option<MapAction>,
     root: Option<PathBuf>,
@@ -136,6 +137,7 @@ impl Studio {
             actor: None,
             custom: None,
             selected_actor: None,
+            transform: None,
             pick_planes: [true; 3],
             pending_map: None,
             root,
@@ -253,6 +255,7 @@ impl Studio {
         self.overview = false;
         self.map = None;
         self.mode = mode;
+        self.transform = None;
         self.actor = None;
         self.custom = None;
         self.selected_actor = None;
@@ -1288,7 +1291,7 @@ impl Studio {
             Mode::Scene | Mode::Decoration => {
                 crate::studio_scene::browser(self, ui, app);
                 if let Some(id) = self.selected_actor {
-                    if let Some(mut enemy) = app
+                    if let Some(enemy) = app
                         .sim
                         .enemies
                         .entities
@@ -1298,24 +1301,12 @@ impl Studio {
                     {
                         ui.strong(actor_name(enemy.kind));
                         ui.label(format!("ID {id}"));
-                        let mut changed = false;
-                        changed |= ui
-                            .add(
-                                egui::DragValue::new(&mut enemy.position[0])
-                                    .prefix("X ")
-                                    .speed(1.0),
-                            )
-                            .changed();
-                        changed |= ui
-                            .add(
-                                egui::DragValue::new(&mut enemy.position[1])
-                                    .prefix("Y ")
-                                    .speed(1.0),
-                            )
-                            .changed();
-                        if changed {
-                            app.editor.edit_actor(&mut app.sim, id, Some(enemy));
-                        }
+                        crate::studio_scene::transform_controls(
+                            self,
+                            ui,
+                            app,
+                            crate::studio_scene::Target::Actor(id),
+                        );
                         ui.horizontal(|ui| {
                             if ui.button("Дублировать").clicked() {
                                 actions.push(Action::Duplicate);
@@ -1351,6 +1342,14 @@ impl Studio {
                         }
                     }
                     return;
+                }
+                if let Some(id) = app.editor.selected {
+                    crate::studio_scene::transform_controls(
+                        self,
+                        ui,
+                        app,
+                        crate::studio_scene::Target::Prop(id),
+                    );
                 }
                 let spec = &mut app.editor.spec;
                 let mut changed = false;

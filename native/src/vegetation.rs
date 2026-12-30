@@ -22,6 +22,8 @@ pub struct Root {
     pub local: [f32; 2],
     pub shake: f32,
     #[serde(default)]
+    pub base_angle: f32,
+    #[serde(default)]
     pub branch_angles: [f32; 6],
     #[serde(default)]
     pub branch_velocity: [f32; 6],
@@ -215,6 +217,7 @@ impl Forest {
                     y: floor as f32,
                     local,
                     shake: 0.0,
+                    base_angle: 0.0,
                     branch_angles: [0.0; 6],
                     branch_velocity: [0.0; 6],
                 });
@@ -291,12 +294,13 @@ impl Forest {
             if p.skeleton.is_some() {
                 p.flex = [0.0; 8];
             }
-            let angle = if p.skeleton.is_some() {
-                0.0
-            } else {
-                (time * 1.2 + root.x * 0.03).sin() * wind * 0.00015
-                    + (time * 19.0).sin() * root.shake
-            };
+            let angle = root.base_angle
+                + if p.skeleton.is_some() {
+                    0.0
+                } else {
+                    (time * 1.2 + root.x * 0.03).sin() * wind * 0.00015
+                        + (time * 19.0).sin() * root.shake
+                };
             let delta = Vector::new(
                 root.local[0] - p.size[0] * 0.5,
                 root.local[1] - p.size[1] * 0.5,

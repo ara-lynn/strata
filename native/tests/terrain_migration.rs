@@ -117,6 +117,7 @@ fn naturally_rooted_tree_follows_the_repaired_surface_on_old_map_load() {
         y: y as f32,
         local,
         shake: 0.0,
+        base_angle: 0.0,
         branch_angles: [0.0; 6],
         branch_velocity: [0.0; 6],
     });
