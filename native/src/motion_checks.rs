@@ -40,6 +40,18 @@ fn different(a: &[u8], b: &[u8], r: [usize; 4]) -> usize {
     }
     n
 }
+fn max_delta(a: &[u8], b: &[u8], r: [usize; 4]) -> u8 {
+    let mut result = 0;
+    for y in r[1]..r[3] {
+        for x in r[0]..r[2] {
+            let i = (y * 2 * 800 + x * 2) * 3;
+            for c in 0..3 {
+                result = result.max(a[i + c].abs_diff(b[i + c]));
+            }
+        }
+    }
+    result
+}
 fn pair(gpu: &mut Renderer, s: &mut Simulation, motion: bool) -> Result<(Vec<u8>, Vec<u8>)> {
     gpu.disable_motion_blur = true;
     gpu.disable_shockwaves = true;
@@ -57,7 +69,7 @@ pub fn run() -> Result<()> {
     ensure!(on == off, "stationary scene acquired a trail");
     let handle = s.physics.props.iter().find(|p| p.id == id).unwrap().handle;
     s.physics.scene.bodies[handle]
-        .set_linvel(rapier2d::prelude::Vector::new(900.0 / PX, 0.0), false);
+        .set_linvel(rapier2d::prelude::Vector::new(520.0 / PX, 0.0), false);
     let before = s.physics.saved_prop(id).unwrap();
     let (on, off) = pair(&mut gpu, &mut s, true)?;
     ensure!(
@@ -65,8 +77,12 @@ pub fn run() -> Result<()> {
         "fast body has no rear trail"
     );
     ensure!(
-        different(&on, &off, [175, 120, 185, 132]) == 0,
-        "current body core was blurred"
+        different(&on, &off, [175, 120, 185, 132]) >= 20,
+        "motion blur left the current body core sharp"
+    );
+    ensure!(
+        max_delta(&on, &off, [175, 120, 185, 132]) >= 16,
+        "body core blur is too faint"
     );
     let after = s.physics.saved_prop(id).unwrap();
     ensure!(
@@ -74,6 +90,7 @@ pub fn run() -> Result<()> {
         "render changed physics"
     );
     capture::write_ppm("/tmp/strata-motion-body.ppm", 800, 600, &on)?;
+    capture::write_ppm("/tmp/strata-motion-body-off.ppm", 800, 600, &off)?;
     for y in 1100..1200 {
         for x in 161..165 {
             s.world.set(x, y, 2);
@@ -104,7 +121,7 @@ pub fn run() -> Result<()> {
         "hidden body trail leaked through foreground object"
     );
     println!(
-        "PASS motion body: stationary exact · directional trail · sharp core · terrain blocks · physics unchanged"
+        "PASS motion body: stationary exact · directional trail · blurred core · terrain blocks · physics unchanged"
     );
     gpu.reset_world(0);
     let mut s = scene();
@@ -161,6 +178,10 @@ pub fn run() -> Result<()> {
     ensure!(
         different(&on, &off, [158, 120, 176, 154]) > 0,
         "player has no motion blur"
+    );
+    ensure!(
+        different(&on, &off, [176, 128, 184, 146]) >= 12,
+        "player core remains sharp"
     );
     actor.player.vx = 0.0;
     let enemy = actor.enemies.spawn([245.0, 1150.0]).unwrap();

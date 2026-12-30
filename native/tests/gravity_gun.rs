@@ -329,11 +329,11 @@ fn integrated_hold_and_cancel_restore_normal_free_fall() {
     }
     let after = p.scene.bodies[h].center_of_mass() * PX;
     assert!(
-        after.x - before.x > 150.0,
+        after.x - before.x > 95.0,
         "throw too slow: {}",
         after.x - before.x
     );
-    assert!(p.scene.bodies[h].linvel().x * PX > 800.0);
+    assert!(p.scene.bodies[h].linvel().x * PX > 490.0);
     assert!(p.scene.bodies[h].linvel().y * PX > 220.0);
     assert_eq!(p.scene.bodies[h].user_force(), Vector::ZERO);
 }

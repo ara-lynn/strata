@@ -89,7 +89,7 @@
     "stiffness": 160.0,
     "damping": 26.0,
     "max_acceleration": 9000.0,
-    "throw_speed": 840.0,
+    "throw_speed": 520.0,
     "break_distance": 240.0
   }
 }

@@ -28,7 +28,7 @@ impl BodyTiles {
             let fast = b.motion[3] > 0.0
                 && b.motion[0].hypot(b.motion[1])
                     + b.motion[2].abs() * b.shape[0].hypot(b.shape[1]) * 0.5
-                    > 90.0;
+                    > 60.0;
             let trail = if fast { 14.0 } else { 0.0 };
             let ex = b.meta[1] + flex + 2.0 + trail;
             let ey = b.meta[2] + flex + 2.0 + trail;

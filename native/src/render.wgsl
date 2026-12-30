@@ -563,7 +563,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     // Traverse front to back and skip lighting for everything behind it.
     if p.fx.x>0.5&&p.fx.y>0.0 {for(var j=0u;j<tile_count;j++){let b=rigids[body_pixels[tile_start+j]];if b.texture_origin.w<0.5{color=body_trail(b,world,ip,color);}}}
     var actor_opaque=false;
-    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w>= -0.5&&b.texture_origin.w<0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){actor_opaque=true;color=body_color(b,world,ip);emission=vec3<f32>(0);emit_radius=0.0;
+    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w>= -0.5&&b.texture_origin.w<0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){actor_opaque=true;color=body_motion_core(b,world,ip,color);emission=vec3<f32>(0);emit_radius=0.0;
 if b.texture_origin.w>=-0.5{blocked=true;}
 if b.glow.w>0.0&&b.glow_shape.y<0.5&&(terrain_material(ip)==0u||b.texture_origin.w>0.5){emission=display_to_linear(b.glow.rgb)*b.glow.w;emit_radius=b.glow_shape.x;color=max(color,b.glow.rgb*min(1.0,b.glow.w));}
 if !tile_reference{break;}}}
@@ -617,7 +617,7 @@ if !tile_reference{break;}}}
         tint=mix(tint,vec3<f32>(0.65,0.15,0.025),e.motion.y*0.32);
         tint=mix(tint,vec3<f32>(1,0.55,0.42),min(0.75,e.motion.z/0.18));
         let alpha=e.motion.w*f32(rgba>>24u)/255.0;
-        color=mix(color,tint*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),alpha);
+        color=mix(color,sprite_motion_core(world,e.data.xy,p.enemy_velocity[n].xy,kind+1u,frame,(code&32u)!=0u,tint*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),color),alpha);
         emission*=1.0-alpha;blocked=blocked||alpha>0.5;
     }
     color=sprite_trail(world,p.player.xy,p.motion.xy,0u,u32(p.actor.x),p.actor.w<0.0,1.0,color);
@@ -626,7 +626,7 @@ if !tile_reference{break;}}}
     if all(actor_pixel>=vec2<i32>(0))&&all(actor_pixel<vec2<i32>(guide.xy)){
       let frame=u32(p.actor.x);let row=select(0u,1u,p.actor.w<0.0);
       let rgba=actor_atlas[(u32(actor_pixel.y)+row*guide.y)*u32(p.actor.y)+frame*guide.x+u32(actor_pixel.x)];
-      if rgba!=0u{emission=vec3<f32>(0);blocked=true;let body=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;color=body*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15));}
+      if rgba!=0u{emission=vec3<f32>(0);blocked=true;let body=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;color=sprite_motion_core(world,p.player.xy,p.motion.xy,0u,frame,p.actor.w<0.0,body*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),color);}
     }
     let hand=p.player.xy+vec2<f32>(0,9);let direction=select(vec2<f32>(sign(p.actor.w),0),normalize(p.aim.xy-hand+vec2<f32>(0.001)),abs(p.actor.w)>1.5);let swing=select(0.0,sin(p.hud.z/0.2*3.14159)*1.2,p.hud.y==4.0||p.hud.y==5.0);let axis=vec2<f32>(direction.x*cos(swing)-direction.y*sin(swing),direction.x*sin(swing)+direction.y*cos(swing));let weapon_delta=world-hand;let along=dot(weapon_delta,axis);let across=dot(weapon_delta,vec2<f32>(-axis.y,axis.x));
     if (p.grab.z<0.5||p.grab.z>1.5)&&along>2.0&&along<13.0&&abs(across)<1.1{color=select(vec3<f32>(0.42,0.46,0.47),vec3<f32>(0.5,0.32,0.14),p.hud.y==4.0||p.hud.y==5.0)*max(vec3<f32>(0.5),lamp(world,false));}
@@ -648,7 +648,7 @@ if !tile_reference{break;}}}
     // Opaque texels: the final matching object is the only visible contributor.
     // Traverse front to back and skip lighting for everything behind it.
     if p.fx.x>0.5&&p.fx.y>0.0 {for(var j=0u;j<tile_count;j++){let b=rigids[body_pixels[tile_start+j]];if b.texture_origin.w>0.5{color=body_trail(b,world,ip,color);}}}
-    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w>0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_color(b,world,ip);emission=vec3<f32>(0);emit_radius=0.0;
+    for(var j=0u;j<tile_count;j++){let index=select(tile_count-1u-j,j,tile_reference);let b=rigids[body_pixels[tile_start+index]];if b.texture_origin.w>0.5&&(b.shape.w!=7.0||terrain_material(ip)==0u)&&rigid_visible(b,world+vec2<f32>(0.5)){color=body_motion_core(b,world,ip,color);emission=vec3<f32>(0);emit_radius=0.0;
 if b.texture_origin.w>=-0.5{blocked=true;}
 if b.glow.w>0.0&&b.glow_shape.y<0.5&&(terrain_material(ip)==0u||b.texture_origin.w>0.5){emission=display_to_linear(b.glow.rgb)*b.glow.w;emit_radius=b.glow_shape.x;color=max(color,b.glow.rgb*min(1.0,b.glow.w));}
 if !tile_reference{break;}}}
@@ -792,8 +792,8 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
 // rectangular bounds of a foreground canopy. Reuse the existing screen bins.
 fn motion_vector(velocity:vec2<f32>)->vec2<f32> {
     let speed=length(velocity);
-    if p.fx.x<0.5||speed<=90.0{return vec2<f32>(0);}
-    return velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);
+    if p.fx.x<0.5||speed<=60.0{return vec2<f32>(0);}
+    return velocity*min(0.04,14.0/max(0.001,speed))*smoothstep(60.0,180.0,speed);
 }
 fn sprite_texel(world:vec2<f32>,origin:vec2<f32>,kind:u32,frame:u32,mirror:bool)->u32 {
     let geometry=catalog_actor_geometry[kind];let size=vec2<i32>(geometry.xy);
@@ -825,12 +825,43 @@ fn sprite_trail(world:vec2<f32>,origin:vec2<f32>,velocity:vec2<f32>,kind:u32,fra
         }
     }
     if weight<=0.0{return base;}
-    return mix(base,sum/weight*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),weight*0.5*opacity);
+    return mix(base,sum/weight*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),weight*0.85*opacity);
+}
+fn sprite_motion_core(world:vec2<f32>,origin:vec2<f32>,velocity:vec2<f32>,kind:u32,frame:u32,mirror:bool,core:vec3<f32>,background:vec3<f32>)->vec3<f32> {
+    let trail=motion_vector(velocity);
+    if dot(trail,trail)<0.25{return core;}
+    let illumination=clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15));
+    var result=core*0.4;
+    for(var n=1;n<=2;n++) {
+        let rgba=sprite_texel(world,origin-trail*f32(n)*0.5,kind,frame,mirror);
+        let rgb=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;
+        let sample_color=mix(background,rgb*illumination,f32(rgba>>24u)/255.0);
+        result+=sample_color*select(0.35,0.25,n==2);
+    }
+    return result;
+}
+fn body_motion_core(b:Rigid,world:vec2<f32>,ip:vec2<i32>,background:vec3<f32>)->vec3<f32> {
+    let core=body_color(b,world,ip);
+    if p.fx.x<0.5||b.motion.w<=0.0{return core;}
+    let speed=length(b.motion.xy)+abs(b.motion.z)*length(b.shape.xy)*0.5;
+    if speed<=60.0{return core;}
+    let strength=smoothstep(60.0,180.0,speed);
+    let shutter=min(0.04,14.0/max(0.001,speed));
+    var result=core*0.4;
+    for(var n=1;n<=2;n++) {
+        let dt=shutter*f32(n)*0.5;let a=b.motion.z*dt;
+        var past=b;past.details.y+=14.0;past.details.z+=14.0;
+        past.pose=vec4<f32>(b.pose.xy-b.motion.xy*dt,b.pose.z*cos(a)+b.pose.w*sin(a),b.pose.w*cos(a)-b.pose.z*sin(a));
+        var sample_color=background;
+        if rigid_visible(past,world+vec2<f32>(0.5)){sample_color=body_color(past,world,ip);}
+        result+=sample_color*select(0.35,0.25,n==2);
+    }
+    return mix(core,result,strength);
 }
 fn body_trail(b:Rigid,world:vec2<f32>,ip:vec2<i32>,base:vec3<f32>)->vec3<f32>{
     let speed=length(b.motion.xy)+abs(b.motion.z)*length(b.shape.xy)*0.5;
-    if b.motion.w<=0.0||speed<=90.0||terrain_material(ip)!=0u||rigid_visible(b,world+vec2<f32>(0.5)){return base;}
-    let shutter=0.028*min(1.0,14.0/max(0.001,speed*0.028));
+    if b.motion.w<=0.0||speed<=60.0||terrain_material(ip)!=0u||rigid_visible(b,world+vec2<f32>(0.5)){return base;}
+    let shutter=0.04*min(1.0,14.0/max(0.001,speed*0.04));
     var weight=0.0;var sampled=b;
     for(var n=1;n<=5;n++){
         let t=f32(n)/5.0;let dt=shutter*t;let a=b.motion.z*dt;
@@ -838,7 +869,7 @@ fn body_trail(b:Rigid,world:vec2<f32>,ip:vec2<i32>,base:vec3<f32>)->vec3<f32>{
         if rigid_visible(past,world+vec2<f32>(0.5)){weight+=(1.0-t*0.7)/5.0;sampled=past;}
     }
     if weight<=0.0{return base;}
-    return mix(base,body_color(sampled,world,ip),weight*0.5*smoothstep(90.0,260.0,speed));
+    return mix(base,body_color(sampled,world,ip),weight*0.85*smoothstep(60.0,180.0,speed));
 }
 fn foreground_covers_except(position:vec2<f32>,owner:f32)->bool {
     let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
@@ -879,7 +910,7 @@ fn facade_covers(world:vec2<i32>)->bool {
         let t=clamp(dot(size*0.5-local,in.trail)/max(0.001,dot(in.trail,in.trail)),0.0,1.0);
         local+=in.trail*t;
         if any(local<vec2<f32>(0))||any(local>=size){discard;}
-        alpha=(1.0-t)*0.45;if alpha<0.015{discard;}
+        alpha=(1.0-t)*0.7;if alpha<0.015{discard;}
         let world=vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy));
         if terrain_material(world)!=0u{discard;}
     }

@@ -1215,7 +1215,7 @@ impl Renderer {
                         b.motion[3] > 0.0
                             && b.motion[0].hypot(b.motion[1])
                                 + b.motion[2].abs() * b.shape[0].hypot(b.shape[1]) * 0.5
-                                > 90.0
+                                > 60.0
                     })
                     .count() as f32,
                 f32::from(u8::from(self.disable_water_refraction || self.editor_light)),
