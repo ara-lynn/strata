@@ -53,7 +53,7 @@ fn embedded_and_external_packages_preserve_pixels_layout_and_parameters() {
     assert_eq!(external.actors[0].frame, [20, 28]);
     assert_eq!(external.actors[2].body, [14.0, 32.0]);
     assert_eq!(external.live.weapons[2].projectile_speed, 460.0);
-    assert_eq!(external.world.snow_region, [768, 1536]);
+    assert_eq!(external.world.snow_region, [768, 2400]);
 }
 #[test]
 fn physical_or_geometry_changes_require_restart_but_weapon_and_pixels_are_live() {
@@ -455,8 +455,11 @@ fn weather_recipes_are_package_data_and_require_restart() {
         v.as_object_mut().unwrap().remove("weather");
     });
     let legacy = GamePack::load(Some(dir.path()), None).unwrap();
-    assert_eq!(legacy.world.weather, base.world.weather);
-    assert!(base.live_compatible(&legacy));
+    assert_eq!(
+        legacy.world.weather,
+        strata_native::weather_data::WeatherProfile::default()
+    );
+    assert!(!base.live_compatible(&legacy));
 }
 
 #[test]
@@ -720,4 +723,25 @@ fn physical_motion_wind_hot_reloads_as_validated_effect_recipe() {
     });
     watcher.request();
     assert!(matches!(wait(&watcher), Event::Failed(_)));
+}
+
+#[test]
+fn landscape_is_validated_frozen_and_optional_for_old_packages() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    edit(dir.path(), "world.json", |v| {
+        v["landscape"]["mountain_height"] = 625.into()
+    });
+    let changed = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!base.live_compatible(&changed));
+    edit(dir.path(), "world.json", |v| {
+        v["landscape"]["depressions"][0][1] = 0.into()
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    edit(dir.path(), "world.json", |v| {
+        v.as_object_mut().unwrap().remove("landscape");
+    });
+    let old = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!old.world.landscape.enabled);
+    assert!(!base.live_compatible(&old));
 }

@@ -136,6 +136,8 @@ pub struct Snapshot {
     #[serde(default)]
     lake_profile: crate::water_bodies::LakeProfile,
     #[serde(default)]
+    landscape_profile: crate::landscape::Profile,
+    #[serde(default)]
     enemies: crate::kikimora::Kikimoras,
     #[serde(default)]
     insects: crate::insects::Insects,
@@ -259,6 +261,7 @@ impl Snapshot {
             game_id: crate::game_data::initial().manifest.id.clone(),
             surface_profile: s.world.terrain.surface_profile(),
             lake_profile: crate::game_data::initial().world.lakes,
+            landscape_profile: crate::game_data::initial().world.landscape,
             enemies: s.enemies.clone(),
             insects: s.insects.clone(),
             map_metadata: s.map_metadata.clone(),
@@ -341,6 +344,11 @@ impl Snapshot {
         ensure!(
             self.generator < 5 || self.lake_profile == crate::game_data::initial().world.lakes,
             "world lake profile differs from the save; use its original game package or create a new map"
+        );
+        ensure!(
+            self.generator < 6
+                || self.landscape_profile == crate::game_data::initial().world.landscape,
+            "world landscape profile differs from save; use its original game package or create a new map"
         );
         if let Some(mass) = self.thermal_mass_per_cell {
             ensure!(

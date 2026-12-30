@@ -51,13 +51,28 @@ fn vine_sways_under_impulse_keeps_root_and_drops_without_attachment() {
 #[test]
 fn rain_follows_wind_and_feeds_the_water_solver() {
     let mut s = arena();
-    for x in 0..512 {
+    let base = strata_native::game_data::initial()
+        .world
+        .weather
+        .rain
+        .region
+        .unwrap()[0]
+        + 64;
+    for cy in 0..3 {
+        for cx in (base - 128) / 128..=(base + 640) / 128 {
+            let mut c = s.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.water.fill(0.0);
+            s.world.chunks.insert((cx, cy), c);
+        }
+    }
+    for x in base - 32..base + 512 {
         s.world.set(x, 100, 2);
     }
     let mut weather = Weather::default();
     let mut pours = Vec::new();
     for t in 0..180 {
-        weather.step(&s.world, [0.0, 0.0], t, 30.0, &mut pours);
+        weather.step(&s.world, [base as f32, 0.0], t, 30.0, &mut pours);
     }
     assert!(!weather.drops.is_empty());
     assert!(!pours.is_empty());

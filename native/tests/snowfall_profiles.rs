@@ -6,6 +6,8 @@ use strata_native::{
 
 fn fixture(x: f32) -> (World, Physics, [f32; 2]) {
     let mut world = World::new(137);
+    // Preserve the pre-v6 terrain in the historical trajectory fixture.
+    world.terrain = strata_native::terrain::Terrain::with_version(137, 5).unwrap();
     let camera = [x, world.terrain.surface(x as i32 + 200) as f32 - 80.0];
     let cx = (x as i32 - 32).div_euclid(128);
     let cy = (camera[1] as i32 - 32).div_euclid(128);

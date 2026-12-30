@@ -18,6 +18,8 @@ pub struct WeatherProfile {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RainProfile {
+    #[serde(default)]
+    pub region: Option<[i32; 2]>,
     pub enabled: bool,
     pub attempts_per_tick: u32,
     pub patch_scale: f64,
@@ -111,6 +113,11 @@ impl Default for WeatherProfile {
 impl WeatherProfile {
     pub fn compile(&self, material_exists: impl Fn(u8) -> bool) -> Result<CompiledWeather> {
         let r = &self.rain;
+        ensure!(
+            r.region
+                .is_none_or(|[a, b]| a >= 0 && a < b && b <= crate::terrain::WIDTH),
+            "invalid rain region"
+        );
         let d = &self.drips;
         ensure!(self.snow.valid(), "invalid snowfall recipe");
         ensure!(self.version == 1, "unsupported weather profile version");

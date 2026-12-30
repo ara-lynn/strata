@@ -210,6 +210,8 @@ pub struct GasFields {
 #[serde(deny_unknown_fields)]
 pub struct WorldDef {
     #[serde(default)]
+    pub landscape: crate::landscape::Profile,
+    #[serde(default)]
     pub weather: crate::weather_data::WeatherProfile,
     #[serde(default)]
     pub thermal: crate::thermal::Settings,
@@ -499,7 +501,10 @@ impl GamePack {
             serde_json::from_slice(&read(root, &manifest.world, &mut watch_paths)?)?;
         ensure!(
             world.version == 1
-                && matches!(world.generator.as_str(), "strata_v4" | "strata_v5")
+                && matches!(
+                    world.generator.as_str(),
+                    "strata_v4" | "strata_v5" | "strata_v6"
+                )
                 && (4..crate::terrain::WIDTH - 4).contains(&world.spawn_x),
             "invalid world recipe"
         );
@@ -509,6 +514,7 @@ impl GamePack {
         crate::thermal::compiled_curve(&material_catalog, &world.thermal)?;
         ensure!(world.surface.valid(), "invalid biome surface profile");
         ensure!(world.lakes.valid(), "invalid lake generation profile");
+        ensure!(world.landscape.valid(), "invalid landscape profile");
         crate::engine::fields::Fields::default().replace(world.field_sources.clone())?;
         crate::engine::flows::Flows::default().replace(world.flow_sources.clone())?;
         ensure!(

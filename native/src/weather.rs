@@ -52,9 +52,14 @@ impl Weather {
             && r.enabled
             && !crate::snow::region(position[0] as i32)
             && position[1] < (world.terrain.surface(position[0] as i32) + r.surface_margin) as f32
-            && Noise(world.terrain.seed ^ p.noise_salt)
-                .sample(position[0] as f64 * r.patch_scale, r.patch_y)
-                > r.patch_threshold
+            && if world.terrain.generation_version() >= 6 && r.region.is_some() {
+                let [a, b] = r.region.unwrap();
+                position[0] >= a as f32 && position[0] < b as f32
+            } else {
+                Noise(world.terrain.seed ^ p.noise_salt)
+                    .sample(position[0] as f64 * r.patch_scale, r.patch_y)
+                    > r.patch_threshold
+            }
     }
     pub fn reset_transient(&mut self) {
         self.surface = Default::default();

@@ -212,6 +212,7 @@ fn rainy_world() -> World {
                 .all(|x| strata_native::noise::Noise(*s ^ 0x719).sample(x * 0.0017, 41.0) > 0.15)
         })
         .unwrap();
+    w.terrain = strata_native::terrain::Terrain::with_version(w.terrain.seed, 5).unwrap();
     w
 }
 fn canopy(physics: &mut strata_native::physics::Physics) -> u32 {

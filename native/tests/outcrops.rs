@@ -279,6 +279,8 @@ fn natural_rocks_share_a_stony_gravel_patch_and_do_not_regrow_after_digging() {
     use std::collections::HashSet;
     use strata_native::outcrops::populate;
     let mut s = Simulation::new(137);
+    // Preserve the original flat-ground patch fixture separately from v6 mountains.
+    s.world.terrain = strata_native::terrain::Terrain::with_version(137, 5).unwrap();
     for cy in 8..12 {
         for cx in 10..21 {
             s.world

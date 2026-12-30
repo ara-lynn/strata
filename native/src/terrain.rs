@@ -5,7 +5,7 @@ pub const AREA: usize = (CHUNK * CHUNK) as usize;
 pub const WIDTH: i32 = 16384;
 pub const HEIGHT: i32 = 5120;
 pub const SKY: i32 = 1024;
-pub const GENERATOR_VERSION: u32 = 5;
+pub const GENERATOR_VERSION: u32 = 6;
 
 #[derive(Clone)]
 pub struct Chunk {
@@ -22,6 +22,8 @@ pub struct Chunk {
     pub collision_revision: [u64; 16],
 }
 struct Column {
+    cycle_warp: f64,
+    exposed_rock: bool,
     s: i32,
     beds: [f64; 3],
     layers: Vec<(f64, f64)>,
@@ -34,7 +36,9 @@ pub struct Terrain {
     d: Noise,
     version: u32,
     surface_profile: &'static crate::game_data::SurfaceDef,
+    landscape_profile: &'static crate::landscape::Profile,
     surface_heights: std::sync::Arc<[i32]>,
+    pub labyrinth: std::sync::Arc<crate::landscape::Network>,
     pub hydrology: std::sync::Arc<crate::water_bodies::Hydrology>,
 }
 impl Terrain {
@@ -56,23 +60,84 @@ impl Terrain {
             d: Noise(seed ^ 0x51f15e),
             version,
             surface_profile,
+            landscape_profile: &crate::game_data::initial().world.landscape,
             surface_heights: std::sync::Arc::from([]),
             hydrology: Default::default(),
+            labyrinth: Default::default(),
         };
         let mut heights: Vec<_> = (0..WIDTH).map(|x| terrain.calculate_surface(x)).collect();
+        let landscape = crate::game_data::initial().world.landscape;
+        if version >= 6 && landscape.enabled {
+            // A shoulder terrace makes the mountain lake a perched basin.
+            let center = landscape.mountain_lake_center;
+            let r = landscape.mountain_lake_radius;
+            let target = heights[center as usize];
+            for x in center - r * 2..=center + r * 2 {
+                let t = ((x - center).abs() as f64 / r as f64 - 1.0).clamp(0.0, 1.0);
+                let blend = t * t * (3.0 - 2.0 * t);
+                heights[x as usize] =
+                    (target as f64 + (heights[x as usize] - target) as f64 * blend).floor() as i32;
+            }
+        }
         if version >= 5 {
             terrain.hydrology = std::sync::Arc::new(crate::water_bodies::Hydrology::build(
                 seed,
                 crate::game_data::initial().world.lakes,
                 &mut heights,
-                &Self::entrances(),
+                &if version >= 6 && landscape.enabled {
+                    let mut exclude = landscape.holes.to_vec();
+                    exclude.extend(
+                        (landscape.mountain_center - landscape.mountain_half_width + 180
+                            ..=landscape.mountain_center + landscape.mountain_half_width)
+                            .step_by(180),
+                    );
+                    exclude.extend(
+                        (landscape.swamp_region[0]..=landscape.swamp_region[1]).step_by(160),
+                    );
+                    for [center, width, _] in landscape.depressions {
+                        if width > 0 {
+                            exclude.extend((center - width..=center + width).step_by(180));
+                        }
+                    }
+                    exclude
+                } else {
+                    Self::entrances().to_vec()
+                },
+            ));
+        }
+        if version >= 6 && landscape.enabled {
+            let hydro = std::sync::Arc::make_mut(&mut terrain.hydrology);
+            hydro.add_surface_basin(
+                &mut heights,
+                landscape.mountain_lake_center,
+                landscape.mountain_lake_radius,
+                landscape.mountain_lake_depth,
+            );
+            let n = Noise(seed ^ 0x7377616d);
+            for x in (landscape.swamp_region[0] + 80..landscape.swamp_region[1] - 60)
+                .step_by(landscape.swamp_spacing as usize)
+            {
+                hydro.add_surface_basin(
+                    &mut heights,
+                    x + (n.hash(x, 11) % 21) as i32 - 10,
+                    40 + (n.hash(x, 13) % 25) as i32,
+                    7 + (n.hash(x, 17) % 8) as i32,
+                );
+            }
+            hydro.finish_surface(&mut heights);
+            terrain.labyrinth = std::sync::Arc::new(crate::landscape::Network::build(
+                seed,
+                landscape,
+                &heights,
+                hydro,
+                &landscape.holes,
             ));
         }
         terrain.surface_heights = heights.into();
         terrain
     }
     pub fn with_version(seed: u32, version: u32) -> Option<Self> {
-        matches!(version, 2 | 3 | 4 | GENERATOR_VERSION).then(|| {
+        matches!(version, 2 | 3 | 4 | 5 | GENERATOR_VERSION).then(|| {
             Self::configured(
                 seed,
                 version,
@@ -83,6 +148,13 @@ impl Terrain {
                 },
             )
         })
+    }
+    pub fn generation_version(&self) -> u32 {
+        self.version
+    }
+    pub fn forest_at(&self, x: i32) -> bool {
+        (self.version >= 6 && self.landscape_profile.wetland(x))
+            || self.n.sample(x as f64 * 0.0009, 81.0) > -0.12
     }
     pub fn surface(&self, x: i32) -> i32 {
         if let Some(value) = self.surface_heights.get(x as usize) {
@@ -124,7 +196,16 @@ impl Terrain {
                 flat + (forest() - flat) * t * t * (3.0 - 2.0 * t)
             }
         };
-        y.floor() as i32
+        (y + if self.version >= 6 {
+            let t = ((biome - p.blend_start) / p.blend_width).clamp(0.0, 1.0);
+            self.landscape_profile.relief(x as i32)
+                + self
+                    .landscape_profile
+                    .rolling(self.seed, x as i32, t * t * (3.0 - 2.0 * t))
+        } else {
+            0.0
+        })
+        .floor() as i32
     }
     pub fn surface_profile(&self) -> crate::game_data::SurfaceDef {
         *self.surface_profile
@@ -138,7 +219,11 @@ impl Terrain {
             s as f64 + 58.0 + n.sample(x * 0.0025, 21.0) * 13.0,
             s as f64 + 86.0 + n.sample(x * 0.003, 35.0) * 8.0,
         ];
-        let layers: Vec<_> = (0..=((HEIGHT - s) as f64 / 192.0).ceil() as i32)
+        let layers: Vec<_> = (0..=if self.version >= 6 && self.landscape_profile.enabled {
+            -1
+        } else {
+            ((HEIGHT - s) as f64 / 192.0).ceil() as i32
+        })
             .map(|l| {
                 let l = l as f64;
                 (
@@ -170,15 +255,23 @@ impl Terrain {
             Vec::new()
         };
         Column {
+            cycle_warp: self.n.sample(x * 0.002, 57.0) * 18.0,
+            exposed_rock: self.version >= 6
+                && self.landscape_profile.enabled
+                && self.landscape_profile.relief(x as i32).abs() > 160.0
+                && (self.surface(x as i32 + 5) - self.surface(x as i32 - 5)).abs() > 4,
             s,
             beds,
             layers,
             ceilings,
         }
     }
-    fn material(&self, x: i32, y: i32, c: &Column) -> u8 {
+    fn material(&self, _x: i32, y: i32, c: &Column) -> u8 {
         if y < c.s {
             return 0;
+        }
+        if c.exposed_rock && y < c.s + 100 {
+            return 2;
         }
         let y = y as f64;
         if y < c.beds[0] {
@@ -190,7 +283,7 @@ impl Terrain {
         if y < c.beds[2] {
             return 6;
         }
-        let cycle = (y - c.s as f64 + self.n.sample(x as f64 * 0.002, 57.0) * 18.0) % 640.0;
+        let cycle = (y - c.s as f64 + c.cycle_warp) % 640.0;
         if cycle > 380.0 && cycle < 430.0 {
             1
         } else if (430.0..457.0).contains(&cycle) {
@@ -203,6 +296,9 @@ impl Terrain {
         let depth = y - c.s;
         if depth < 22 || y >= HEIGHT - 24 {
             return false;
+        }
+        if self.version >= 6 && self.landscape_profile.enabled {
+            return self.labyrinth.mask.contains(x, y);
         }
         let l = ((depth as f64 - 64.0) / 192.0 + 0.5).floor().max(0.0) as usize;
         let room = c.layers[l.min(c.layers.len() - 1)];
@@ -238,6 +334,9 @@ impl Terrain {
         ]
     }
     fn entrance(&self, x: i32, y: i32, s: i32) -> bool {
+        if self.version >= 6 && self.landscape_profile.enabled {
+            return self.labyrinth.mouths.contains(x, y);
+        }
         for centre in Self::entrances() {
             if (x - centre).abs() > 60 || y < s - 6 || y > s + 110 {
                 continue;

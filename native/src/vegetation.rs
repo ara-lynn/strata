@@ -136,7 +136,7 @@ impl Forest {
             let floor = world.terrain.surface(site.x);
             if (floor as f32) < camera[1] - 40.0
                 || (floor - site.height - 40) as f32 > camera[1] + 340.0
-                || Noise(world.terrain.seed).sample(site.x as f64 * 0.0009, 81.0) <= -0.12
+                || !world.terrain.forest_at(site.x)
             {
                 continue;
             }
@@ -187,7 +187,7 @@ impl Forest {
             {
                 continue;
             }
-            if Noise(world.terrain.seed).sample(site.x as f64 * 0.0009, 81.0) <= -0.12 {
+            if !world.terrain.forest_at(site.x) {
                 self.planted.insert(site.x);
                 continue;
             }

@@ -90,7 +90,7 @@ fn underground_lakes_have_air_above_and_solid_beds_and_lava_is_deep() {
 fn new_recipe_roundtrips_and_version_four_remains_available_for_migration() {
     let mut s = Simulation::new(137);
     let t = Terrain::with_version(137, 4).unwrap();
-    assert_eq!(GENERATOR_VERSION, 5);
+    assert_eq!(GENERATOR_VERSION, 6);
     assert_ne!(t.surface(340), s.world.terrain.surface(340));
     let y = s.world.terrain.surface(340);
     let key = (340 / CHUNK, y / CHUNK);

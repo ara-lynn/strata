@@ -2,6 +2,7 @@ use strata_native::{weather::Weather, world::World};
 
 fn fixture(camera: [f32; 2]) -> World {
     let mut world = World::new(137);
+    world.terrain = strata_native::terrain::Terrain::with_version(137, 5).unwrap();
     let cy = (camera[1] as i32).div_euclid(128);
     for y in cy..cy + 4 {
         for x in 0..4 {
@@ -84,7 +85,10 @@ fn weather_tick_cost() {
 fn shipped_recipe_and_legacy_defaults_are_identical() {
     use strata_native::{game_data::GamePack, weather_data::WeatherProfile};
     let pack = GamePack::load(None, None).unwrap();
-    assert_eq!(pack.world.weather, WeatherProfile::default());
+    let mut legacy = pack.world.weather.clone();
+    assert_eq!(legacy.rain.region, Some([2800, 4000]));
+    legacy.rain.region = None;
+    assert_eq!(legacy, WeatherProfile::default());
     let compiled = pack.world.weather.compile(|_| true).unwrap();
     for m in 0..=255 {
         assert_eq!(compiled.supports_drip(m), matches!(m, 1 | 2 | 6 | 10));

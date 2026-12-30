@@ -115,13 +115,39 @@ impl Basin {
         })
     }
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Hydrology {
     pub basins: Vec<Basin>,
     surface_lines: Vec<i32>,
     bins: Vec<Vec<usize>>,
 }
 impl Hydrology {
+    pub fn add_surface_basin(&mut self, surface: &mut [i32], center: i32, radius: i32, depth: i32) {
+        if self.surface_lines.is_empty() {
+            self.surface_lines.resize(WIDTH as usize, -1);
+        }
+        let left = (center - radius).max(0) as usize;
+        let right = (center + radius).min(WIDTH - 1) as usize;
+        let level = *surface[left..=right].iter().max().unwrap() + 2;
+        for x in left..=right {
+            let u = (x as f64 - center as f64) / radius as f64;
+            let envelope = (1.0 - u * u).max(0.0).powi(2);
+            surface[x] =
+                (surface[x] as f64 + (level + depth - surface[x]) as f64 * envelope).floor() as i32;
+            if surface[x] > level {
+                self.surface_lines[x] = level;
+            }
+        }
+    }
+    pub fn finish_surface(&mut self, surface: &mut [i32]) {
+        crate::engine::heightfield::limit_depressions(surface, 1);
+        for (x, l) in self.surface_lines.iter_mut().enumerate() {
+            if *l >= 0 && surface[x] <= *l {
+                *l = -1;
+            }
+        }
+    }
+
     pub fn build(seed: u32, p: LakeProfile, surface: &mut [i32], entrances: &[i32]) -> Self {
         if !p.enabled {
             return Self::default();

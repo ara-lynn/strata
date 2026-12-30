@@ -1,6 +1,6 @@
 //! Generated water bodies: immutable recipe, actual GPU water and visual captures.
 use crate::{capture, renderer::Renderer};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use strata_native::{
     physics::Physics,
     reactive_liquids::LAVA,
@@ -25,9 +25,23 @@ pub fn run() -> Result<()> {
         .iter()
         .find(|b| b.lava)
         .ok_or_else(|| anyhow::anyhow!("game recipe has no lava caverns"))?;
+    let p = strata_native::game_data::initial().world.landscape;
+    let mountain = [
+        p.mountain_lake_center,
+        t.hydrology
+            .surface_line(p.mountain_lake_center)
+            .context("no mountain lake")?,
+    ];
+    let marsh_x = p.swamp_region[0] + 80;
+    let marsh = [
+        marsh_x,
+        t.hydrology.surface_line(marsh_x).context("no marsh pool")?,
+    ];
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     for (name, center) in [
         ("surface", [340, line]),
+        ("mountain", mountain),
+        ("marsh", marsh),
         ("cavern", water.center),
         ("lava", lava.center),
     ] {
@@ -90,7 +104,8 @@ pub fn run() -> Result<()> {
                 "lava hint/material absent"
             );
         } else {
-            ensure!(initial > 1000 * 4096, "lake too small: {initial}");
+            let minimum = if name == "marsh" { 30 } else { 1000 };
+            ensure!(initial > minimum * 4096, "lake too small: {name} {initial}");
         }
         let image = capture::read_frame(&mut gpu, &mut s, [center[0] as f32, center[1] as f32])?;
         capture::write_ppm(&format!("/tmp/strata-lake-{name}.ppm"), 800, 600, &image)?;
@@ -123,7 +138,7 @@ pub fn bench() -> Result<()> {
         ("lava", lava.center),
         ("plain", [4096, 2000]),
     ] {
-        for (version, t) in [(4, &old), (5, &new)] {
+        for (version, t) in [(4, &old), (strata_native::terrain::GENERATOR_VERSION, &new)] {
             let mut times = vec![];
             let mut checksum = 0u64;
             for n in 0..33 {

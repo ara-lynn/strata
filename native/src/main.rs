@@ -46,6 +46,7 @@ mod insect_checks;
 mod insect_force_checks;
 mod kikimora_checks;
 mod lake_checks;
+mod landscape_checks;
 mod layer_checks;
 mod leaf_feedback;
 mod leaf_water_checks;
@@ -1484,6 +1485,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--algae-test") {
         return algae_checks::run();
+    }
+    if std::env::args().any(|a| a == "--landscape-test") {
+        return landscape_checks::run();
     }
     if std::env::args().any(|a| a == "--lakes-test") {
         return lake_checks::run();
