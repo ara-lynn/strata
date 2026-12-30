@@ -2,6 +2,7 @@ mod actor_checks;
 mod algae_checks;
 mod app_editor;
 mod app_storage;
+mod app_studio;
 mod appearance_checks;
 mod audit_checks;
 mod bloom;
@@ -15,6 +16,8 @@ mod content_checks;
 mod current_checks;
 mod editor_checks;
 mod editor_ui;
+#[path = "engine/ui_painter.rs"]
+mod egui_painter;
 mod environment;
 mod fallen_checks;
 mod far_checks;
@@ -62,11 +65,14 @@ mod skylight;
 mod snow_checks;
 mod snow_load_checks;
 mod spark_checks;
+mod studio_checks;
+mod studio_ui;
 mod surface;
 mod surface_checks;
 mod terrain_speck_checks;
 mod thermal_gameplay_checks;
 mod thermal_world_checks;
+mod ui_font;
 mod water;
 mod water_checks;
 mod water_column_checks;
@@ -173,6 +179,7 @@ struct App {
     project_root: Option<std::path::PathBuf>,
     status: String,
     editor: strata_native::editor::Editor,
+    studio: Option<studio_ui::Studio>,
     ui_frame: Option<editor_ui::Frame>,
     ui_drag: Option<editor_ui::Action>,
     pan: Option<([f64; 2], [f32; 2])>,
@@ -214,6 +221,7 @@ impl App {
             project_root: None,
             status: String::new(),
             editor: Default::default(),
+            studio: None,
             ui_frame: None,
             ui_drag: None,
             pan: None,
@@ -299,6 +307,22 @@ impl App {
     }
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
         if self.renderer.is_none() || self.occluded {
+            return;
+        }
+        if self.editor.enabled
+            && self.editor.paused
+            && !self.editor.waiting
+            && !self.storage_blocks_input()
+            && self.studio.as_ref().is_some_and(|s| {
+                matches!(s.mode, studio_ui::Mode::Material | studio_ui::Mode::Drawing)
+            })
+        {
+            self.editor_present();
+            if let Err(e) = self.renderer.as_mut().unwrap().present() {
+                self.error = Some(e.to_string());
+                event_loop.exit();
+            }
+            self.last = Instant::now();
             return;
         }
         if self.editor.waiting && !self.storage_blocks_input() {
@@ -403,6 +427,9 @@ impl ApplicationHandler for App {
         }
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.studio_event(&event) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => self.request_map_action(MapAction::Close),
             WindowEvent::Resized(size) => {
@@ -1391,6 +1418,9 @@ fn main() -> Result<()> {
         return object_checks::run();
     }
     let mut args = std::env::args_os();
+    if std::env::args().any(|a| a == "--studio-test") {
+        return studio_checks::run();
+    }
     if args.any(|arg| arg == "--editor-test") {
         let legacy = args
             .next()

@@ -585,7 +585,8 @@ if !tile_reference{break;}}}
     }
     if amount>0.025&&data.r==0u {
         let illumination=lamp(world,false);
-        color=mix(color,vec3<f32>(0.12,0.42,0.57)*illumination,smoothstep(0.025,0.75,amount)*0.72);
+        color=mix(color,catalog_water_tint*illumination,smoothstep(0.025,0.75,amount)*0.72);
+        if catalog_water_glow.w>0.0{emission+=display_to_linear(catalog_water_glow.rgb)*catalog_water_glow.w*clamp(amount,0.0,1.0);emit_radius=max(emit_radius,catalog_water_glow_radius);}
         if water_density(ip-vec2<i32>(0,1))<0.08&&amount>0.16 {
             color+=vec3<f32>(0.1,0.25,0.3)*illumination;
             let ripple=sin(world.x*0.17+p.player.w*2.3)*1.5+sin(world.x*0.41-p.player.w*1.8)*0.65+surface_wave_height(ip)*5.0;
@@ -676,7 +677,8 @@ if !tile_reference{break;}}}
     if gas.x>0.008&&data.r==0u&&!blocked&&!foreground_covers(in.pos.xy) {
         let heat=max(0.0,gas.y);let flame=smoothstep(0.045,0.5,heat);let grey=select(vec3<f32>(0.13,0.14,0.15),vec3<f32>(0.68,0.73,0.76),gas.y< -0.01);
         color=mix(color,grey*clamp(lamp(world,true),vec3<f32>(0.22),vec3<f32>(1.8)),clamp(gas.x*(1.0-flame)*0.62,0.0,0.8));
-        let firecolor=mix(vec3<f32>(1.0,0.16,0.015),vec3<f32>(1.0,0.92,0.55),smoothstep(0.25,1.0,heat));
+        let fire_gradient=smoothstep(0.25,1.0,heat);
+        let firecolor=select(mix(vec3<f32>(1.0,0.16,0.015),vec3<f32>(1.0,0.92,0.55),fire_gradient),mix(fire_glow.rgb*0.35,mix(fire_glow.rgb,vec3<f32>(1),0.5),fire_gradient),any(abs(fire_glow.rgb-vec3<f32>(1))>vec3<f32>(0.001)));
         let visible_flame=flame*min(1.0,gas.x*1.8);
         color=mix(color,firecolor,visible_flame);
         emission+=display_to_linear(firecolor*fire_glow.rgb)*visible_flame*fire_glow.w;emit_radius=max(emit_radius,fire_glow_radius);

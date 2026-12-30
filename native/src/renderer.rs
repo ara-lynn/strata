@@ -79,6 +79,9 @@ pub struct Renderer {
     pub(crate) disable_water_refraction: bool,
     pub ui: crate::editor_ui::UiRenderer,
     pub ui_visible: bool,
+    pub editor_gui: Option<crate::egui_painter::Painter>,
+    pub modern_ui_active: bool,
+    pub editor_scene_visible: bool,
     pub editor_light: bool,
     pub reference_objects: bool,
     pub reference_shading: bool,
@@ -721,6 +724,9 @@ impl Renderer {
             gpu_grain_offset: 0,
             ui,
             ui_visible: false,
+            editor_gui: None,
+            modern_ui_active: false,
+            editor_scene_visible: true,
             editor_light: false,
             reference_objects: false,
             reference_shading: false,
@@ -803,6 +809,11 @@ impl Renderer {
                 rect[3],
             ]),
         );
+    }
+    pub fn set_editor_viewport(&self, rect: [f32; 4], scale: f32) {
+        self.set_viewport(rect);
+        self.queue
+            .write_buffer(&self.output_size, 12, bytemuck::bytes_of(&scale));
     }
     pub fn reset_world(&mut self, tick: u64) {
         self.slots.clear();
@@ -1589,6 +1600,32 @@ impl Renderer {
     }
     pub fn draw(&mut self, target: &wgpu::TextureView) -> wgpu::CommandBuffer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if self.modern_ui_active && !self.editor_scene_visible {
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("editor resource workspace"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.04,
+                                g: 0.055,
+                                b: 0.075,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
+            if let Some(gui) = &self.editor_gui {
+                gui.draw(&mut encoder, target);
+            }
+            return encoder.finish();
+        }
         if let Some(grains) = &mut self.environment.grains {
             grains.pack(
                 &self.device,
@@ -1665,7 +1702,13 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         if self.ui_visible {
-            self.ui.draw(&mut encoder, target);
+            if self.modern_ui_active {
+                if let Some(gui) = &self.editor_gui {
+                    gui.draw(&mut encoder, target);
+                }
+            } else {
+                self.ui.draw(&mut encoder, target);
+            }
         }
         encoder.finish()
     }

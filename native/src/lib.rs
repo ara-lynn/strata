@@ -39,6 +39,7 @@ mod rock_art;
 pub mod debris_store;
 
 pub mod editor;
+pub mod editor_assets;
 
 pub mod body_cache;
 

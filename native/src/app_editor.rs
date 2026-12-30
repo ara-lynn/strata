@@ -15,6 +15,11 @@ use winit::{
 };
 impl App {
     pub(super) fn layout(&self) -> Layout {
+        if self.editor.enabled
+            && let Some(layout) = self.studio.as_ref().and_then(|s| s.layout.clone())
+        {
+            return layout;
+        }
         let r = self.renderer.as_ref().unwrap();
         Layout::new(
             [r.config.width, r.config.height],
@@ -78,6 +83,9 @@ impl App {
             self.editor.enabled = true;
             self.editor.paused = true;
             self.water_wait();
+            if self.window.is_some() {
+                self.enable_studio();
+            }
         }
         self.accumulator = 0.0;
     }
@@ -362,7 +370,7 @@ impl App {
             self.editor.object_dirty = true;
         }
     }
-    fn sync_inspector(&mut self) {
+    pub(super) fn sync_inspector(&mut self) {
         if let Some(id) = self.editor.selected
             && let Some(p) = self.sim.physics.props.iter().find(|p| p.id == id)
         {
@@ -426,13 +434,16 @@ impl App {
                 }
                 return true;
             }
-            if !layout.viewport.contains(mouse) {
+            if !layout.viewport.contains(mouse) || !layout.area.contains(mouse) {
                 return true;
             }
             if self.editor.enabled {
                 self.commit_seed();
                 if layout.viewport.contains(mouse) && self.editor.paused && !self.editor.waiting {
                     let point = layout.world(mouse, self.sim.camera);
+                    if self.studio_place(point) {
+                        return true;
+                    }
                     if self.editor.tab != 2 {
                         self.editor.begin(&mut self.sim, point);
                     }
@@ -479,12 +490,17 @@ impl App {
             && self.editor.dragging
             && !self.editor.waiting
             && self.layout().viewport.contains(mouse)
+            && self.layout().area.contains(mouse)
         {
             let point = self.layout().world(mouse, self.sim.camera);
             self.editor.drag(&mut self.sim, point);
         }
     }
     pub(super) fn editor_wheel(&mut self, delta: MouseScrollDelta) -> bool {
+        if self.editor.enabled && self.studio.is_some() {
+            self.studio_zoom(delta);
+            return true;
+        }
         if self.storage_blocks_input() {
             return true;
         }
@@ -599,7 +615,7 @@ impl App {
         }
         true
     }
-    fn clamp_editor_camera(&mut self) {
+    pub(super) fn clamp_editor_camera(&mut self) {
         self.sim.camera[0] = self.sim.camera[0].clamp(0.0, (WIDTH - 400) as f32);
         self.sim.camera[1] = self.sim.camera[1].clamp(0.0, (HEIGHT - 300) as f32);
     }
@@ -704,6 +720,14 @@ impl App {
         self.editor_region = Some(key);
     }
     pub(super) fn editor_present(&mut self) {
+        if self.editor.enabled && self.studio.is_some() {
+            self.studio_present();
+            return;
+        }
+        if let Some(r) = &mut self.renderer {
+            r.modern_ui_active = false;
+            r.editor_scene_visible = true;
+        }
         let layout = self.layout();
         let mouse = self.mouse_logical();
         let map_name = self.map_name();

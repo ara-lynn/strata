@@ -105,6 +105,7 @@ pub struct Hit {
     pub rect: Rect,
     pub action: Action,
 }
+#[derive(Clone)]
 pub struct Layout {
     pub width: f32,
     pub height: f32,
@@ -1255,23 +1256,7 @@ pub struct UiRenderer {
 }
 impl UiRenderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let font = [
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-            "C:/Windows/Fonts/arial.ttf",
-        ]
-        .iter()
-        .find_map(|path| {
-            std::fs::read(path)
-                .ok()
-                .and_then(|bytes| FontArc::try_from_vec(bytes).ok())
-        })
-        .unwrap_or_else(|| {
-            FontArc::try_from_slice(include_bytes!("../../engine-data/ui/Cantarell-Regular.ttf"))
-                .expect("bundled fallback font")
-        });
+        let font = FontArc::try_from_slice(crate::ui_font::bytes()).expect("desktop UI font");
         let font_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("native DPI font atlas"),
             size: wgpu::Extent3d {

@@ -40,6 +40,8 @@ impl Asset {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObjectSpec {
     #[serde(default)]
+    pub custom_raster: bool,
+    #[serde(default)]
     pub glow: crate::glow::Glow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
@@ -60,6 +62,7 @@ impl Default for ObjectSpec {
     fn default() -> Self {
         let preset = crate::catalog::get().preset(Asset::Boulder, None);
         Self {
+            custom_raster: false,
             glow: preset.glow,
             preset_id: None,
             physics_enabled: preset.physics_enabled,
@@ -239,6 +242,10 @@ struct ObjectState {
 }
 #[derive(Clone)]
 enum Edit {
+    Actor {
+        before: Option<Box<crate::kikimora::Enemy>>,
+        after: Option<Box<crate::kikimora::Enemy>>,
+    },
     Fog {
         before: crate::fog::FogSettings,
         after: crate::fog::FogSettings,
@@ -330,6 +337,129 @@ impl Default for Editor {
     }
 }
 impl Editor {
+    pub fn place_actor(
+        &mut self,
+        s: &mut Simulation,
+        kind: crate::kikimora::Kind,
+        point: [f32; 2],
+    ) -> Option<u32> {
+        let id = s.enemies.spawn_kind(kind, point)?;
+        let entity = s.enemies.entities.iter().find(|e| e.id == id)?.clone();
+        self.push(Edit::Actor {
+            before: None,
+            after: Some(Box::new(entity)),
+        });
+        Some(id)
+    }
+    pub fn edit_actor(
+        &mut self,
+        s: &mut Simulation,
+        id: u32,
+        next: Option<crate::kikimora::Enemy>,
+    ) -> bool {
+        let Some(before) = s.enemies.entities.iter().find(|e| e.id == id).cloned() else {
+            return false;
+        };
+        if !s.enemies.edit_entity(id, next.clone(), &mut s.physics) {
+            return false;
+        }
+        self.push(Edit::Actor {
+            before: Some(Box::new(before)),
+            after: next.map(Box::new),
+        });
+        true
+    }
+    pub fn place_raster(
+        &mut self,
+        s: &mut Simulation,
+        raster: Raster,
+        physics: bool,
+        destructible: bool,
+        plane: i8,
+    ) -> Option<u32> {
+        let size = [raster.width as u32, raster.height as u32];
+        let id = s.physics.make_outcrop(
+            raster,
+            match plane {
+                -1 => RockPlane::Background,
+                1 => RockPlane::Foreground,
+                _ => RockPlane::Actor,
+            },
+            !physics,
+        )?;
+        s.physics.configure_behavior(id, physics, destructible);
+        s.map_metadata.objects.insert(
+            id,
+            ObjectSpec {
+                custom_raster: true,
+                width: size[0],
+                height: size[1],
+                plane,
+                physics_enabled: physics,
+                destructible,
+                ..Default::default()
+            },
+        );
+        let after = Self::state(s, id).map(Box::new);
+        self.push(Edit::Object {
+            before: None,
+            after,
+        });
+        self.selected = Some(id);
+        Some(id)
+    }
+    pub fn replace_raster(
+        &mut self,
+        s: &mut Simulation,
+        raster: Raster,
+        physics: bool,
+        destructible: bool,
+        plane: i8,
+    ) -> bool {
+        let Some(id) = self.selected else {
+            return false;
+        };
+        let Some(before) = Self::state(s, id) else {
+            return false;
+        };
+        let size = [raster.width as u32, raster.height as u32];
+        Self::remove(s, id);
+        let next = s.physics.make_outcrop(
+            raster,
+            match plane {
+                -1 => RockPlane::Background,
+                1 => RockPlane::Foreground,
+                _ => RockPlane::Actor,
+            },
+            !physics,
+        );
+        if let Some(next) = next {
+            s.physics.configure_behavior(next, physics, destructible);
+            s.map_metadata.objects.insert(
+                next,
+                ObjectSpec {
+                    custom_raster: true,
+                    width: size[0],
+                    height: size[1],
+                    plane,
+                    physics_enabled: physics,
+                    destructible,
+                    ..Default::default()
+                },
+            );
+            let after = Self::state(s, next).map(Box::new);
+            self.selected = Some(next);
+            self.push(Edit::Object {
+                before: Some(Box::new(before)),
+                after,
+            });
+            true
+        } else {
+            Self::restore(s, &before);
+            self.selected = Some(id);
+            false
+        }
+    }
     pub fn clear_history(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -367,6 +497,7 @@ impl Editor {
     }
     pub fn choose_preset(&mut self, preset: &crate::catalog::ObjectPreset) {
         self.spec = ObjectSpec {
+            custom_raster: false,
             glow: preset.glow,
             preset_id: Some(preset.id.clone()),
             asset: preset.generator,
@@ -839,6 +970,37 @@ impl Editor {
         let Some(before) = Self::state(s, id) else {
             return;
         };
+        if before.spec.as_ref().is_some_and(|spec| spec.custom_raster) {
+            let mut next = before.clone();
+            next.prop.physics_enabled = self.spec.physics_enabled;
+            next.prop.destructible = self.spec.destructible;
+            next.prop.passable = self.spec.plane != 0;
+            next.prop.foreground = self.spec.plane > 0;
+            next.prop.glow = Some(self.spec.glow);
+            let mut spec = self.spec.clone();
+            spec.custom_raster = true;
+            spec.width = before.prop.size[0] as u32;
+            spec.height = before.prop.size[1] as u32;
+            next.spec = Some(spec.clone());
+            self.spec = spec;
+            if s.physics.check_restore(&next.prop, Some(id)).is_err() {
+                return;
+            }
+            Self::remove(s, id);
+            if Self::restore(s, &next) {
+                s.physics
+                    .configure_behavior(id, self.spec.physics_enabled, self.spec.destructible);
+                let after = Self::state(s, id).map(Box::new);
+                self.push(Edit::Object {
+                    before: Some(Box::new(before)),
+                    after,
+                });
+                self.object_dirty = false;
+            } else {
+                Self::restore(s, &before);
+            }
+            return;
+        }
         let point = before.root.as_ref().map_or(
             [
                 before.prop.position[0] as i32,
@@ -906,6 +1068,16 @@ impl Editor {
     }
     fn playback(&mut self, s: &mut Simulation, edit: &Edit, forward: bool) -> bool {
         match edit {
+            Edit::Actor { before, after } => {
+                let next = if forward { after } else { before };
+                let id = before.as_ref().or(after.as_ref()).unwrap().id;
+                if !s
+                    .enemies
+                    .edit_entity(id, next.as_deref().cloned(), &mut s.physics)
+                {
+                    return false;
+                }
+            }
             Edit::Fog { before, after } => {
                 s.map_metadata.fog = if forward { after } else { before }.clone();
             }

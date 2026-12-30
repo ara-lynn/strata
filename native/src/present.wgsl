@@ -45,7 +45,7 @@ fn air_warp(pixel:vec2<f32>)->vec2<f32> {
     return vec4<f32>(uv*vec2<f32>(2,-2)+vec2<f32>(-1,1),0,1);
 }
 @fragment fn fragment(@builtin(position) pos:vec4<f32>)->@location(0) vec4<f32> {
-    let scale=max(1.0,floor(min(p.viewport.z/400.0,p.viewport.w/300.0)));
+    let scale=select(max(1.0,floor(min(p.viewport.z/400.0,p.viewport.w/300.0))),max(0.01,p.size.w),p.size.w>0.0);
     let offset=p.viewport.xy+floor((p.viewport.zw-vec2<f32>(400,300)*scale)*0.5);
     let pixel=vec2<i32>(floor((pos.xy-offset)/scale));
     if any(pixel<vec2<i32>(0))||any(pixel>=vec2<i32>(400,300)){return vec4<f32>(0.001,0.002,0.003,1);}

@@ -289,6 +289,35 @@ pub struct Kikimoras {
     impacts: Vec<([f32; 2], [f32; 2], Kind)>,
 }
 impl Kikimoras {
+    /// Editor transaction: persistent identity survives undo; transient Rapier
+    /// bodies are removed and rebuilt by normal activation on the next test tick.
+    pub fn edit_entity(&mut self, id: u32, next: Option<Enemy>, physics: &mut Physics) -> bool {
+        if next.as_ref().is_some_and(|e| {
+            e.id != id
+                || !e.position.into_iter().chain(e.velocity).all(f32::is_finite)
+                || !e.health.is_finite()
+        }) || (next.is_some()
+            && !self.entities.iter().any(|e| e.id == id)
+            && self.entities.len() >= MAX_ACTORS)
+        {
+            return false;
+        }
+        self.active.retain(|a| {
+            if a.id == id {
+                physics.scene.remove_body(a.body);
+                false
+            } else {
+                true
+            }
+        });
+        self.exposure.remove(&id);
+        self.entities.retain(|e| e.id != id);
+        if let Some(next) = next {
+            self.next_id = self.next_id.max(id);
+            self.entities.push(next);
+        }
+        true
+    }
     pub fn clear_runtime(&mut self) {
         self.prop_impacts = Default::default();
         self.active.clear();

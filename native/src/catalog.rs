@@ -19,6 +19,8 @@ fn default_friction() -> f32 {
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_color: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particle_flutter: Option<crate::particle_flutter_data::Definition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particle_blast_response: Option<f32>,
@@ -297,6 +299,10 @@ impl Catalog {
         // Keys also form part of the save-format contract; reordering JSON is safe.
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
+            ensure!(
+                d.water_color.is_none() || d.id == 255,
+                "water color belongs to water profile"
+            );
             particle_flutter[d.id as usize] = d
                 .particle_flutter
                 .unwrap_or_else(|| crate::particle_flutter_data::legacy(d.id))
@@ -648,6 +654,11 @@ impl Catalog {
     }
     /// Shader constants are compiled once, preserving constant-folding in hot pixel code.
     pub fn shader_constants(&self) -> String {
+        let water_tint = self
+            .definition(255)
+            .water_color
+            .map(|c| c.map(|v| v as f32 / 255.0))
+            .unwrap_or([0.12, 0.42, 0.57]);
         let mut out =
             String::from("const catalog_visual:array<vec4<f32>,22> = array<vec4<f32>,22>(\n");
         for id in 0..22 {
@@ -703,6 +714,13 @@ impl Catalog {
             c[0], c[1], c[2], c[3], g.radius
         ));
         out.push_str(&crate::game_data::shader_constants());
+        out.push_str(&format!(
+            "const catalog_water_tint=vec3<f32>({:?},{:?},{:?});\n",
+            water_tint[0], water_tint[1], water_tint[2]
+        ));
+        let water_glow = self.definition(255).glow;
+        let g = water_glow.gpu();
+        out.push_str(&format!("const catalog_water_glow=vec4<f32>({:?},{:?},{:?},{:?});\nconst catalog_water_glow_radius:f32={:?};\n",g[0],g[1],g[2],g[3],water_glow.radius));
         out
     }
 }

@@ -198,6 +198,19 @@ impl App {
     }
 
     pub(super) fn request_map_action(&mut self, action: MapAction) {
+        if let Some(studio) = &mut self.studio
+            && studio.resources_dirty()
+        {
+            studio.pending_map = Some(action);
+            if !self.editor.enabled {
+                self.editor_saved_free = self.sim.free_camera;
+                self.editor.enabled = true;
+                self.editor.paused = true;
+                self.sim.free_camera = true;
+                self.input = Default::default();
+            }
+            return;
+        }
         match &self.map_request {
             Some(MapRequest::Confirm(_) | MapRequest::Exit) => return,
             Some(MapRequest::AfterStorage(waiting))
@@ -392,10 +405,25 @@ impl App {
         self.seed_input = None;
         self.preview_pending = false;
         let enabled = self.editor.enabled;
+        let spec = self.editor.spec.clone();
         let revision = self.editor.revision + 1;
         self.editor = Default::default();
         self.editor.enabled = enabled;
         self.editor.revision = revision;
+        if let Some(studio) = &mut self.studio {
+            self.editor.spec = spec;
+            studio.selected_actor = None;
+            self.editor.tool = if studio.mode == crate::studio_ui::Mode::Terrain {
+                strata_native::editor::MapTool::Brush
+            } else {
+                strata_native::editor::MapTool::Place
+            };
+            self.editor.tab = if studio.mode == crate::studio_ui::Mode::Terrain {
+                0
+            } else {
+                1
+            };
+        }
         self.editor_saved_free = self.sim.free_camera;
         if enabled {
             self.sim.free_camera = true;

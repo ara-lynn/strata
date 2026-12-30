@@ -1,0 +1,1621 @@
+//! Native egui editor shell; all map operations use the existing transaction model.
+use crate::{
+    App,
+    app_storage::{DraftChoice, MapAction, MapRequest},
+    editor_ui::{Action, Layout, Rect},
+};
+use egui::{Color32, Panel, Ui};
+use std::path::PathBuf;
+use strata_native::{
+    editor::{Asset, MapTool},
+    editor_assets::{self, MaterialVariant, ObjectAsset},
+    kikimora::Kind,
+};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    Scene,
+    Terrain,
+    Decoration,
+    Material,
+    Drawing,
+}
+impl Mode {
+    pub const ALL: [Self; 5] = [
+        Self::Scene,
+        Self::Terrain,
+        Self::Decoration,
+        Self::Material,
+        Self::Drawing,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Scene => "Игровые объекты",
+            Self::Terrain => "Ландшафт",
+            Self::Decoration => "Декорации",
+            Self::Material => "Материалы",
+            Self::Drawing => "Рисование объектов",
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Pen {
+    Pencil,
+    Eraser,
+    Fill,
+}
+pub struct Studio {
+    pub context: egui::Context,
+    pub input: Option<egui_winit::State>,
+    pub layout: Option<Layout>,
+    pub mode: Mode,
+    pub zoom: f32,
+    pub actor: Option<Kind>,
+    pub custom: Option<usize>,
+    pub selected_actor: Option<u32>,
+    pub pending_map: Option<MapAction>,
+    root: Option<PathBuf>,
+    pub objects: Vec<ObjectAsset>,
+    materials: Vec<MaterialVariant>,
+    pub drawing: ObjectAsset,
+    material: MaterialVariant,
+    pen: Pen,
+    color: [u8; 3],
+    pixel_material: u8,
+    pub drawing_dirty: bool,
+    pub material_dirty: bool,
+    texture: Option<egui::TextureHandle>,
+    texture_dirty: bool,
+    material_texture: Option<([u8; 3], egui::TextureHandle)>,
+    undo: Vec<ObjectAsset>,
+    redo: Vec<ObjectAsset>,
+    stroke: bool,
+    last_pixel: Option<[usize; 2]>,
+    pub area: egui::Rect,
+    pub canvas_rect: egui::Rect,
+    pub scene_hovered: bool,
+    message: String,
+    search: String,
+    save_object_requested: bool,
+    save_material_requested: bool,
+    place_object_requested: bool,
+}
+impl Studio {
+    pub fn new(window: Option<&winit::window::Window>, root: Option<PathBuf>) -> Self {
+        let context = egui::Context::default();
+        context.set_visuals(egui::Visuals::dark());
+        context.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(1).unwrap());
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "Cantarell".into(),
+            std::sync::Arc::new(egui::FontData::from_static(crate::ui_font::bytes())),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "Cantarell".into());
+        context.set_fonts(fonts);
+        context.all_styles_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(8.0, 7.0);
+            s.spacing.button_padding = egui::vec2(10.0, 6.0);
+            s.visuals.selection.bg_fill = Color32::from_rgb(31, 111, 101);
+            s.visuals.panel_fill = Color32::from_rgb(25, 31, 40);
+        });
+        let input = window.map(|w| {
+            egui_winit::State::new(
+                context.clone(),
+                egui::ViewportId::ROOT,
+                w,
+                Some(w.scale_factor() as f32),
+                w.theme(),
+                None,
+            )
+        });
+        let material = MaterialVariant {
+            version: 1,
+            flame: false,
+            id: "new_material".into(),
+            definition: strata_native::catalog::get().definition(2).clone(),
+        };
+        let mut state = Self {
+            context,
+            input,
+            layout: None,
+            mode: Mode::Terrain,
+            zoom: 1.0,
+            actor: None,
+            custom: None,
+            selected_actor: None,
+            pending_map: None,
+            root,
+            objects: Vec::new(),
+            materials: Vec::new(),
+            drawing: Default::default(),
+            material,
+            pen: Pen::Pencil,
+            color: [139, 99, 63],
+            pixel_material: 8,
+            drawing_dirty: false,
+            material_dirty: false,
+            texture: None,
+            texture_dirty: true,
+            material_texture: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stroke: false,
+            last_pixel: None,
+            area: egui::Rect::NOTHING,
+            canvas_rect: egui::Rect::NOTHING,
+            scene_hovered: false,
+            message: String::new(),
+            search: String::new(),
+            save_object_requested: false,
+            save_material_requested: false,
+            place_object_requested: false,
+        };
+        state.reload();
+        state
+    }
+    pub fn resources_dirty(&self) -> bool {
+        self.drawing_dirty || self.material_dirty
+    }
+    fn reload(&mut self) {
+        self.objects.clear();
+        self.materials.clear();
+        if let Some(root) = &self.root {
+            for path in editor_assets::files(root, "objects") {
+                match editor_assets::read_json::<ObjectAsset>(&path).and_then(|v| {
+                    v.validate()?;
+                    Ok(v)
+                }) {
+                    Ok(v) => self.objects.push(v),
+                    Err(e) => self.message = format!("{}: {e}", path.display()),
+                }
+            }
+            for path in editor_assets::files(root, "materials") {
+                match editor_assets::read_json::<MaterialVariant>(&path) {
+                    Ok(v) => self.materials.push(v),
+                    Err(e) => self.message = format!("{}: {e}", path.display()),
+                }
+            }
+        }
+    }
+    fn save_object(&mut self) -> bool {
+        let result = self
+            .root
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Выберите проект"))
+            .and_then(|root| self.drawing.save(root));
+        match result {
+            Ok(()) => {
+                self.drawing_dirty = false;
+                if let Some(index) = self.objects.iter().position(|o| o.id == self.drawing.id) {
+                    self.objects[index] = self.drawing.clone();
+                } else {
+                    self.objects.push(self.drawing.clone());
+                }
+                self.message = "Объект сохранён в общей библиотеке проекта".into();
+                true
+            }
+            Err(e) => {
+                self.message = format!("Ошибка записи объекта: {e:#}");
+                false
+            }
+        }
+    }
+    fn save_material(&mut self) -> bool {
+        let result = self
+            .root
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Выберите проект"))
+            .and_then(|root| self.material.save(root));
+        match result {
+            Ok(()) => {
+                self.material_dirty = false;
+                if let Some(index) = self.materials.iter().position(|m| m.id == self.material.id) {
+                    self.materials[index] = self.material.clone();
+                } else {
+                    self.materials.push(self.material.clone());
+                }
+                self.message = "Вариант материала сохранён в библиотеке".into();
+                true
+            }
+            Err(e) => {
+                self.message = format!("Ошибка материала: {e:#}");
+                false
+            }
+        }
+    }
+    pub fn change_mode(&mut self, mode: Mode, app: &mut App) {
+        if mode == self.mode {
+            return;
+        }
+        app.editor.end(&mut app.sim);
+        app.input = Default::default();
+        app.pan = None;
+        app.ui_drag = None;
+        self.mode = mode;
+        self.actor = None;
+        self.custom = None;
+        self.selected_actor = None;
+        if let Some(generator) = match mode {
+            Mode::Scene => Some(Asset::Crate),
+            Mode::Decoration => Some(Asset::Tree),
+            _ => None,
+        } {
+            if let Some(preset) = strata_native::catalog::get()
+                .presets
+                .iter()
+                .find(|p| p.generator == generator)
+            {
+                app.editor.choose_preset(preset);
+                app.editor.selected = None;
+            }
+        }
+        app.editor.tool = if mode == Mode::Terrain {
+            MapTool::Brush
+        } else {
+            MapTool::Place
+        };
+        app.editor.tab = if mode == Mode::Terrain { 0 } else { 1 };
+    }
+    pub fn frame(
+        &mut self,
+        app: &mut App,
+        mut raw: egui::RawInput,
+    ) -> (Vec<Action>, Option<MapAction>) {
+        let r = app.renderer.as_ref().unwrap();
+        let size = [r.config.width, r.config.height];
+        let dpi = app.window.as_ref().map_or_else(
+            || self.context.pixels_per_point(),
+            |w| w.scale_factor() as f32,
+        );
+        raw.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(size[0] as f32 / dpi, size[1] as f32 / dpi),
+        ));
+        let ctx = self.context.clone();
+        let mut actions = Vec::new();
+        let mut map_action = None;
+        let old_layout = self.layout.as_ref().map(|l| (l.viewport, l.scale));
+        let old_zoom = self.zoom;
+        let blocked = app.storage_blocks_input() || self.pending_map.is_some();
+        let editable = app.editor.paused && !app.editor.waiting && !blocked;
+        let output = ctx.run_ui(raw, |root| {
+            if !blocked {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+                    match self.mode {
+                        Mode::Drawing => {
+                            self.save_object_requested = true;
+                        }
+                        Mode::Material => {
+                            self.save_material_requested = true;
+                        }
+                        _ => actions.push(Action::Save),
+                    }
+                }
+                if ctx.input_mut(|i| {
+                    i.consume_key(
+                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                        egui::Key::S,
+                    )
+                }) {
+                    if matches!(self.mode, Mode::Drawing | Mode::Material) {
+                        self.message = "Для копии ресурса задайте новый ID и сохраните его".into();
+                    } else {
+                        actions.push(Action::SaveAs);
+                    }
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
+                    actions.push(Action::OpenFile);
+                }
+                if !ctx.egui_wants_keyboard_input()
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+                {
+                    if self.mode == Mode::Drawing {
+                        if let Some(old) = self.undo.pop() {
+                            self.redo.push(self.drawing.clone());
+                            self.drawing = old;
+                            self.touch();
+                        }
+                    } else {
+                        actions.push(Action::Undo);
+                    }
+                }
+                if !ctx.egui_wants_keyboard_input()
+                    && ctx.input_mut(|i| {
+                        i.consume_key(
+                            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                            egui::Key::Z,
+                        )
+                    })
+                {
+                    if self.mode == Mode::Drawing {
+                        if let Some(next) = self.redo.pop() {
+                            self.undo.push(self.drawing.clone());
+                            self.drawing = next;
+                            self.touch();
+                        }
+                    } else {
+                        actions.push(Action::Redo);
+                    }
+                }
+            }
+            Panel::top("studio_header")
+                .resizable(false)
+                .show(root, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.heading("STRATA Editor");
+                        ui.separator();
+                        for (label, action, enabled) in [
+                            ("Открыть карту", Action::OpenFile, !blocked),
+                            (
+                                match self.mode {
+                                    Mode::Drawing => "Сохранить объект",
+                                    Mode::Material => "Сохранить материал",
+                                    _ => "Сохранить карту",
+                                },
+                                Action::Save,
+                                editable,
+                            ),
+                            (
+                                "Карта как…",
+                                Action::SaveAs,
+                                editable && !matches!(self.mode, Mode::Drawing | Mode::Material),
+                            ),
+                            ("Отменить", Action::Undo, editable && app.editor.can_undo()),
+                            ("Повторить", Action::Redo, editable && app.editor.can_redo()),
+                            (
+                                if app.editor.paused {
+                                    "Тест"
+                                } else {
+                                    "Стоп"
+                                },
+                                Action::Run,
+                                !blocked
+                                    && !app.editor.waiting
+                                    && !matches!(self.mode, Mode::Drawing | Mode::Material),
+                            ),
+                        ] {
+                            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                if action == Action::Save {
+                                    match self.mode {
+                                        Mode::Drawing => {
+                                            self.save_object_requested = true;
+                                        }
+                                        Mode::Material => {
+                                            self.save_material_requested = true;
+                                        }
+                                        _ => actions.push(action),
+                                    }
+                                } else {
+                                    actions.push(action);
+                                }
+                            }
+                        }
+                        ui.label(if app.editor.has_unsaved_changes() {
+                            format!("{} *", app.map_name())
+                        } else {
+                            app.map_name().into_owned()
+                        });
+                    });
+                    ui.add_enabled_ui(editable, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for mode in Mode::ALL {
+                                if ui
+                                    .selectable_label(self.mode == mode, mode.name())
+                                    .clicked()
+                                {
+                                    self.change_mode(mode, app);
+                                }
+                            }
+                        });
+                    });
+                });
+            Panel::bottom("studio_status")
+                .resizable(false)
+                .show(root, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(if self.message.is_empty() {
+                            &app.status
+                        } else {
+                            &self.message
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(format!("Масштаб {:.0}%", self.zoom * 100.0));
+                        });
+                    });
+                });
+            Panel::left("studio_tools")
+                .default_size(220.0)
+                .min_size(180.0)
+                .max_size(350.0)
+                .resizable(true)
+                .show(root, |ui| {
+                    ui.heading(self.mode.name());
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("tools_scroll")
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(editable, |ui| self.tools(ui, app, &mut actions));
+                        });
+                });
+            Panel::right("studio_inspector")
+                .default_size(280.0)
+                .min_size(220.0)
+                .max_size(400.0)
+                .resizable(true)
+                .show(root, |ui| {
+                    ui.heading("Свойства");
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("inspector_scroll")
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(editable, |ui| self.inspector(ui, app, &mut actions));
+                        });
+                });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(root, |ui| {
+                    if self.mode == Mode::Drawing {
+                        ui.add_enabled_ui(editable, |ui| self.canvas(ui));
+                    } else if self.mode == Mode::Material {
+                        self.material_preview(ui);
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.label("Вьюпорт");
+                            ui.add(
+                                egui::Slider::new(&mut self.zoom, 0.5..=8.0)
+                                    .logarithmic(true)
+                                    .show_value(false),
+                            );
+                            for (label, value) in
+                                [("50%", 0.5), ("100%", 1.0), ("200%", 2.0), ("400%", 4.0)]
+                            {
+                                if ui.small_button(label).clicked() {
+                                    self.zoom = value;
+                                }
+                            }
+                            if ui.small_button("К игроку").clicked() {
+                                actions.push(Action::ToPlayer);
+                            }
+                        });
+                        self.area = ui.available_rect_before_wrap();
+                        self.scene_hovered = self.area.contains(
+                            ui.input(|i| i.pointer.hover_pos())
+                                .unwrap_or(egui::pos2(-1.0, -1.0)),
+                        );
+                        ui.allocate_rect(self.area, egui::Sense::hover());
+                        let layout = viewport_layout(size, dpi, self.area, self.zoom);
+                        let image = egui::Rect::from_min_size(
+                            egui::pos2(layout.viewport.x, layout.viewport.y),
+                            egui::vec2(layout.viewport.w, layout.viewport.h),
+                        );
+                        // Mask the letterbox with UI geometry; the scene is drawn directly on the same GPU target.
+                        let painter = ui.painter().with_clip_rect(self.area);
+                        for region in [
+                            egui::Rect::from_min_max(
+                                self.area.min,
+                                egui::pos2(self.area.max.x, image.min.y.max(self.area.min.y)),
+                            ),
+                            egui::Rect::from_min_max(
+                                egui::pos2(self.area.min.x, image.max.y.min(self.area.max.y)),
+                                self.area.max,
+                            ),
+                            egui::Rect::from_min_max(
+                                self.area.min,
+                                egui::pos2(image.min.x.max(self.area.min.x), self.area.max.y),
+                            ),
+                            egui::Rect::from_min_max(
+                                egui::pos2(image.max.x.min(self.area.max.x), self.area.min.y),
+                                self.area.max,
+                            ),
+                        ] {
+                            if region.is_positive() {
+                                painter.rect_filled(region, 0, Color32::from_rgb(10, 14, 20));
+                            }
+                        }
+                        painter.rect_stroke(
+                            self.area.shrink(0.5),
+                            0,
+                            egui::Stroke::new(1.0, Color32::from_rgb(60, 71, 84)),
+                            egui::StrokeKind::Inside,
+                        );
+                        if app.editor.grid {
+                            let scale = layout.scale;
+                            let camera = strata_native::camera::origin(app.sim.camera);
+                            let color = Color32::from_white_alpha(24);
+                            for n in 0..=50 {
+                                let x = layout.viewport.x
+                                    + (n as f32 * 8.0 - camera[0].rem_euclid(8.0)) * scale;
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(x, self.area.min.y),
+                                        egui::pos2(x, self.area.max.y),
+                                    ],
+                                    egui::Stroke::new(1.0, color),
+                                );
+                            }
+                            for n in 0..=38 {
+                                let y = layout.viewport.y
+                                    + (n as f32 * 8.0 - camera[1].rem_euclid(8.0)) * scale;
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(self.area.min.x, y),
+                                        egui::pos2(self.area.max.x, y),
+                                    ],
+                                    egui::Stroke::new(1.0, color),
+                                );
+                            }
+                        }
+                        if let Some(p) = ui
+                            .input(|i| i.pointer.hover_pos())
+                            .filter(|p| self.area.contains(*p))
+                        {
+                            if self.mode == Mode::Terrain {
+                                painter.circle_stroke(
+                                    p,
+                                    app.editor.radius as f32 * layout.scale,
+                                    egui::Stroke::new(1.0, Color32::from_rgb(105, 215, 189)),
+                                );
+                            }
+                        }
+                        self.layout = Some(layout);
+                    }
+                });
+            if let Some(MapRequest::Confirm(_)) = &app.map_request {
+                egui::Window::new("Несохранённая карта")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                    .show(&ctx, |ui| {
+                        ui.label("Сохранить изменения карты перед продолжением?");
+                        ui.horizontal(|ui| {
+                            for (label, choice) in [
+                                ("Сохранить", DraftChoice::Save),
+                                ("Не сохранять", DraftChoice::Discard),
+                                ("Отмена", DraftChoice::Cancel),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    actions.push(Action::Draft(choice));
+                                }
+                            }
+                        });
+                    });
+            }
+            if self.pending_map.is_some() {
+                egui::Window::new("Несохранённые ресурсы")
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                    .show(&ctx, |ui| {
+                        ui.label("Сохранить черновики материалов и объектов?");
+                        ui.horizontal(|ui| {
+                            if ui.button("Сохранить").clicked() {
+                                let a = !self.drawing_dirty || self.save_object();
+                                let b = !self.material_dirty || self.save_material();
+                                if a && b {
+                                    map_action = self.pending_map.take();
+                                }
+                            }
+                            if ui.button("Не сохранять").clicked() {
+                                self.drawing_dirty = false;
+                                self.material_dirty = false;
+                                map_action = self.pending_map.take();
+                            }
+                            if ui.button("Отмена").clicked() {
+                                self.pending_map = None;
+                            }
+                        });
+                    });
+            }
+        });
+        if std::mem::take(&mut self.save_material_requested) {
+            self.save_material();
+        }
+        if std::mem::take(&mut self.save_object_requested) {
+            let saved = self.save_object();
+            if std::mem::take(&mut self.place_object_requested) && saved {
+                if let Some(i) = self.objects.iter().position(|o| o.id == self.drawing.id) {
+                    self.custom = Some(i);
+                    self.actor = None;
+                    self.mode = Mode::Scene;
+                    app.editor.tool = MapTool::Place;
+                }
+            }
+        }
+        if self.zoom != old_zoom {
+            if let (Some((old, scale)), Some(new)) = (old_layout, self.layout.as_ref()) {
+                let mouse = ctx
+                    .input(|i| i.pointer.hover_pos())
+                    .filter(|p| self.area.contains(*p))
+                    .unwrap_or(self.area.center());
+                let anchor = [
+                    mouse.x.clamp(self.area.min.x, self.area.max.x),
+                    mouse.y.clamp(self.area.min.y, self.area.max.y),
+                ];
+                let camera = strata_native::camera::origin(app.sim.camera);
+                app.sim.camera = [
+                    camera[0] + (anchor[0] - old.x) / scale
+                        - (anchor[0] - new.viewport.x) / new.scale,
+                    camera[1] + (anchor[1] - old.y) / scale
+                        - (anchor[1] - new.viewport.y) / new.scale,
+                ];
+            }
+        }
+        if let (Some(input), Some(window)) = (&mut self.input, app.window.as_deref()) {
+            input.handle_platform_output(window, output.platform_output);
+        }
+        let meshes = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let r = app.renderer.as_mut().unwrap();
+        r.editor_gui.as_mut().unwrap().prepare(
+            &r.device,
+            &r.queue,
+            size,
+            output.pixels_per_point,
+            output.textures_delta,
+            meshes,
+        );
+        (actions, map_action)
+    }
+    fn tools(&mut self, ui: &mut Ui, app: &mut App, actions: &mut Vec<Action>) {
+        match self.mode {
+            Mode::Terrain => {
+                for (tool, label) in [
+                    (MapTool::Brush, "Кисть · B"),
+                    (MapTool::Erase, "Ластик · E"),
+                    (MapTool::Rectangle, "Область · R"),
+                ] {
+                    if ui
+                        .selectable_label(app.editor.tool == tool, label)
+                        .clicked()
+                    {
+                        actions.push(Action::Tool(tool));
+                    }
+                }
+                ui.separator();
+                ui.label("Материал");
+                for &id in &strata_native::catalog::get().palette {
+                    let d = strata_native::catalog::get().definition(id);
+                    let color = if id == 255 {
+                        d.water_color.unwrap_or([31, 107, 145])
+                    } else {
+                        d.color
+                    };
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            rect,
+                            2,
+                            Color32::from_rgb(color[0], color[1], color[2]),
+                        );
+                        if ui
+                            .selectable_label(app.editor.material == id, &d.name)
+                            .clicked()
+                        {
+                            actions.push(Action::Material(id));
+                        }
+                    });
+                }
+            }
+            Mode::Scene | Mode::Decoration => {
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(app.editor.tool == MapTool::Place, "Расставить")
+                        .clicked()
+                    {
+                        app.editor.tool = MapTool::Place;
+                    }
+                    if ui
+                        .selectable_label(app.editor.tool == MapTool::Select, "Выбрать")
+                        .clicked()
+                    {
+                        app.editor.tool = MapTool::Select;
+                        self.actor = None;
+                        self.custom = None;
+                    }
+                });
+                ui.text_edit_singleline(&mut self.search);
+                if self.mode == Mode::Scene {
+                    ui.label("Персонажи и животные");
+                    for kind in [
+                        Kind::Kikimora,
+                        Kind::Leshy,
+                        Kind::Poludnitsa,
+                        Kind::Wolf,
+                        Kind::Fox,
+                        Kind::Hare,
+                        Kind::Raven,
+                        Kind::Magpie,
+                    ] {
+                        let name =
+                            &strata_native::game_data::initial().actors[kind as usize + 1].id;
+                        if (name.contains(&self.search)
+                            || actor_name(kind)
+                                .to_lowercase()
+                                .contains(&self.search.to_lowercase()))
+                            && ui
+                                .selectable_label(self.actor == Some(kind), actor_name(kind))
+                                .clicked()
+                        {
+                            self.actor = Some(kind);
+                            self.custom = None;
+                            app.editor.tool = MapTool::Place;
+                        }
+                    }
+                    ui.separator();
+                    ui.label("Предметы");
+                } else {
+                    ui.label("Природа и декорации");
+                }
+                let presets = &strata_native::catalog::get().presets;
+                for (index, preset) in presets.iter().enumerate() {
+                    if (preset.generator.plant()
+                        || matches!(preset.generator, Asset::Boulder | Asset::Cliff))
+                        == (self.mode == Mode::Decoration)
+                        && preset
+                            .name
+                            .to_lowercase()
+                            .contains(&self.search.to_lowercase())
+                    {
+                        if ui
+                            .selectable_label(
+                                self.actor.is_none()
+                                    && self.custom.is_none()
+                                    && app.editor.spec.preset_id.as_deref() == Some(&preset.id),
+                                &preset.name,
+                            )
+                            .clicked()
+                        {
+                            actions.push(Action::Preset(index as u16));
+                            self.actor = None;
+                            self.custom = None;
+                        }
+                    }
+                }
+                ui.separator();
+                ui.label("Нарисованные объекты");
+                for (i, asset) in self.objects.iter().enumerate() {
+                    if asset
+                        .name
+                        .to_lowercase()
+                        .contains(&self.search.to_lowercase())
+                        && ui
+                            .selectable_label(self.custom == Some(i), &asset.name)
+                            .clicked()
+                    {
+                        self.custom = Some(i);
+                        self.actor = None;
+                        app.editor.tool = MapTool::Place;
+                    }
+                }
+            }
+            Mode::Material => {
+                ui.label("Базовый тип поведения");
+                if ui
+                    .selectable_label(self.material.flame, "Огонь / плазма")
+                    .clicked()
+                    && !self.material_dirty
+                {
+                    let mut definition = strata_native::catalog::get().definition(8).clone();
+                    definition.name = "Огонь".into();
+                    definition.glow = strata_native::catalog::get().fire_glow;
+                    definition.color = definition.glow.color;
+                    self.material = MaterialVariant {
+                        version: 1,
+                        id: "fire_variant".into(),
+                        flame: true,
+                        definition,
+                    };
+                }
+
+                for &id in &strata_native::catalog::get().palette {
+                    if id != 0 {
+                        let d = strata_native::catalog::get().definition(id);
+                        if ui
+                            .selectable_label(
+                                !self.material.flame && self.material.definition.id == id,
+                                &d.name,
+                            )
+                            .clicked()
+                        {
+                            if self.material_dirty {
+                                self.message = "Сохраните или сбросьте текущий вариант".into();
+                            } else {
+                                self.material = MaterialVariant {
+                                    version: 1,
+                                    flame: false,
+                                    id: format!("{}_variant", d.key),
+                                    definition: {
+                                        let mut definition = d.clone();
+                                        if id == 255 {
+                                            definition.color =
+                                                d.water_color.unwrap_or([31, 107, 145]);
+                                        }
+                                        definition
+                                    },
+                                };
+                            }
+                        }
+                    }
+                }
+                ui.separator();
+                if ui.button("Новый вариант").clicked() {
+                    if !self.material_dirty {
+                        self.material.id = format!("material_{}", self.materials.len() + 1);
+                        self.material.definition.name = "Новый материал".into();
+                        self.material_dirty = true;
+                    }
+                }
+                if ui.button("Сохранить вариант").clicked() {
+                    self.save_material_requested = true;
+                }
+                if ui.button("Сбросить черновик").clicked() {
+                    self.material.definition = strata_native::catalog::get()
+                        .definition(self.material.definition.id)
+                        .clone();
+                    if self.material.flame {
+                        self.material.definition.name = "Огонь".into();
+                        self.material.definition.glow = strata_native::catalog::get().fire_glow;
+                        self.material.definition.color = self.material.definition.glow.color;
+                    } else if self.material.definition.id == 255 {
+                        self.material.definition.color = self
+                            .material
+                            .definition
+                            .water_color
+                            .unwrap_or([31, 107, 145]);
+                    }
+                    self.material_dirty = false;
+                }
+                ui.separator();
+                ui.label("Библиотека вариантов");
+                for i in 0..self.materials.len() {
+                    if ui.button(&self.materials[i].definition.name).clicked() {
+                        if !self.material_dirty {
+                            self.material = self.materials[i].clone();
+                        } else {
+                            self.message = "Сначала сохраните текущий вариант".into();
+                        }
+                    }
+                }
+            }
+            Mode::Drawing => {
+                for (pen, label) in [
+                    (Pen::Pencil, "Карандаш"),
+                    (Pen::Eraser, "Ластик"),
+                    (Pen::Fill, "Заливка"),
+                ] {
+                    ui.selectable_value(&mut self.pen, pen, label);
+                }
+                ui.color_edit_button_srgb(&mut self.color);
+                ui.separator();
+                ui.label("Материал пикселей");
+                for id in [2, 8, 14, 15, 16, 21] {
+                    if ui
+                        .selectable_label(
+                            self.pixel_material == id,
+                            &strata_native::catalog::get().definition(id).name,
+                        )
+                        .clicked()
+                    {
+                        self.pixel_material = id;
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.undo.is_empty(), egui::Button::new("Отменить"))
+                        .clicked()
+                    {
+                        self.redo.push(self.drawing.clone());
+                        self.drawing = self.undo.pop().unwrap();
+                        self.touch();
+                    }
+                    if ui
+                        .add_enabled(!self.redo.is_empty(), egui::Button::new("Повторить"))
+                        .clicked()
+                    {
+                        self.undo.push(self.drawing.clone());
+                        self.drawing = self.redo.pop().unwrap();
+                        self.touch();
+                    }
+                });
+                if ui.button("Сохранить объект").clicked() {
+                    self.save_object_requested = true;
+                }
+                if ui.button("Новый холст").clicked() {
+                    self.record();
+                    self.drawing = Default::default();
+                    self.drawing.id = format!("object_{}", self.objects.len() + 1);
+                    self.touch();
+                }
+                ui.separator();
+                ui.label("Общая библиотека");
+                for i in 0..self.objects.len() {
+                    if ui.button(&self.objects[i].name).clicked() {
+                        if !self.drawing_dirty {
+                            self.drawing = self.objects[i].clone();
+                            self.texture_dirty = true;
+                            self.undo.clear();
+                            self.redo.clear();
+                        } else {
+                            self.message = "Сохраните текущий объект или отмените изменения".into();
+                        }
+                    }
+                }
+            }
+        }
+        if matches!(self.mode, Mode::Scene | Mode::Terrain | Mode::Decoration) {
+            ui.separator();
+            ui.checkbox(&mut app.editor.grid, "Сетка 8 px");
+            ui.checkbox(&mut app.editor.snap, "Привязка");
+            ui.checkbox(&mut app.editor.work_light, "Рабочий свет");
+            ui.checkbox(&mut app.sim.night, "Ночь");
+            ui.checkbox(&mut app.sim.weather.enabled, "Осадки");
+            ui.small("Колесо — масштаб\nПКМ / СКМ — перемещение");
+        }
+    }
+    fn inspector(&mut self, ui: &mut Ui, app: &mut App, actions: &mut Vec<Action>) {
+        match self.mode {
+            Mode::Terrain => {
+                ui.label("Радиус кисти");
+                ui.add(egui::Slider::new(&mut app.editor.radius, 1..=48).suffix(" px"));
+                ui.checkbox(&mut app.editor.square, "Квадратная кисть");
+                ui.separator();
+                ui.selectable_value(&mut app.editor.background, false, "Ландшафт / коллизия");
+                ui.selectable_value(&mut app.editor.background, true, "Фон пещеры");
+                ui.small("Изменения отменяются Cmd/Ctrl+Z");
+                ui.collapsing("Атмосфера и туман", |ui| {
+                    let mut fog = app.sim.map_metadata.fog.clone();
+                    let mut changed = false;
+                    for (name, profile) in [("Лес", &mut fog.forest), ("Пещеры", &mut fog.caves)]
+                    {
+                        ui.label(name);
+                        changed |= ui.color_edit_button_srgb(&mut profile.color).changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut profile.rear, 0.0..=0.95)
+                                    .text("Задний план"),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut profile.front, 0.0..=0.95)
+                                    .text("Передний план"),
+                            )
+                            .changed();
+                    }
+                    if ui.button("Сбросить туман").clicked() {
+                        fog = Default::default();
+                        changed = true;
+                    }
+                    if changed {
+                        app.editor.set_fog(&mut app.sim, fog);
+                    }
+                });
+            }
+            Mode::Scene | Mode::Decoration => {
+                if let Some(id) = self.selected_actor {
+                    if let Some(mut enemy) = app
+                        .sim
+                        .enemies
+                        .entities
+                        .iter()
+                        .find(|e| e.id == id)
+                        .cloned()
+                    {
+                        ui.strong(actor_name(enemy.kind));
+                        ui.label(format!("ID {id}"));
+                        let mut changed = false;
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut enemy.position[0])
+                                    .prefix("X ")
+                                    .speed(1.0),
+                            )
+                            .changed();
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut enemy.position[1])
+                                    .prefix("Y ")
+                                    .speed(1.0),
+                            )
+                            .changed();
+                        if changed {
+                            app.editor.edit_actor(&mut app.sim, id, Some(enemy));
+                        }
+                        if ui.button("Удалить персонажа").clicked() {
+                            app.editor.edit_actor(&mut app.sim, id, None);
+                            self.selected_actor = None;
+                        }
+                        return;
+                    }
+                }
+                if let Some(kind) = self.actor {
+                    ui.strong(actor_name(kind));
+                    ui.label("ЛКМ во вьюпорте — добавить");
+                    ui.label(format!("Здоровье: {}", kind.settings().health));
+                    return;
+                }
+                if let Some(i) = self.custom {
+                    if let Some(asset) = self.objects.get(i) {
+                        ui.strong(&asset.name);
+                        ui.label(format!("{} × {} px", asset.width, asset.height));
+                        ui.label("ЛКМ — разместить объект");
+                        if ui.button("Редактировать рисунок").clicked() {
+                            if !self.drawing_dirty {
+                                self.drawing = asset.clone();
+                                self.texture_dirty = true;
+                                self.mode = Mode::Drawing;
+                            }
+                        }
+                    }
+                    return;
+                }
+                let spec = &mut app.editor.spec;
+                let mut changed = false;
+                if spec.custom_raster {
+                    ui.label(format!(
+                        "Пиксельный объект · {} × {} px",
+                        spec.width, spec.height
+                    ));
+                    ui.small("Размер и рисунок меняются в пиксельном редакторе.");
+                } else {
+                    ui.label("Seed");
+                    changed |= ui.add(egui::DragValue::new(&mut spec.seed)).changed();
+                    changed |= ui
+                        .add(egui::Slider::new(&mut spec.width, 4..=320).text("Ширина"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(&mut spec.height, 4..=440).text("Высота"))
+                        .changed();
+                }
+                changed |= ui.checkbox(&mut spec.physics_enabled, "Физика").changed();
+                changed |= ui.checkbox(&mut spec.destructible, "Разрушение").changed();
+                ui.horizontal(|ui| {
+                    ui.label("План");
+                    for (p, name) in [(-1, "Задний"), (0, "Игрок"), (1, "Передний")]
+                    {
+                        changed |= ui.selectable_value(&mut spec.plane, p, name).changed();
+                    }
+                });
+                if spec.asset.plant() {
+                    changed |= ui.checkbox(&mut spec.bare, "Без листвы").changed();
+                }
+                if !spec.custom_raster && spec.asset == Asset::Tree {
+                    egui::ComboBox::from_id_salt("tree_shape")
+                        .selected_text(match spec.shape {
+                            1 => "Кривое",
+                            2 => "Раздвоенное",
+                            3 => "Высокое",
+                            _ => "Прямое",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (value, name) in [
+                                (0, "Прямое"),
+                                (1, "Кривое"),
+                                (2, "Раздвоенное"),
+                                (3, "Высокое"),
+                            ] {
+                                changed |=
+                                    ui.selectable_value(&mut spec.shape, value, name).changed();
+                            }
+                        });
+                }
+                if !spec.custom_raster && matches!(spec.asset, Asset::Boulder | Asset::Cliff) {
+                    changed |= ui.checkbox(&mut spec.moss, "Мох").changed();
+                }
+                changed |= ui
+                    .add(egui::Slider::new(&mut spec.glow.intensity, 0.0..=8.0).text("Свечение"))
+                    .changed();
+                changed |= ui
+                    .add(egui::Slider::new(&mut spec.glow.radius, 1.0..=16.0).text("Радиус света"))
+                    .changed();
+                changed |= ui.color_edit_button_srgb(&mut spec.glow.color).changed();
+                if changed {
+                    app.editor.object_dirty = true;
+                    app.preview_pending = true;
+                }
+                if app.editor.selected.is_some() {
+                    if ui.button("Применить только свечение").clicked() {
+                        actions.push(Action::ApplyGlow);
+                    }
+                    if ui.button("Применить к выбранному").clicked() {
+                        actions.push(Action::Apply);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Дублировать").clicked() {
+                            actions.push(Action::Duplicate);
+                        }
+                        if ui.button("Удалить").clicked() {
+                            actions.push(Action::Delete);
+                        }
+                    });
+                    if ui.button("Копировать в пиксельный редактор").clicked()
+                    {
+                        if let Some(r) = app
+                            .editor
+                            .selected
+                            .and_then(|id| app.sim.physics.props.iter().find(|p| p.id == id))
+                            .and_then(strata_native::editor::normalized_preview)
+                        {
+                            if r.width <= 128 && r.height <= 128 {
+                                self.record();
+                                self.drawing.width = r.width;
+                                self.drawing.height = r.height;
+                                self.drawing.cells = r.cells;
+                                self.drawing.colors = r.colors;
+                                self.drawing.colors.resize(self.drawing.cells.len(), 0);
+                                self.touch();
+                                self.mode = Mode::Drawing;
+                            } else {
+                                self.message =
+                                    "Для холста поддерживаются объекты до 128 × 128 px".into();
+                            }
+                        }
+                    }
+                }
+                ui.separator();
+                ui.label("Объекты сцены");
+                egui::ScrollArea::vertical()
+                    .id_salt("scene_list")
+                    .max_height(220.0)
+                    .show_rows(ui, 22.0, app.sim.physics.props.len(), |ui, range| {
+                        for i in range {
+                            let prop = &app.sim.physics.props[i];
+                            if ui
+                                .selectable_label(
+                                    app.editor.selected == Some(prop.id),
+                                    format!("#{:04} · {:?}", prop.id, prop.kind),
+                                )
+                                .clicked()
+                            {
+                                app.editor.selected = Some(prop.id);
+                                app.sync_inspector();
+                            }
+                        }
+                    });
+            }
+            Mode::Material => {
+                let m = &mut self.material;
+                let mut changed = false;
+                ui.label("ID варианта");
+                changed |= ui.text_edit_singleline(&mut m.id).changed();
+                ui.label("Название");
+                changed |= ui.text_edit_singleline(&mut m.definition.name).changed();
+                changed |= ui.color_edit_button_srgb(&mut m.definition.color).changed();
+                m.definition.editor_color = (u32::from(m.definition.color[0]) << 16)
+                    | (u32::from(m.definition.color[1]) << 8)
+                    | u32::from(m.definition.color[2]);
+                if !m.flame {
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut m.definition.density, 0.01..=1000.0)
+                                .logarithmic(true)
+                                .text("Плотность"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut m.definition.friction, 0.0..=2.0).text("Трение"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(&mut m.definition.blast_resistance, 0.0..=1.0)
+                                .text("Прочность"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut m.definition.cohesive, "Сцепление")
+                        .changed();
+                    changed |= ui.checkbox(&mut m.definition.loose, "Сыпучий").changed();
+                    if m.definition.loose {
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut m.definition.slump_depth, 1..=8)
+                                    .text("Осыпание"),
+                            )
+                            .changed();
+                    }
+                }
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut m.definition.glow.intensity, 0.0..=8.0)
+                            .text("Свечение"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut m.definition.field_response.magnetic, 0.0..=16.0)
+                            .text("Магнитный отклик"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut m.definition.glow.radius, 1.0..=16.0)
+                            .text("Радиус свечения"),
+                    )
+                    .changed();
+                if !m.flame {
+                    ui.label("Цвет свечения");
+                    changed |= ui
+                        .color_edit_button_srgb(&mut m.definition.glow.color)
+                        .changed();
+                }
+                self.material_dirty |= changed;
+                ui.separator();
+                ui.small(format!("Вариант базового типа: {}\nПрименение изменит этот материал во всём проекте. Физические свойства требуют перезапуска.",if m.flame {"огонь / плазма"}else{m.definition.key.as_str()}));
+                if ui.button("Применить к базовому материалу").clicked()
+                {
+                    let result = self
+                        .root
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("Нет проекта"))
+                        .and_then(|r| self.material.apply(r));
+                    match result {
+                        Ok(()) => {
+                            self.message =
+                                "Каталог обновлён. Сохраните карту и перезапустите игру / редактор"
+                                    .into()
+                        }
+                        Err(e) => self.message = format!("Материал не применён: {e:#}"),
+                    }
+                }
+            }
+            Mode::Drawing => {
+                let mut changed = false;
+                ui.label("ID ресурса");
+                changed |= ui.text_edit_singleline(&mut self.drawing.id).changed();
+                ui.label("Название");
+                changed |= ui.text_edit_singleline(&mut self.drawing.name).changed();
+                let mut w = self.drawing.width;
+                let mut h = self.drawing.height;
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut w).range(1..=128).prefix("W "));
+                    ui.add(egui::DragValue::new(&mut h).range(1..=128).prefix("H "));
+                });
+                if w != self.drawing.width || h != self.drawing.height {
+                    self.record();
+                    self.drawing.resize(w, h);
+                    self.texture_dirty = true;
+                    changed = true;
+                }
+                changed |= ui.checkbox(&mut self.drawing.physics, "Физика").changed();
+                changed |= ui
+                    .checkbox(&mut self.drawing.destructible, "Разрушаемый")
+                    .changed();
+                ui.horizontal(|ui| {
+                    for (p, n) in [(-1, "Задний"), (0, "Игрок"), (1, "Передний")]
+                    {
+                        changed |= ui.selectable_value(&mut self.drawing.plane, p, n).changed();
+                    }
+                });
+                self.drawing_dirty |= changed;
+                ui.separator();
+                ui.label("Каждый заполненный пиксель содержит выбранный материал и цвет. Прозрачные пиксели не имеют коллизии.");
+                if let Some(id) = app.editor.selected {
+                    if ui
+                        .button(format!("Применить рисунок к объекту #{id}"))
+                        .clicked()
+                    {
+                        let base =
+                            app.sim
+                                .physics
+                                .props
+                                .iter()
+                                .find(|p| p.id == id)
+                                .and_then(|p| {
+                                    app.sim.physics.scene.bodies.get(p.handle).map(|b| {
+                                        [
+                                            b.translation().x * strata_native::physics::PX,
+                                            (b.translation().y * strata_native::physics::PX)
+                                                + p.size[1] * 0.5,
+                                        ]
+                                    })
+                                });
+                        if let Some(base) = base {
+                            match self.drawing.raster(base.map(|v| v.round() as i32)) {
+                                Ok(r) => {
+                                    if app.editor.replace_raster(
+                                        &mut app.sim,
+                                        r,
+                                        self.drawing.physics,
+                                        self.drawing.destructible,
+                                        self.drawing.plane,
+                                    ) {
+                                        self.message =
+                                            "Рисунок применён к объекту. Изменение можно отменить"
+                                                .into();
+                                    }
+                                }
+                                Err(e) => self.message = e.to_string(),
+                            }
+                        }
+                    }
+                }
+                if ui.button("Разместить на карте").clicked() {
+                    self.save_object_requested = true;
+                    self.place_object_requested = true;
+                }
+            }
+        }
+    }
+    fn touch(&mut self) {
+        self.drawing_dirty = true;
+        self.texture_dirty = true;
+    }
+    fn record(&mut self) {
+        self.undo.push(self.drawing.clone());
+        if self.undo.len() > 32 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    fn canvas(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.heading(&self.drawing.name);
+            if self.drawing_dirty {
+                ui.label("● Не сохранён");
+            }
+        });
+        let pixel = (ui.available_width() / self.drawing.width as f32)
+            .min((ui.available_height() - 12.0) / self.drawing.height as f32)
+            .floor()
+            .clamp(1.0, 24.0);
+        let size = egui::vec2(
+            self.drawing.width as f32 * pixel,
+            self.drawing.height as f32 * pixel,
+        );
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        self.canvas_rect = rect;
+        let p = ui.painter().with_clip_rect(rect);
+        for y in 0..=(size.y / 16.0) as i32 {
+            for x in 0..=(size.x / 16.0) as i32 {
+                p.rect_filled(
+                    egui::Rect::from_min_size(
+                        rect.min + egui::vec2(x as f32 * 16.0, y as f32 * 16.0),
+                        egui::vec2(16.0, 16.0),
+                    ),
+                    0,
+                    Color32::from_gray(if (x + y) % 2 == 0 { 37 } else { 47 }),
+                );
+            }
+        }
+        if self.texture_dirty || self.texture.is_none() {
+            let colors = self
+                .drawing
+                .cells
+                .iter()
+                .zip(&self.drawing.colors)
+                .map(|(&m, &c)| {
+                    if m == 0 {
+                        Color32::TRANSPARENT
+                    } else {
+                        Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+                    }
+                })
+                .collect();
+            let image = egui::ColorImage::new([self.drawing.width, self.drawing.height], colors);
+            if let Some(t) = &mut self.texture {
+                t.set(image, egui::TextureOptions::NEAREST);
+            } else {
+                self.texture = Some(self.context.load_texture(
+                    "object_canvas",
+                    image,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            self.texture_dirty = false;
+        }
+        if let Some(t) = &self.texture {
+            p.image(
+                t.id(),
+                rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        if pixel >= 5.0 {
+            for x in 0..=self.drawing.width {
+                let x = rect.min.x + x as f32 * pixel;
+                p.line_segment(
+                    [egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)],
+                    egui::Stroke::new(0.5, Color32::from_black_alpha(45)),
+                );
+            }
+            for y in 0..=self.drawing.height {
+                let y = rect.min.y + y as f32 * pixel;
+                p.line_segment(
+                    [egui::pos2(rect.min.x, y), egui::pos2(rect.max.x, y)],
+                    egui::Stroke::new(0.5, Color32::from_black_alpha(45)),
+                );
+            }
+        }
+        let down = response.is_pointer_button_down_on();
+        if down {
+            if let Some(point) = response
+                .interact_pointer_pos()
+                .filter(|p| rect.contains(*p))
+            {
+                let at = [
+                    ((point.x - rect.min.x) / pixel) as usize,
+                    ((point.y - rect.min.y) / pixel) as usize,
+                ];
+                if !self.stroke {
+                    self.record();
+                    self.stroke = true;
+                    self.last_pixel = None;
+                }
+                if self.pen != Pen::Fill || self.last_pixel.is_none() {
+                    self.paint_pixel(at);
+                }
+                self.last_pixel = Some(at);
+            }
+        } else {
+            self.stroke = false;
+            self.last_pixel = None;
+        }
+    }
+    fn paint_pixel(&mut self, at: [usize; 2]) {
+        if at[0] >= self.drawing.width || at[1] >= self.drawing.height {
+            return;
+        }
+        let material = if self.pen == Pen::Eraser {
+            0
+        } else {
+            self.pixel_material
+        };
+        let color = (u32::from(self.color[0]) << 16)
+            | (u32::from(self.color[1]) << 8)
+            | u32::from(self.color[2]);
+        let color = if material == 0 { 0 } else { color };
+        let target = at[1] * self.drawing.width + at[0];
+        if self.pen == Pen::Fill {
+            let old = (self.drawing.cells[target], self.drawing.colors[target]);
+            if old == (material, color) {
+                return;
+            }
+            let mut stack = vec![target];
+            while let Some(i) = stack.pop() {
+                if if old.0 == 0 {
+                    self.drawing.cells[i] != 0
+                } else {
+                    (self.drawing.cells[i], self.drawing.colors[i]) != old
+                } {
+                    continue;
+                }
+                self.drawing.cells[i] = material;
+                self.drawing.colors[i] = color;
+                let x = i % self.drawing.width;
+                let y = i / self.drawing.width;
+                if x > 0 {
+                    stack.push(i - 1);
+                }
+                if x + 1 < self.drawing.width {
+                    stack.push(i + 1);
+                }
+                if y > 0 {
+                    stack.push(i - self.drawing.width);
+                }
+                if y + 1 < self.drawing.height {
+                    stack.push(i + self.drawing.width);
+                }
+            }
+        } else {
+            let start = self.last_pixel.unwrap_or(at);
+            let count = start[0]
+                .abs_diff(at[0])
+                .max(start[1].abs_diff(at[1]))
+                .max(1);
+            for n in 0..=count {
+                let x = (start[0] as f32
+                    + (at[0] as f32 - start[0] as f32) * n as f32 / count as f32)
+                    .round() as usize;
+                let y = (start[1] as f32
+                    + (at[1] as f32 - start[1] as f32) * n as f32 / count as f32)
+                    .round() as usize;
+                let i = y * self.drawing.width + x;
+                self.drawing.cells[i] = material;
+                self.drawing.colors[i] = color;
+            }
+        }
+        self.touch();
+    }
+    fn material_preview(&mut self, ui: &mut Ui) {
+        ui.heading("Предпросмотр материала");
+        ui.label(&self.material.definition.name);
+        let color = self.material.definition.color;
+        if self
+            .material_texture
+            .as_ref()
+            .is_none_or(|(c, _)| *c != color)
+        {
+            let colors = (0..80)
+                .flat_map(|y| {
+                    (0..120).map(move |x| {
+                        let noise = ((x * 37 + y * 53 + x * y * 11) % 17) as i16 - 8;
+                        let c = color.map(|b| (i16::from(b) + noise).clamp(0, 255) as u8);
+                        Color32::from_rgb(c[0], c[1], c[2])
+                    })
+                })
+                .collect();
+            let image = egui::ColorImage::new([120, 80], colors);
+            if let Some((key, t)) = &mut self.material_texture {
+                t.set(image, egui::TextureOptions::NEAREST);
+                *key = color;
+            } else {
+                self.material_texture = Some((
+                    color,
+                    self.context.load_texture(
+                        "material_preview",
+                        image,
+                        egui::TextureOptions::NEAREST,
+                    ),
+                ));
+            }
+        }
+        let width = ui.available_width().min(480.0);
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, width * 2.0 / 3.0), egui::Sense::hover());
+        if let Some((_, t)) = &self.material_texture {
+            ui.painter().image(
+                t.id(),
+                rect,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        ui.label("Варианты хранятся независимо. Применение заменяет настройки выбранного базового типа в проекте.");
+    }
+}
+pub fn actor_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Kikimora => "Кикимора",
+        Kind::Leshy => "Леший",
+        Kind::Poludnitsa => "Полудница",
+        Kind::Wolf => "Волк",
+        Kind::Fox => "Лиса",
+        Kind::Hare => "Заяц",
+        Kind::Raven => "Ворон",
+        Kind::Magpie => "Сорока",
+    }
+}
+pub fn viewport_layout(size: [u32; 2], dpi: f32, area: egui::Rect, zoom: f32) -> Layout {
+    let mut layout = Layout::new(size, dpi, true);
+    layout.area = Rect::new(area.min.x, area.min.y, area.width(), area.height());
+    let fit = ((area.width() * dpi / 400.0).min(area.height() * dpi / 300.0))
+        .floor()
+        .max(1.0)
+        / dpi;
+    layout.scale = fit * zoom.clamp(0.5, 8.0);
+    layout.viewport = Rect::new(
+        area.center().x - 200.0 * layout.scale,
+        area.center().y - 150.0 * layout.scale,
+        400.0 * layout.scale,
+        300.0 * layout.scale,
+    );
+    layout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fill_treats_all_transparent_pixels_as_one_region() {
+        let mut studio = Studio::new(None, None);
+        studio.drawing.colors[7] = 0xffffff;
+        studio.drawing.colors[15] = 0x892311;
+        studio.pen = Pen::Fill;
+        studio.pixel_material = 2;
+        studio.paint_pixel([0, 0]);
+        assert!(studio.drawing.cells.iter().all(|m| *m == 2));
+        studio.pen = Pen::Eraser;
+        studio.last_pixel = None;
+        studio.paint_pixel([3, 3]);
+        assert_eq!(studio.drawing.cells[3 * 32 + 3], 0);
+        assert_eq!(studio.drawing.colors[3 * 32 + 3], 0);
+    }
+}
