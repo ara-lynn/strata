@@ -132,3 +132,11 @@ pub mod water_contacts;
 pub mod gpu_grains;
 
 pub mod gpu_cells;
+
+pub mod weather_data;
+
+pub mod effect_data;
+
+pub mod tree_passage;
+
+pub mod particle_motion_data;

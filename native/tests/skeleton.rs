@@ -403,7 +403,7 @@ fn fallen_branches_pass_the_player_but_trunks_block_in_both_orientations_and_aft
 }
 
 #[test]
-fn player_walks_through_fallen_branches_and_stops_at_the_trunk() {
+fn player_walks_through_fallen_branches_and_trunk_from_the_side() {
     use rapier2d::prelude::*;
     use strata_native::simulation::{Input, Simulation};
     for (start, passes) in [(125.0, true), (70.0, false)] {
@@ -457,7 +457,11 @@ fn player_walks_through_fallen_branches_and_stops_at_the_trunk() {
                 s.player.x
             );
         } else {
-            assert!(s.player.x < 95.0, "player crossed trunk at {}", s.player.x);
+            assert!(
+                s.player.x > start + 70.0,
+                "trunk blocked player at {}",
+                s.player.x
+            );
         }
     }
 }

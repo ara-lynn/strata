@@ -25,6 +25,8 @@ static LIVE: OnceLock<RwLock<Arc<LiveData>>> = OnceLock::new();
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<String>,
     pub version: u32,
     pub id: String,
     pub name: String,
@@ -204,6 +206,8 @@ pub struct GasFields {
 #[serde(deny_unknown_fields)]
 pub struct WorldDef {
     #[serde(default)]
+    pub weather: crate::weather_data::WeatherProfile,
+    #[serde(default)]
     pub thermal: crate::thermal::Settings,
     #[serde(default)]
     pub gas_flow: GasFlow,
@@ -225,6 +229,7 @@ pub struct WorldDef {
 }
 #[derive(PartialEq)]
 pub struct LiveData {
+    pub effects: crate::effect_data::CompiledEffects,
     pub atlases: Vec<Vec<u32>>,
     pub atlas: Vec<u32>,
     pub weapons: Vec<WeaponDef>,
@@ -233,6 +238,7 @@ pub struct GamePack {
     pub manifest: Manifest,
     pub actors: Vec<ActorDef>,
     pub world: WorldDef,
+    pub weather: crate::weather_data::CompiledWeather,
     pub appearance: crate::appearance::Appearance,
     pub materials: String,
     pub objects: String,
@@ -251,6 +257,7 @@ fn embedded(path: &str) -> Option<&'static [u8]> {
         "weapons.json" => include_bytes!("../../games/strata/weapons.json"),
         "world.json" => include_bytes!("../../games/strata/world.json"),
         "appearance.json" => include_bytes!("../../games/strata/appearance.json"),
+        "effects.json" => include_bytes!("../../games/strata/effects.json"),
         "assets/guide.rgba" => include_bytes!("../../games/strata/assets/guide.rgba"),
         "assets/kikimora.rgba" => include_bytes!("../../games/strata/assets/kikimora.rgba"),
         "assets/leshy.rgba" => include_bytes!("../../games/strata/assets/leshy.rgba"),
@@ -471,6 +478,9 @@ impl GamePack {
                 && (4..crate::terrain::WIDTH - 4).contains(&world.spawn_x),
             "invalid world recipe"
         );
+        let weather = world
+            .weather
+            .compile(|id| material_catalog.materials.iter().any(|m| m.id == id))?;
         crate::thermal::compiled_curve(&material_catalog, &world.thermal)?;
         ensure!(world.surface.valid(), "invalid biome surface profile");
         ensure!(world.lakes.valid(), "invalid lake generation profile");
@@ -507,6 +517,15 @@ impl GamePack {
         } else {
             crate::appearance::legacy().clone()
         };
+        let effects = if let Some(path) = &manifest.effects {
+            crate::effect_data::EffectPresets::parse(std::str::from_utf8(&read(
+                root,
+                path,
+                &mut watch_paths,
+            )?)?)?
+        } else {
+            crate::effect_data::legacy()
+        };
         let frozen = serde_json::json!({
             "manifest": manifest, "actors": actor_file.actors, "world": world, "appearance":appearance,
             "materials": serde_json::from_str::<serde_json::Value>(&materials)?,
@@ -517,6 +536,7 @@ impl GamePack {
             manifest,
             actors: actor_file.actors,
             world,
+            weather,
             appearance,
             materials,
             objects,
@@ -525,6 +545,7 @@ impl GamePack {
             watch_paths,
             frozen,
             live: Arc::new(LiveData {
+                effects,
                 atlases,
                 atlas,
                 weapons: weapons.weapons,

@@ -433,3 +433,108 @@ fn algae_dimensions_live_in_the_game_palette_and_are_validated() {
     });
     assert!(GamePack::load(Some(dir.path()), None).is_err());
 }
+
+#[test]
+fn weather_recipes_are_package_data_and_require_restart() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    edit(dir.path(), "world.json", |v| {
+        v["weather"]["rain"]["attempts_per_tick"] = 1.into();
+        v["weather"]["drips"]["ceiling_materials"] = serde_json::json!([2]);
+    });
+    let next = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!base.live_compatible(&next));
+    assert_eq!(next.weather.profile.rain.attempts_per_tick, 1);
+    assert!(next.weather.supports_drip(2));
+    assert!(!next.weather.supports_drip(1));
+    edit(dir.path(), "world.json", |v| {
+        v["weather"]["drips"]["period_ticks"] = 0.into();
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    edit(dir.path(), "world.json", |v| {
+        v.as_object_mut().unwrap().remove("weather");
+    });
+    let legacy = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(legacy.world.weather, base.world.weather);
+    assert!(base.live_compatible(&legacy));
+}
+
+#[test]
+fn old_weather_profile_without_snowfall_keeps_its_defaults() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    edit(dir.path(), "world.json", |v| {
+        v["weather"].as_object_mut().unwrap().remove("snow");
+    });
+    let old = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(old.world.weather, base.world.weather);
+    assert!(base.live_compatible(&old));
+    edit(dir.path(), "world.json", |v| {
+        v["weather"]["snow"] = serde_json::json!({"enabled":true});
+    });
+    assert!(
+        GamePack::load(Some(dir.path()), None).is_err(),
+        "partial new recipe must not silently blend values"
+    );
+}
+
+#[test]
+fn effect_presets_reload_live_reject_invalid_ranges_and_keep_legacy_packages() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(base.live.effects, strata_native::effect_data::legacy());
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "effects.json", |v| {
+        v["muzzle"]["flash"]["color"] = serde_json::json!([0.2, 0.5, 1.0]);
+    });
+    watcher.request();
+    let next = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(base.live_compatible(&next));
+    match wait(&watcher) {
+        Event::Ready(data) => {
+            assert_eq!(data.effects.data().muzzle.flash.color, [0.2, 0.5, 1.0]);
+            assert_eq!(data.atlas, base.live.atlas);
+            assert_eq!(data.weapons, base.live.weapons);
+        }
+        _ => panic!("effect update must be live"),
+    }
+    edit(dir.path(), "effects.json", |v| {
+        v["impact"]["wave"]["radius_range"] = serde_json::json!([80, 20]);
+    });
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../games/strata/effects.json"),
+        dir.path().join("effects.json"),
+    )
+    .unwrap();
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Ready(_)));
+    edit(dir.path(), "game.json", |v| {
+        v.as_object_mut().unwrap().remove("effects");
+    });
+    std::fs::remove_file(dir.path().join("effects.json")).unwrap();
+    let legacy = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(legacy.live.effects, strata_native::effect_data::legacy());
+}
+
+#[test]
+fn particle_damping_edits_require_restart_and_invalid_profiles_are_rejected() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "catalog/materials.json", |v| {
+        v["materials"][3]["particle_motion"]["air_drag"] = 8.0.into();
+    });
+    let edited = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!base.live_compatible(&edited));
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::RestartRequired));
+    edit(dir.path(), "catalog/materials.json", |v| {
+        v["materials"][3]["particle_motion"] = serde_json::json!({"air_drag":8});
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+}

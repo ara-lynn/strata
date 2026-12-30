@@ -213,9 +213,15 @@ impl App {
         while let Some(event) = self.content_reload.poll() {
             match event {
                 Event::Ready(data) => {
-                    if let Some(renderer)=self.renderer.as_ref() {renderer.reload_actor_atlas(&data.atlas);}
+                    let old = strata_native::game_data::live();
+                    if old.atlas != data.atlas {
+                        if let Some(renderer) = self.renderer.as_ref() {
+                            renderer.reload_actor_atlas(&data.atlas);
+                        }
+                    }
+                    self.sim.effects.set_presets(data.effects);
                     strata_native::game_data::install_live(data);
-                    self.status="Игровые ресурсы и оружие обновлены".into();
+                    self.status="Игровые ресурсы, оружие и эффекты обновлены".into();
                 }
                 Event::RestartRequired => self.status="Игровые данные проверены; для физики, геометрии или генерации нужен перезапуск".into(),
                 Event::Failed(error) => self.status=format!("Ресурсы не обновлены: {error}"),

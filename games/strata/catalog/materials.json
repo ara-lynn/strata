@@ -50,7 +50,11 @@
       "flow_response": {
         "linear_drag": 0
       },
-      "substance": "atmosphere"
+      "substance": "atmosphere",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 1,
@@ -110,7 +114,11 @@
       "flow_response": {
         "linear_drag": 1
       },
-      "substance": "rock"
+      "substance": "rock",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 2,
@@ -170,7 +178,11 @@
       "flow_response": {
         "linear_drag": 1
       },
-      "substance": "rock"
+      "substance": "rock",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 3,
@@ -225,7 +237,11 @@
       "flow_response": {
         "linear_drag": 10
       },
-      "substance": "rock"
+      "substance": "rock",
+      "particle_motion": {
+        "air_drag": 1.0,
+        "floor_drag": 5.0
+      }
     },
     {
       "id": 4,
@@ -280,7 +296,11 @@
       "flow_response": {
         "linear_drag": 3
       },
-      "substance": "rock"
+      "substance": "rock",
+      "particle_motion": {
+        "air_drag": 0.22,
+        "floor_drag": 9.0
+      }
     },
     {
       "id": 5,
@@ -335,7 +355,11 @@
       "flow_response": {
         "linear_drag": 6
       },
-      "substance": "soil"
+      "substance": "soil",
+      "particle_motion": {
+        "air_drag": 0.55,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 6,
@@ -397,7 +421,11 @@
       "flow_response": {
         "linear_drag": 3
       },
-      "substance": "clay"
+      "substance": "clay",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 7,
@@ -452,7 +480,11 @@
       "flow_response": {
         "linear_drag": 3
       },
-      "substance": "clay"
+      "substance": "clay",
+      "particle_motion": {
+        "air_drag": 0.25,
+        "floor_drag": 20.0
+      }
     },
     {
       "id": 8,
@@ -507,7 +539,11 @@
       "flow_response": {
         "linear_drag": 12
       },
-      "substance": "wood"
+      "substance": "wood",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 9,
@@ -562,7 +598,11 @@
       "flow_response": {
         "linear_drag": 1
       },
-      "substance": "foundation"
+      "substance": "foundation",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 10,
@@ -617,7 +657,11 @@
       "flow_response": {
         "linear_drag": 6
       },
-      "substance": "soil"
+      "substance": "soil",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 11,
@@ -672,7 +716,11 @@
       "flow_response": {
         "linear_drag": 50
       },
-      "substance": "ash"
+      "substance": "ash",
+      "particle_motion": {
+        "air_drag": 3.0,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 12,
@@ -727,7 +775,11 @@
       "flow_response": {
         "linear_drag": 6
       },
-      "substance": "soil"
+      "substance": "soil",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 13,
@@ -783,7 +835,11 @@
       "flow_response": {
         "linear_drag": 2
       },
-      "substance": "water"
+      "substance": "water",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 14,
@@ -834,7 +890,11 @@
       "flow_response": {
         "linear_drag": 50
       },
-      "substance": "foliage"
+      "substance": "foliage",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 8.0
+      }
     },
     {
       "id": 15,
@@ -889,7 +949,11 @@
       "flow_response": {
         "linear_drag": 12
       },
-      "substance": "wood"
+      "substance": "wood",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 16,
@@ -940,7 +1004,11 @@
       "flow_response": {
         "linear_drag": 0
       },
-      "substance": "reserved"
+      "substance": "reserved",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 17,
@@ -995,7 +1063,11 @@
       "flow_response": {
         "linear_drag": 10
       },
-      "substance": "carbon"
+      "substance": "carbon",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 18,
@@ -1059,7 +1131,11 @@
       "flow_response": {
         "linear_drag": 2.0
       },
-      "substance": "rock"
+      "substance": "rock",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 19,
@@ -1117,7 +1193,11 @@
       "flow_response": {
         "linear_drag": 10.0
       },
-      "substance": "acid"
+      "substance": "acid",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 20,
@@ -1172,7 +1252,11 @@
       "flow_response": {
         "linear_drag": 0.4
       },
-      "substance": "metal"
+      "substance": "metal",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 21,
@@ -1227,7 +1311,11 @@
       "flow_response": {
         "linear_drag": 12
       },
-      "substance": "water"
+      "substance": "water",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     },
     {
       "id": 255,
@@ -1278,7 +1366,11 @@
       "flow_response": {
         "linear_drag": 6.0
       },
-      "substance": "water"
+      "substance": "water",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      }
     }
   ],
   "editor_palette": [

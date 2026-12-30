@@ -18,6 +18,8 @@ fn default_friction() -> f32 {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particle_motion: Option<crate::engine::particle_motion::DampingProfile>,
     #[serde(default = "default_friction")]
     pub friction: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,6 +117,8 @@ pub struct MaterialFile {
 #[serde(deny_unknown_fields)]
 pub struct ObjectFile {
     #[serde(default)]
+    pub tree_passage: crate::tree_passage::Settings,
+    #[serde(default)]
     pub kikimora: crate::kikimora::Settings,
     #[serde(default = "crate::leshy::settings")]
     pub leshy: crate::kikimora::Settings,
@@ -140,6 +144,7 @@ pub struct ObjectFile {
     pub fire_glow: crate::glow::Glow,
 }
 pub struct Catalog {
+    pub tree_passage: crate::tree_passage::Settings,
     pub kikimora: crate::kikimora::Settings,
     pub leshy: crate::kikimora::Settings,
     pub fox: crate::kikimora::Settings,
@@ -154,6 +159,7 @@ pub struct Catalog {
     pub palette: Vec<u8>,
     pub presets: Vec<ObjectPreset>,
     params: [MaterialParams; 256],
+    particle_motion: [crate::engine::particle_motion::DampingProfile; 256],
     profiles: [crate::engine::material::MaterialProfile; 256],
     material_library: crate::engine::material_library::MaterialLibrary,
     material_indices: [Option<crate::engine::material_library::MaterialIndex>; 256],
@@ -200,6 +206,7 @@ impl Catalog {
             "unsupported catalog version"
         );
         ensure!(o.fire_glow.valid(), "invalid fire glow");
+        ensure!(o.tree_passage.valid(), "invalid tree passage settings");
         ensure!(o.kikimora.valid(), "invalid kikimora settings");
         ensure!(
             o.hare.valid() && o.hare.damage == 0.0,
@@ -267,10 +274,18 @@ impl Catalog {
             acceleration: [1150.0, 0.0],
             terminal_speed: [600.0, 0.0],
         });
+        let mut particle_motion = *crate::particle_motion_data::legacy();
         let mut profiles = [crate::engine::material::MaterialProfile::default(); 256];
         // Keys also form part of the save-format contract; reordering JSON is safe.
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
+            let motion = d.particle_motion.unwrap_or(particle_motion[d.id as usize]);
+            ensure!(
+                crate::particle_motion_data::valid(motion),
+                "invalid particle motion for {}",
+                d.key
+            );
+            particle_motion[d.id as usize] = motion;
             ensure!(
                 d.flow_response.valid(),
                 "invalid flow response for {}",
@@ -519,11 +534,13 @@ impl Catalog {
             palette: m.editor_palette,
             presets: o.presets,
             params,
+            particle_motion,
             profiles,
             material_library,
             material_indices,
             bodies: o.bodies,
             fire_glow: o.fire_glow,
+            tree_passage: o.tree_passage,
             insects: o.insects,
             kikimora: o.kikimora,
             leshy: o.leshy,
@@ -560,6 +577,9 @@ impl Catalog {
     #[inline]
     pub fn material(&self, id: u8) -> &MaterialParams {
         &self.params[id as usize]
+    }
+    pub fn particle_motion_table(&self) -> &[crate::engine::particle_motion::DampingProfile; 256] {
+        &self.particle_motion
     }
     pub fn material_table(&self) -> &[MaterialParams; 256] {
         &self.params

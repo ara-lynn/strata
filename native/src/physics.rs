@@ -16,7 +16,7 @@ pub fn enabled_by_default() -> bool {
 pub const MAX_BODIES: usize = 256;
 pub const MAX_STORED_BODIES: usize = 16_384;
 pub const MAX_BODY_PIXELS: usize = 16_777_216;
-// Standing trees and attached branches are sensors. Fallen trunks collide normally.
+// Standing wood is a sensor. Fallen trunks are one-way supports for actors.
 fn wood_groups(tree: bool, actor: bool) -> InteractionGroups {
     let mut filter = Group::ALL;
     if !actor {
@@ -904,7 +904,8 @@ impl Physics {
             b.set_body_type(RigidBodyType::Fixed, true);
         }
         for &h in b.colliders() {
-            self.scene.colliders[h].set_sensor(p.passable);
+            let c = &mut self.scene.colliders[h];
+            c.set_sensor(p.passable || c.user_data == 1);
         }
         self.configure_construction(p.id, p.construction);
         let b = &mut self.scene.bodies[self.props.iter().find(|q| q.id == p.id).unwrap().handle];
@@ -980,6 +981,7 @@ impl Physics {
             let c = &mut self.scene.colliders[h];
             c.set_sensor(c.user_data == 1);
             c.set_collision_groups(wood_groups(true, c.user_data != 1));
+            c.set_active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
         }
         b.set_angvel(0.12, true);
         if let Some(rig) = &mut p.skeleton {
@@ -1897,6 +1899,11 @@ impl Physics {
             let tree =
                 p.kind == BodyKind::Tree || p.raster.as_ref().is_some_and(|r| !r.trunk.is_empty());
             collider.set_collision_groups(wood_groups(tree, collider.user_data != 1));
+            collider.set_active_hooks(if tree {
+                ActiveHooks::MODIFY_SOLVER_CONTACTS
+            } else {
+                ActiveHooks::empty()
+            });
         }
         if !p.passable {
             rig.make_fallen();
@@ -2260,6 +2267,11 @@ impl Physics {
                     .user_data(u128::from(!actor))
                     .sensor(!actor)
                     .collision_groups(wood_groups(!raster.trunk.is_empty(), actor))
+                    .active_hooks(if !raster.trunk.is_empty() {
+                        ActiveHooks::MODIFY_SOLVER_CONTACTS
+                    } else {
+                        ActiveHooks::empty()
+                    })
                     .density(density(mat))
                     .friction(materials[mat as usize].friction)
                     .friction_combine_rule(CoefficientCombineRule::Min)
@@ -2733,6 +2745,60 @@ impl Physics {
     pub fn point_solid(&self, x: f32, y: f32) -> bool {
         self.point_solid_for(x, y, false)
     }
+    fn actor_one_way(prop: &Prop) -> bool {
+        !prop.passable
+            && prop.physics_enabled
+            && prop.construction[0] == 0.0
+            && prop.raster.as_ref().is_some_and(|r| !r.trunk.is_empty())
+    }
+    /// Side/navigation query: one-way supports do not form walls.
+    pub fn point_actor_barrier(&self, x: f32, y: f32) -> bool {
+        self.snow_solid(x, y)
+            || self
+                .props
+                .iter()
+                .any(|p| !Self::actor_one_way(p) && self.prop_solid(p, x, y, true))
+    }
+    /// A foot probe may only discover the upper surface, never a floor inside wood.
+    pub fn actor_supported_at(&self, x: f32, feet: f32, probe: f32) -> bool {
+        self.snow_solid(x, probe)
+            || self.props.iter().any(|p| {
+                self.prop_solid(p, x, probe, true)
+                    && (!Self::actor_one_way(p)
+                        || !self.prop_solid(
+                            p,
+                            x,
+                            feet - crate::catalog::get().tree_passage.support_skin,
+                            true,
+                        ))
+            })
+    }
+    pub fn actor_tree_speed(&self, position: [f32; 2], size: [f32; 2]) -> f32 {
+        for p in &self.props {
+            if !Self::actor_one_way(p) {
+                continue;
+            }
+            let b = &self.scene.bodies[p.handle];
+            let t = b.translation() * PX;
+            let radius = (p.size[0] + p.size[1]) * 0.5 + size[0] + size[1];
+            if (position[0] - t.x).abs() > radius || (position[1] - t.y).abs() > radius {
+                continue;
+            }
+            for y in [0.25, 0.6, 0.97] {
+                for x in [-0.65, 0.0, 0.65] {
+                    if self.prop_solid(
+                        p,
+                        position[0] + x * size[0],
+                        position[1] + y * size[1],
+                        true,
+                    ) {
+                        return crate::catalog::get().tree_passage.speed_scale;
+                    }
+                }
+            }
+        }
+        1.0
+    }
     pub fn point_actor_solid(&self, x: f32, y: f32) -> bool {
         self.point_solid_for(x, y, true)
     }
@@ -3047,7 +3113,7 @@ impl Physics {
             world.solid(
                 (player.x + dx).floor() as i32,
                 (player.y + 19.6).floor() as i32,
-            ) || self.point_actor_solid(player.x + dx, player.y + 19.6)
+            ) || self.actor_supported_at(player.x + dx, player.y + 19.0, player.y + 19.6)
         });
         let lava_near = crate::lava_motion::near(world, camera);
         let lava_motion = crate::lava_motion::Motion::configured();
@@ -3087,6 +3153,7 @@ impl Physics {
         } else {
             0.85
         };
+        let tree_speed = self.actor_tree_speed([player.x, player.y], [4.0, 19.0]);
         let mut field_command = 0.0;
         let mut applied_delta = field_acceleration.map(|a| a * dt);
         {
@@ -3104,7 +3171,9 @@ impl Physics {
                 v.x = if wall {
                     0.0
                 } else {
-                    direction * 76.0 / PX * (1.0 + (lava_motion.actor_speed - 1.0) * actor_lava)
+                    direction * 76.0 / PX
+                        * tree_speed
+                        * (1.0 + (lava_motion.actor_speed - 1.0) * actor_lava)
                 };
                 if !wall && grounded && surface_friction < 0.8 {
                     v.x = crate::engine::surface_motion::approach(
@@ -3268,7 +3337,17 @@ impl Physics {
         }
         self.apply_fields();
         self.apply_flows(dt);
-        self.scene.step();
+        let passage = crate::catalog::get().tree_passage;
+        self.scene.step_with_events(
+            &crate::engine::one_way::OneWayContacts {
+                actors: Group::GROUP_2,
+                platforms: Group::GROUP_3,
+                skin: passage.support_skin / PX,
+                min_up_normal: passage.min_up_normal,
+                dt,
+            },
+            &(),
+        );
         if !free_camera {
             let b = &self.scene.bodies[self.player];
             let t = b.translation() * PX;

@@ -1,0 +1,14 @@
+{
+  "enabled": true,
+  "noise_salt": 1397641047,
+  "spawn_limit": 897,
+  "attempts_per_tick": 3,
+  "initial_wind_scale": 0.6,
+  "initial_fall_speed": 18.0,
+  "speed_variants": 19,
+  "lifetime": 18.0,
+  "blanket_depth": [
+    2,
+    4
+  ]
+}

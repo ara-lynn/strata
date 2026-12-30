@@ -132,7 +132,17 @@ pub fn run() -> Result<()> {
         "GPU flight clipped upward/lateral blast velocity: {:?}",
         p.motion
     );
+    let drag = strata_native::catalog::get().particle_motion_table()[4].air_drag;
+    let expected_vx = 1700.0 * (-drag / 60.0).exp();
+    ensure!(
+        (p.motion[2] - expected_vx).abs() < 0.01,
+        "GPU motion ignored catalog damping: vx={} expected={expected_vx}",
+        p.motion[2]
+    );
     drain(&mut g, &mut probe)?;
+    println!(
+        "GPU GAME MATERIAL DAMPING PASS: live GPU velocity agrees with the loaded material profile"
+    );
     println!(
         "GPU GAME VELOCITY PASS: upward/lateral explosion speed is not clipped to falling terminal speed"
     );

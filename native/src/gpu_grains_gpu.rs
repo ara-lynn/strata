@@ -147,13 +147,7 @@ impl GpuGrains {
         let backend = GpuParticles::new(device, [512, 384], CAPACITY)?;
         let table = std::array::from_fn(|i| {
             let m = strata_native::catalog::get().material(i as u8);
-            let drag = match i {
-                3 => 1.0,
-                4 => 0.22,
-                5 => 0.55,
-                7 => 0.25,
-                _ => 0.6,
-            };
+            let drag = strata_native::catalog::get().particle_motion_table()[i].air_drag;
             let response = strata_native::gpu_grains::blast_response(i as u8);
             MotionMaterial {
                 dynamics: [

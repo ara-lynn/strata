@@ -17,13 +17,35 @@ pub struct Shockwave {
     pub duration: f32,
     pub strength: f32,
 }
-#[derive(Default)]
+struct Smoke {
+    position: [f32; 2],
+    radius: f32,
+    life: f32,
+    velocity: [f32; 2],
+}
 pub struct Effects {
+    presets: crate::effect_data::CompiledEffects,
     pub flashes: Vec<Flash>,
     pub shockwaves: Vec<Shockwave>,
-    smoke: Vec<([f32; 2], f32, f32)>,
+    smoke: Vec<Smoke>,
+}
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            presets: crate::game_data::live().effects,
+            flashes: Vec::new(),
+            shockwaves: Vec::new(),
+            smoke: Vec::new(),
+        }
+    }
 }
 impl Effects {
+    /// Future emissions use this validated snapshot; live effects retain their
+    /// original lifetime, radiance, shape and smoke velocity.
+    pub fn set_presets(&mut self, presets: crate::effect_data::CompiledEffects) {
+        self.presets = presets;
+    }
+
     pub fn flash(
         &mut self,
         position: [f32; 2],
@@ -45,31 +67,51 @@ impl Effects {
         });
     }
     pub fn muzzle(&mut self, p: [f32; 2]) {
-        self.flash(p, 48.0, [1.0, 0.69, 0.3], 2.8, 0.065);
+        let preset = self.presets.data().muzzle;
+        let f = preset.flash;
+        self.flash(p, preset.radius, f.color, f.energy, f.duration);
     }
     pub fn impact(&mut self, p: [f32; 2], radius: f32) {
-        let large = radius > 6.0;
+        let preset = self.presets.data().impact;
+        let large = radius > preset.large_threshold;
+        let f = if large {
+            preset.large_flash
+        } else {
+            preset.small_flash
+        };
         self.flash(
             p,
-            if large { radius * 5.0 } else { 24.0 },
-            [1.0, 0.46, 0.12],
-            if large { 6.0 } else { 1.6 },
-            if large { 0.28 } else { 0.075 },
+            if large {
+                radius * preset.large_radius_scale
+            } else {
+                preset.small_radius
+            },
+            f.color,
+            f.energy,
+            f.duration,
         );
         if large {
             if self.shockwaves.len() >= 8 {
                 self.shockwaves.remove(0);
             }
+            let w = preset.wave;
             self.shockwaves.push(Shockwave {
                 position: p,
-                radius: (radius * 7.0).clamp(40.0, 256.0),
+                radius: (radius * w.radius_scale).clamp(w.radius_range[0], w.radius_range[1]),
                 age: 0.0,
-                duration: 0.42,
-                strength: (radius * 0.18).clamp(1.5, 5.0),
+                duration: w.duration,
+                strength: (radius * w.strength_scale)
+                    .clamp(w.strength_range[0], w.strength_range[1]),
             });
         }
         if large && self.smoke.len() < 32 {
-            self.smoke.push((p, radius * 0.45, 0.32));
+            let s = preset.smoke;
+            self.smoke.push(Smoke {
+                position: p,
+                radius: radius * s.radius_scale,
+                life: s.duration,
+                velocity: s.velocity,
+            });
         }
     }
     pub fn step(&mut self, dt: f32) {
@@ -82,8 +124,8 @@ impl Effects {
             f.life > 0.0
         });
         self.smoke.retain_mut(|s| {
-            s.2 -= dt;
-            s.2 > 0.0
+            s.life -= dt;
+            s.life > 0.0
         });
     }
     pub fn lights(&self, camera: [f32; 2]) -> Vec<[f32; 8]> {
@@ -117,9 +159,9 @@ impl Effects {
             .collect()
     }
     pub fn smoke_sources(&self) -> impl Iterator<Item = FireSource> + '_ {
-        self.smoke.iter().map(|(p, r, _)| FireSource {
-            position: [p[0], p[1], *r, 0.0],
-            flow: [0.0, -24.0, 0.0, 0.0],
+        self.smoke.iter().map(|s| FireSource {
+            position: [s.position[0], s.position[1], s.radius, 0.0],
+            flow: [s.velocity[0], s.velocity[1], 0.0, 0.0],
         })
     }
 }

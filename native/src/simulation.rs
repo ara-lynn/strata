@@ -62,6 +62,7 @@ pub struct Simulation {
     pub insects: crate::insects::Insects,
     pub bubbles: crate::bubbles::Bubbles,
     particle_index: crate::particle_contacts::ParticleIndex,
+    particle_rates: crate::particle_rates::ParticleRates,
     pub world: World,
     pub map_metadata: crate::editor::MapMetadata,
     pub buildings: crate::buildings::Buildings,
@@ -574,6 +575,7 @@ impl Simulation {
             camera: [(start as f32 - 190.0).max(0.0), y - 165.0],
             grains: Vec::new(),
             particle_index: Default::default(),
+            particle_rates: crate::particle_rates::ParticleRates::new(1.0 / 60.0),
             free_camera: false,
             night: false,
             tick: 0,
@@ -1416,7 +1418,8 @@ impl Simulation {
                 (cache_end[1] - cache_origin[1] + 1) as usize,
             ],
         );
-        let rates = crate::particle_rates::ParticleRates::new(dt);
+        self.particle_rates.update_dt(dt);
+        let rates = &self.particle_rates;
         let material_table = crate::catalog::get().material_table();
         let profiles = crate::catalog::get().material_profiles();
         let fields = &self.physics.fields;

@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "muzzle": {
+    "radius": 48.0,
+    "flash": {
+      "color": [
+        1.0,
+        0.69,
+        0.3
+      ],
+      "energy": 2.8,
+      "duration": 0.065
+    }
+  },
+  "impact": {
+    "large_threshold": 6.0,
+    "small_radius": 24.0,
+    "large_radius_scale": 5.0,
+    "small_flash": {
+      "color": [
+        1.0,
+        0.46,
+        0.12
+      ],
+      "energy": 1.6,
+      "duration": 0.075
+    },
+    "large_flash": {
+      "color": [
+        1.0,
+        0.46,
+        0.12
+      ],
+      "energy": 6.0,
+      "duration": 0.28
+    },
+    "wave": {
+      "radius_scale": 7.0,
+      "radius_range": [
+        40.0,
+        256.0
+      ],
+      "duration": 0.42,
+      "strength_scale": 0.18,
+      "strength_range": [
+        1.5,
+        5.0
+      ]
+    },
+    "smoke": {
+      "radius_scale": 0.45,
+      "duration": 0.32,
+      "velocity": [
+        0.0,
+        -24.0
+      ]
+    }
+  }
+}

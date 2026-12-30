@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "fallback": {
+    "air_drag": 0.6,
+    "floor_drag": 12.0
+  },
+  "overrides": [
+    {
+      "id": 3,
+      "profile": {
+        "air_drag": 1.0,
+        "floor_drag": 5.0
+      }
+    },
+    {
+      "id": 4,
+      "profile": {
+        "air_drag": 0.22,
+        "floor_drag": 9.0
+      }
+    },
+    {
+      "id": 5,
+      "profile": {
+        "air_drag": 0.55,
+        "floor_drag": 12.0
+      }
+    },
+    {
+      "id": 7,
+      "profile": {
+        "air_drag": 0.25,
+        "floor_drag": 20.0
+      }
+    },
+    {
+      "id": 11,
+      "profile": {
+        "air_drag": 3.0,
+        "floor_drag": 12.0
+      }
+    },
+    {
+      "id": 14,
+      "profile": {
+        "air_drag": 0.6,
+        "floor_drag": 8.0
+      }
+    }
+  ]
+}

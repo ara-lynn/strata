@@ -24,6 +24,7 @@ pub fn run() -> Result<()> {
     let mut weapons = old.weapons.clone();
     weapons[0].cooldown = 0.42;
     let next = Arc::new(LiveData {
+        effects: old.effects,
         atlas: atlases.iter().flatten().copied().collect(),
         atlases,
         weapons,

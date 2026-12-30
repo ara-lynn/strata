@@ -38,10 +38,23 @@ impl Default for Weather {
 }
 impl Weather {
     pub fn raining_at(&self, world: &World, position: [f32; 2]) -> bool {
+        self.raining_at_profile(world, position, crate::weather_data::get())
+    }
+    fn raining_at_profile(
+        &self,
+        world: &World,
+        position: [f32; 2],
+        recipe: &crate::weather_data::CompiledWeather,
+    ) -> bool {
+        let p = &recipe.profile;
+        let r = &p.rain;
         self.enabled
+            && r.enabled
             && !crate::snow::region(position[0] as i32)
-            && position[1] < (world.terrain.surface(position[0] as i32) + 4) as f32
-            && Noise(world.terrain.seed ^ 0x719).sample(position[0] as f64 * 0.0017, 41.0) > -0.1
+            && position[1] < (world.terrain.surface(position[0] as i32) + r.surface_margin) as f32
+            && Noise(world.terrain.seed ^ p.noise_salt)
+                .sample(position[0] as f64 * r.patch_scale, r.patch_y)
+                > r.patch_threshold
     }
     pub fn reset_transient(&mut self) {
         self.surface = Default::default();
@@ -81,15 +94,19 @@ impl Weather {
     ) {
         self.wet_cells.clear();
         self.surface.begin(tick);
-        let n = Noise(world.terrain.seed ^ 0x719);
-        if self.enabled && self.drops.len() < 1200 {
-            for i in 0..4 {
+        let recipe = crate::weather_data::get();
+        let p = &recipe.profile;
+        let rain_profile = &p.rain;
+        let drips = &p.drips;
+        let n = Noise(world.terrain.seed ^ p.noise_salt);
+        if self.enabled && self.drops.len() < p.max_drops {
+            for i in 0..rain_profile.attempts_per_tick as i32 {
                 let h = n.hash(tick as i32, i);
                 let x = camera[0] - 30.0 + (h % 460) as f32;
                 let y = camera[1] - 5.0;
-                let rain = self.raining_at(world, [x, y]);
+                let rain = self.raining_at_profile(world, [x, y], recipe);
                 if rain
-                    && y < (world.terrain.surface(x as i32) - 2) as f32
+                    && y < (world.terrain.surface(x as i32) - rain_profile.spawn_clearance) as f32
                     && world.get(x as i32, y as i32) == Some(0)
                     && !object_solid(x, y)
                 {
@@ -97,33 +114,34 @@ impl Weather {
                         id: 0,
                         x,
                         y,
-                        vx: wind * 1.3,
-                        vy: 150.0 + (h % 31) as f32,
-                        life: 3.0,
+                        vx: wind * rain_profile.initial_wind_scale,
+                        vy: rain_profile.initial_fall_speed
+                            + (h % rain_profile.speed_variants) as f32,
+                        life: rain_profile.lifetime,
                         forced: false,
                         forecast_velocity: [0.0; 2],
                     });
                 }
             }
-            if tick.is_multiple_of(12) {
-                let h = n.hash(tick as i32, 91);
+            if drips.enabled && tick.is_multiple_of(drips.period_ticks) {
+                let h = n.hash(tick as i32, drips.hash_lane);
                 let x = camera[0] + (h % 400) as f32;
                 for dy in 0..300 {
                     let y = camera[1] as i32 + dy;
-                    if y > world.terrain.surface(x as i32) + 25
+                    if y > world.terrain.surface(x as i32) + drips.min_depth
                         && world.get(x as i32, y) == Some(0)
                         && !object_solid(x, y as f32)
                         && world
                             .get(x as i32, y - 1)
-                            .is_some_and(|m| matches!(m, 1 | 2 | 6 | 10))
+                            .is_some_and(|m| recipe.supports_drip(m))
                     {
                         self.drops.push(Drop {
                             id: 0,
                             x,
                             y: y as f32,
                             vx: 0.0,
-                            vy: 8.0,
-                            life: 4.0,
+                            vy: drips.initial_fall_speed,
+                            life: drips.lifetime,
                             forced: false,
                             forecast_velocity: [0.0; 2],
                         });

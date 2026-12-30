@@ -207,3 +207,37 @@ GPU-preview теперь запрещает совпадение конечны�
 ```
 
 `--offline` требует заранее загруженных зависимостей; при первой сборке на новом компьютере его можно убрать. Dev-сборка из `package-gpu-test-macos.sh` не эквивалентна release по производительности. Флаг `--gpu-resident` в принятой версии отсутствует. Локальная `STRATA-Stable.app` — сохранённая сборка, она не включается в Git. [Откат и критерии повторного включения](../research/gpu-resident-rollback-2026-12-29.md).
+
+
+### Проверка переноса погодных рецептов
+
+```sh
+./native/run.sh test --locked --offline --test weather_profiles --test game_data --test weather_forces --test rain_contacts --test environment
+./native/run.sh test --locked --offline --test weather_profiles weather_tick_cost -- --ignored --nocapture
+```
+
+Погодные значения редактируются в `games/strata/world.json::weather` и применяются после перезапуска. Для сравнения производительности используется одинаковый профиль сборки и сцена; dev `.app` не сравнивается по FPS с принятой release `.app`. Стабильная сборка сохраняется отдельно, игровые проверки не перезапускают её автоматически.
+
+
+### Проверка переноса рецепта снегопада
+
+```sh
+./native/run.sh test --locked --offline --test snowfall_profiles --test snow --test material_volume --test weather_profiles --test game_data
+./native/run.sh test --locked --offline --test snowfall_profiles snowfall_tick_cost -- --ignored --nocapture
+```
+
+`world.json::weather.snow` изменяется с перезапуском. Перенос снежной области задаётся существующим snow_region; новая карта не обязательна для генерации в ещё не посещённых колонках, а прежний сохранённый снег автоматически не удаляется. Стабильная .app сохраняется отдельно от сборки STRATA-Data-Test.app.
+
+
+### Проверка живых пресетов эффектов
+
+```sh
+./native/run.sh test --locked --offline --test effects --test effect_presets --test game_data --test glow
+./native/run.sh test --locked --offline --test effect_presets effect_tick_cost -- --ignored --nocapture
+./native/run.sh run --locked --offline -- --light-test
+./native/run.sh run --locked --offline -- --content-test
+```
+
+В новой сборке редактируйте `games/strata/effects.json` выбранного пакета: числовые пресеты применяются без перезапуска, в том числе по F10. При запуске упакованного приложения его активный пакет может находиться в Contents/Resources/games/strata; для разработки задайте --game-dir явно. Уже созданные эффекты не меняются задним числом. При замене исполняемого файла запущенный процесс автоматически не обновляется.
+
+Профили движения частиц: `cargo test --locked --offline --test particle_motion --test particle_rates --test catalog --test game_data --test granular --test material_volume --test gpu_particle_ownership` из native; `strata-native --gpu-grains-test` без окна проверяет фактическую скорость GPU-частицы по загруженному профилю, контакты, оседание и checkpoint. Для сравнения старого/нового кэша: `cargo test --release --locked --offline --test particle_rates data_cache_matches_the_previous_cached_hot_path_cost -- --ignored --nocapture`. Ручной benchmark не является автоматическим требованием определённого FPS.

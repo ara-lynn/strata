@@ -1051,8 +1051,11 @@ impl Kikimoras {
                 world.solid(
                     (e.position[0] + dx) as i32,
                     (e.position[1] + e.kind.height() + 0.7) as i32,
-                ) || physics
-                    .point_actor_solid(e.position[0] + dx, e.position[1] + e.kind.height() + 0.7)
+                ) || physics.actor_supported_at(
+                    e.position[0] + dx,
+                    e.position[1] + e.kind.height(),
+                    e.position[1] + e.kind.height() + 0.7,
+                )
             });
             let avoid_water = water_possible && e.kind.definition().avoid_water && !e.kind.bird();
             if avoid_water
@@ -1088,7 +1091,7 @@ impl Kikimoras {
                     .map(|t| t * e.kind.height())
                     .any(|dy| {
                         world.solid(front as i32, (e.position[1] + dy) as i32)
-                            || physics.point_actor_solid(front, e.position[1] + dy)
+                            || physics.point_actor_barrier(front, e.position[1] + dy)
                     });
             let jump_safe = !avoid_water
                 || !e.grounded
@@ -1108,12 +1111,14 @@ impl Kikimoras {
             if e.kind == Kind::Hare && !jump_safe {
                 direction = 0.0;
             }
+            let tree_speed = physics.actor_tree_speed(e.position, [e.kind.half(), e.kind.height()]);
             let body = &mut physics.scene.bodies[handle];
             let mut v = body.linvel() * PX;
             v.x = direction
                 * config.speed
                 * if target.is_some() { 1.0 } else { 0.45 }
                 * (1.0 - water * 0.55)
+                * tree_speed
                 + e.knockback[0];
             if e.kind.leaps()
                 && e.mode == Mode::Attack

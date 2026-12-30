@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 pub const SNOW: u8 = 21;
 pub const MAX_FLAKES: usize = 4096;
-pub const START: i32 = 768;
-pub const END: i32 = 1536;
 pub fn region(x: i32) -> bool {
     {
         let r = crate::game_data::initial().world.snow_region;
@@ -692,7 +690,11 @@ impl Snow {
                 256,
             ]);
         }
-        if !((camera[0] as i32 + 416) >= START && (camera[0] as i32) < END && self.enabled)
+        let game = crate::game_data::initial();
+        let recipe = &game.weather.profile.snow;
+        let [start, end] = game.world.snow_region;
+        let emitting = self.enabled && recipe.enabled;
+        if !((camera[0] as i32 + 416) >= start && (camera[0] as i32) < end && emitting)
             && self.flakes.is_empty()
             && self.caps.is_empty()
         {
@@ -700,21 +702,24 @@ impl Snow {
         }
         self.index.rebuild_chemical(physics);
         // Seed a shallow blanket once, only when each surface column is resident.
-        let n = Noise(world.terrain.seed ^ 0x534e4f57);
-        if self.enabled {
-            for x in (camera[0] as i32 - 16).max(START)..(camera[0] as i32 + 416).min(END) {
+        let n = Noise(world.terrain.seed ^ recipe.noise_salt);
+        if emitting {
+            for x in (camera[0] as i32 - 16).max(start)..(camera[0] as i32 + 416).min(end) {
                 let y = world.terrain.surface(x);
                 if self.seeded.contains(&x)
                     || y < camera[1] as i32
                     || y > camera[1] as i32 + 300
                     || world.get(x, y).is_none()
-                    || world.get(x, y - 4).is_none()
+                    || world
+                        .get(x, y - i32::from(recipe.blanket_depth[1]))
+                        .is_none()
                 {
                     continue;
                 }
                 self.seeded.insert(x);
                 if world.solid(x, y) {
-                    for d in 1..=2 + (n.hash(x, 0) % 3) as i32 {
+                    let [min, max] = recipe.blanket_depth;
+                    for d in 1..=i32::from(min) + (n.hash(x, 0) % u32::from(max - min + 1)) as i32 {
                         if world.get(x, y - d) == Some(0)
                             && !self.index.contacts(physics).cell_overlap(x, y - d)
                             && self
@@ -730,21 +735,21 @@ impl Snow {
                     }
                 }
             }
-            if self.flakes.len() < 897 {
-                for i in 0..3 {
+            if self.flakes.len() < recipe.spawn_limit {
+                for i in 0..recipe.attempts_per_tick as i32 {
                     let h = n.hash(tick as i32, i);
                     let x = camera[0] - 16.0 + (h % 432) as f32;
-                    if region(x as i32)
+                    if (start..end).contains(&(x as i32))
                         && camera[1] < (world.terrain.surface(x as i32) - 3) as f32
                         && world.get(x as i32, camera[1] as i32 - 3) == Some(0)
                     {
                         self.flakes.push(Flake {
                             x,
                             y: camera[1] - 3.0,
-                            vx: wind * 0.6,
-                            vy: 18.0 + (h % 19) as f32,
+                            vx: wind * recipe.initial_wind_scale,
+                            vy: recipe.initial_fall_speed + (h % recipe.speed_variants) as f32,
                             seed: h,
-                            life: 18.0,
+                            life: recipe.lifetime,
                             heat_grace: 0.0,
                         });
                     }
