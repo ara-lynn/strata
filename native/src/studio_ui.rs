@@ -58,6 +58,8 @@ pub struct Studio {
     pub selected_actor: Option<u32>,
     pub(super) transform: Option<crate::studio_scene::TransformDraft>,
     pub pick_planes: [bool; 3],
+    pub(super) members: Vec<crate::studio_scene::Target>,
+    pub(super) marquee: Option<crate::studio_group::Marquee>,
     pub(super) gizmo: Option<crate::studio_gizmo::Gesture>,
     pub pending_map: Option<MapAction>,
     root: Option<PathBuf>,
@@ -140,6 +142,8 @@ impl Studio {
             selected_actor: None,
             transform: None,
             pick_planes: [true; 3],
+            members: Vec::new(),
+            marquee: None,
             gizmo: None,
             pending_map: None,
             root,
@@ -257,6 +261,8 @@ impl Studio {
         self.overview = false;
         self.map = None;
         self.mode = mode;
+        self.members.clear();
+        self.marquee = None;
         self.gizmo = None;
         self.transform = None;
         self.actor = None;
@@ -782,6 +788,7 @@ impl Studio {
                         if !self.overview {
                             let painter = ui.painter().with_clip_rect(self.area.intersect(image));
                             crate::studio_scene::outline(self, app, &layout, &painter);
+                            crate::studio_group::draw(self, app, &layout, &painter);
                             crate::studio_gizmo::draw(self, app, &layout, &painter);
                         }
                         self.layout = Some(if old_overview && !self.overview {
@@ -1294,6 +1301,18 @@ impl Studio {
             }
             Mode::Scene | Mode::Decoration => {
                 crate::studio_scene::browser(self, ui, app);
+                ui.small("Shift + щелчок — добавить/исключить. Пустое место + ЛКМ — рамка.");
+                if self.members.len() > 1 {
+                    ui.strong(format!("Выбрано объектов: {}", self.members.len()));
+                    ui.label("Переносите группу ручками во вьюпорте или клавишами-стрелками. Shift / сетка — шаг 8 px. Esc отменяет перенос.");
+                    ui.small("Поворот, копирование и удаление группы пока не поддерживаются.");
+                    if ui.button("Оставить один объект").clicked() {
+                        if let Some(target) = crate::studio_scene::selected(self, app) {
+                            crate::studio_scene::choose(self, app, target);
+                        }
+                    }
+                    return;
+                }
                 if let Some(id) = self.selected_actor {
                     if let Some(enemy) = app
                         .sim

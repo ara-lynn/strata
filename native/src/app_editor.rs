@@ -97,6 +97,20 @@ impl App {
         if self.storage_blocks_input() {
             return;
         }
+        if matches!(action, Action::Delete | Action::Duplicate)
+            && self.studio.as_ref().is_some_and(|s| s.members.len() > 1)
+        {
+            self.status = "Для этой операции выберите один объект".into();
+            return;
+        }
+        if action == Action::Run
+            && self
+                .studio
+                .as_ref()
+                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+        {
+            self.finish_studio_pointer(false);
+        }
         if action != Action::Seed {
             self.commit_seed();
         }
@@ -403,11 +417,13 @@ impl App {
     }
     pub(super) fn editor_mouse(&mut self, button: MouseButton, state: ElementState) -> bool {
         let pressed = state == ElementState::Pressed;
-        if self.studio.as_ref().is_some_and(|s| s.gizmo.is_some()) {
+        if self
+            .studio
+            .as_ref()
+            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+        {
             if button == MouseButton::Left && !pressed {
-                let mut studio = self.studio.take().unwrap();
-                crate::studio_gizmo::finish(&mut studio, self, false);
-                self.studio = Some(studio);
+                self.finish_studio_pointer(false);
             }
             return true;
         }
@@ -506,9 +522,17 @@ impl App {
             self.input.lamp = false;
             self.right_down = false;
         }
-        if self.studio.as_ref().is_some_and(|s| s.gizmo.is_some()) {
+        if self
+            .studio
+            .as_ref()
+            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+        {
             let mut studio = self.studio.take().unwrap();
-            let handled = crate::studio_gizmo::motion(&mut studio, self, mouse);
+            let handled = if studio.marquee.is_some() {
+                crate::studio_group::motion(&mut studio, self, mouse)
+            } else {
+                crate::studio_gizmo::motion(&mut studio, self, mouse)
+            };
             self.studio = Some(studio);
             if handled {
                 return;
@@ -569,11 +593,12 @@ impl App {
         if key == KeyCode::Escape
             && down
             && !repeat
-            && self.studio.as_ref().is_some_and(|s| s.gizmo.is_some())
+            && self
+                .studio
+                .as_ref()
+                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
         {
-            let mut studio = self.studio.take().unwrap();
-            crate::studio_gizmo::finish(&mut studio, self, true);
-            self.studio = Some(studio);
+            self.finish_studio_pointer(true);
             return true;
         }
         if key == KeyCode::Tab {
@@ -724,6 +749,8 @@ impl App {
                 };
                 if let Some(studio) = &mut self.studio {
                     studio.selected_actor = None;
+                    studio.members.clear();
+                    studio.marquee = None;
                     studio.transform = None;
                     studio.actor = None;
                     studio.custom = None;
@@ -745,7 +772,10 @@ impl App {
         }
         if self.editor.enabled
             && self.editor.paused
-            && !self.studio.as_ref().is_some_and(|s| s.gizmo.is_some())
+            && !self
+                .studio
+                .as_ref()
+                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
         {
             let speed = if self.modifiers.shift_key() {
                 900.0

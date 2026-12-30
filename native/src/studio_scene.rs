@@ -4,15 +4,11 @@ use crate::{
     editor_ui::Layout,
     studio_ui::{Mode, Studio, actor_name},
 };
+pub use strata_native::editor::EntityId as Target;
 use strata_native::{
     editor::MapTool,
     physics::{BodyKind, PX},
 };
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Actor(u32),
-    Prop(u32),
-}
 pub struct TransformDraft {
     target: Target,
     baseline: [f32; 3],
@@ -118,6 +114,13 @@ pub fn transform_controls(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App,
 }
 /// One key press is one transaction; held repeat never serializes large rasters.
 pub fn nudge(studio: &Studio, app: &mut App, delta: [f32; 2]) -> bool {
+    if studio.members.len() > 1 {
+        if app.editor.begin_group_move(&mut app.sim, &studio.members) {
+            app.editor.preview_group_move(&mut app.sim, delta);
+            app.editor.end(&mut app.sim);
+        }
+        return true;
+    }
     let Some(target) = selected(studio, app).filter(|t| selectable(studio, app, *t)) else {
         return false;
     };
@@ -213,6 +216,7 @@ pub fn pick(studio: &Studio, app: &App, point: [f32; 2], cycle: bool) -> Option<
     hits.get(next).map(|h| h.3)
 }
 pub fn clear(studio: &mut Studio, app: &mut App) {
+    studio.members.clear();
     app.editor.end(&mut app.sim);
     studio.selected_actor = None;
     app.editor.select_id(&app.sim, None);
@@ -226,6 +230,8 @@ pub fn choose(studio: &mut Studio, app: &mut App, target: Target) {
         return;
     }
     app.editor.end(&mut app.sim);
+    studio.members.clear();
+    studio.members.push(target);
     studio.actor = None;
     studio.custom = None;
     studio.selected_actor = None;
@@ -246,6 +252,13 @@ pub fn choose(studio: &mut Studio, app: &mut App, target: Target) {
     app.preview_pending = false;
 }
 pub fn focus(studio: &Studio, app: &mut App) {
+    if studio.members.len() > 1 {
+        if let Some(b) = crate::studio_group::bounds(studio, app) {
+            app.sim.camera = [(b[0] + b[2]) * 0.5 - 200.0, (b[1] + b[3]) * 0.5 - 150.0];
+            app.clamp_editor_camera();
+        }
+        return;
+    }
     let point = match selected(studio, app) {
         Some(Target::Actor(id)) => app
             .sim
@@ -295,9 +308,7 @@ pub fn browser(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App) {
             studio.pick_planes = [true; 3];
         }
     });
-    if selected(studio, app).is_some_and(|t| !selectable(studio, app, t)) {
-        clear(studio, app);
-    }
+    crate::studio_group::reconcile(studio, app);
     ui.small("Alt + щелчок — следующий объект под курсором");
     ui.strong("Список сцены");
     ui.add(
@@ -358,14 +369,19 @@ pub fn browser(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App) {
                     let response = ui
                         .add(
                             egui::Button::selectable(
-                                selected(studio, app) == Some(target),
+                                studio.members.contains(&target)
+                                    || selected(studio, app) == Some(target),
                                 title.as_str(),
                             )
                             .truncate(),
                         )
                         .on_hover_text(title);
                     if response.clicked() {
-                        choose(studio, app, target);
+                        if ui.input(|i| i.modifiers.shift) {
+                            crate::studio_group::toggle(studio, app, target);
+                        } else {
+                            choose(studio, app, target);
+                        }
                     }
                     if response.double_clicked() {
                         focus(studio, app);
@@ -374,6 +390,7 @@ pub fn browser(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App) {
             }
         });
     studio.scene_rows = rows;
+    crate::studio_group::reconcile(studio, app);
     ui.small(format!(
         "Найдено: {count}. Предметы — в загруженной области."
     ));
@@ -394,7 +411,21 @@ pub fn outline(studio: &Studio, app: &App, layout: &Layout, painter: &egui::Pain
     {
         return;
     }
-    let bounds = match selected(studio, app) {
+    let bounds = selected(studio, app).and_then(|target| bounds(app, target));
+    if let Some(b) = bounds {
+        let p = layout.point([b[0], b[1]], app.sim.camera);
+        let q = layout.point([b[2], b[3]], app.sim.camera);
+        painter.rect_stroke(
+            egui::Rect::from_min_max(egui::pos2(p[0], p[1]), egui::pos2(q[0], q[1])).expand(2.0),
+            0,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(105, 215, 189)),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+pub fn bounds(app: &App, target: Target) -> Option<[f32; 4]> {
+    match Some(target) {
         Some(Target::Actor(id)) => app
             .sim
             .enemies
@@ -411,15 +442,5 @@ pub fn outline(studio: &Studio, app: &App, layout: &Layout, painter: &egui::Pain
             [t.x - hx, t.y - hy, t.x + hx, t.y + hy]
         }),
         None => None,
-    };
-    if let Some(b) = bounds {
-        let p = layout.point([b[0], b[1]], app.sim.camera);
-        let q = layout.point([b[2], b[3]], app.sim.camera);
-        painter.rect_stroke(
-            egui::Rect::from_min_max(egui::pos2(p[0], p[1]), egui::pos2(q[0], q[1])).expand(2.0),
-            0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(105, 215, 189)),
-            egui::StrokeKind::Outside,
-        );
     }
 }

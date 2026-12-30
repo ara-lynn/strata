@@ -247,8 +247,46 @@ struct ObjectState {
     spec: Option<ObjectSpec>,
     lamp: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntityId {
+    Prop(u32),
+    Actor(u32),
+}
+#[derive(Clone)]
+struct GroupPropPose {
+    id: u32,
+    position: [f32; 2],
+    angle: f32,
+    velocity: [f32; 2],
+    omega: f32,
+    sleeping: bool,
+    root: Option<Root>,
+}
+#[derive(Clone)]
+enum MemberState {
+    Prop(Box<GroupPropPose>),
+    Actor(Box<crate::kikimora::Enemy>),
+}
+impl MemberState {
+    fn id(&self) -> EntityId {
+        match self {
+            Self::Prop(p) => EntityId::Prop(p.id),
+            Self::Actor(a) => EntityId::Actor(a.id),
+        }
+    }
+    fn pivot(&self) -> [f32; 2] {
+        match self {
+            Self::Prop(p) => p.root.as_ref().map_or(p.position, |r| [r.x, r.y]),
+            Self::Actor(a) => a.position,
+        }
+    }
+}
 #[derive(Clone)]
 enum Edit {
+    Group {
+        before: Vec<MemberState>,
+        after: Vec<MemberState>,
+    },
     Actor {
         before: Option<Box<crate::kikimora::Enemy>>,
         after: Option<Box<crate::kikimora::Enemy>>,
@@ -305,6 +343,8 @@ pub struct Editor {
     moving: Option<Box<ObjectState>>,
     moving_actor: Option<Box<crate::kikimora::Enemy>>,
     pose_dirty: bool,
+    group_moving: Vec<MemberState>,
+    group_delta: [f32; 2],
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -346,6 +386,8 @@ impl Default for Editor {
             moving: None,
             moving_actor: None,
             pose_dirty: false,
+            group_moving: Vec::new(),
+            group_delta: [0.0; 2],
         }
     }
 }
@@ -674,6 +716,8 @@ impl Editor {
         self.stroke_start = None;
         self.moving = None;
         self.moving_actor = None;
+        self.group_moving.clear();
+        self.group_delta = [0.0; 2];
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -1053,6 +1097,220 @@ impl Editor {
             _ => self.dab(s, p),
         }
     }
+    fn capture_group(s: &Simulation, ids: &[EntityId]) -> Option<Vec<MemberState>> {
+        ids.iter()
+            .map(|id| match *id {
+                EntityId::Prop(id) => {
+                    let p = s.physics.props.iter().find(|p| p.id == id)?;
+                    let b = s.physics.scene.bodies.get(p.handle)?;
+                    let center = b.translation() * PX;
+                    let velocity = b.linvel();
+                    Some(MemberState::Prop(Box::new(GroupPropPose {
+                        id,
+                        position: [center.x, center.y],
+                        angle: b.rotation().angle(),
+                        velocity: [velocity.x, velocity.y],
+                        omega: b.angvel(),
+                        sleeping: b.is_sleeping(),
+                        root: s.forest.roots.iter().find(|r| r.id == id).cloned(),
+                    })))
+                }
+                EntityId::Actor(id) => s
+                    .enemies
+                    .entities
+                    .iter()
+                    .find(|a| a.id == id)
+                    .cloned()
+                    .map(|a| MemberState::Actor(Box::new(a))),
+            })
+            .collect()
+    }
+    fn group_present(s: &Simulation, members: &[MemberState]) -> bool {
+        members.iter().all(|m| match m.id() {
+            EntityId::Prop(id) => s
+                .physics
+                .props
+                .iter()
+                .find(|p| p.id == id)
+                .is_some_and(|p| s.physics.scene.bodies.get(p.handle).is_some()),
+            EntityId::Actor(id) => s.enemies.entities.iter().any(|a| a.id == id),
+        })
+    }
+    fn apply_group(s: &mut Simulation, members: &[MemberState]) -> bool {
+        for m in members {
+            match m {
+                MemberState::Prop(p) => {
+                    let prop = s.physics.props.iter().find(|q| q.id == p.id).unwrap();
+                    let b = &mut s.physics.scene.bodies[prop.handle];
+                    b.set_translation(
+                        rapier2d::prelude::Vector::new(p.position[0] / PX, p.position[1] / PX),
+                        false,
+                    );
+                    b.set_rotation(rapier2d::prelude::Rotation::new(p.angle), false);
+                    b.set_linvel(
+                        rapier2d::prelude::Vector::new(p.velocity[0], p.velocity[1]),
+                        false,
+                    );
+                    b.set_angvel(p.omega, false);
+                    if p.sleeping {
+                        b.sleep();
+                    } else {
+                        b.wake_up(true);
+                    }
+                    if let Some(root) = &p.root {
+                        if let Some(live) = s.forest.roots.iter_mut().find(|r| r.id == p.id) {
+                            *live = root.clone();
+                        } else {
+                            s.forest.roots.push(root.clone());
+                        }
+                    } else {
+                        s.forest.roots.retain(|r| r.id != p.id);
+                    }
+                }
+                MemberState::Actor(a) => {
+                    if !s
+                        .enemies
+                        .edit_entity(a.id, Some((**a).clone()), &mut s.physics)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+    fn restore_group(s: &mut Simulation, members: &[MemberState]) -> bool {
+        if !Self::group_present(s, members)
+            || members.iter().any(|m| match m {
+                MemberState::Actor(a) => {
+                    !a.position.into_iter().chain(a.velocity).all(f32::is_finite)
+                        || !a.health.is_finite()
+                }
+                MemberState::Prop(p) => !p
+                    .position
+                    .into_iter()
+                    .chain(p.velocity)
+                    .chain([p.angle, p.omega])
+                    .all(f32::is_finite),
+            })
+        {
+            return false;
+        }
+        let ids: Vec<_> = members.iter().map(MemberState::id).collect();
+        let Some(live) = Self::capture_group(s, &ids) else {
+            return false;
+        };
+        if Self::apply_group(s, members) {
+            true
+        } else {
+            Self::apply_group(s, &live);
+            false
+        }
+    }
+    pub fn begin_group_move(&mut self, s: &mut Simulation, ids: &[EntityId]) -> bool {
+        if !self.paused || self.waiting || ids.len() < 2 || ids.len() > 512 {
+            return false;
+        }
+        let unique: std::collections::HashSet<_> = ids.iter().copied().collect();
+        if unique.len() != ids.len() {
+            return false;
+        }
+        self.end(s);
+        let Some(members) = Self::capture_group(s, ids) else {
+            return false;
+        };
+        if members.iter().any(|m| !Self::valid_position(m.pivot())) {
+            return false;
+        }
+        // Paused actors must shed transient runtime bodies before their pose changes.
+        for m in &members {
+            if let MemberState::Actor(a) = m {
+                if !s
+                    .enemies
+                    .edit_entity(a.id, Some((**a).clone()), &mut s.physics)
+                {
+                    return false;
+                }
+            }
+        }
+        self.group_moving = members;
+        self.group_delta = [0.0; 2];
+        self.tool = MapTool::Select;
+        self.dragging = true;
+        true
+    }
+    pub fn preview_group_move(&mut self, s: &mut Simulation, mut delta: [f32; 2]) -> bool {
+        if !self.dragging
+            || !self.paused
+            || self.waiting
+            || self.group_moving.is_empty()
+            || !delta.into_iter().all(f32::is_finite)
+            || !Self::group_present(s, &self.group_moving)
+        {
+            return false;
+        }
+        // Clamp one common delta, never individual members: preserve relative positions.
+        for axis in 0..2 {
+            let limit = if axis == 0 {
+                crate::terrain::WIDTH
+            } else {
+                crate::terrain::HEIGHT
+            } as f32;
+            let limit = limit.next_down();
+            let min = self
+                .group_moving
+                .iter()
+                .map(|m| m.pivot()[axis])
+                .fold(f32::INFINITY, f32::min);
+            let max = self
+                .group_moving
+                .iter()
+                .map(|m| m.pivot()[axis])
+                .fold(f32::NEG_INFINITY, f32::max);
+            delta[axis] = delta[axis].clamp(-min, limit - max);
+        }
+        for m in &self.group_moving {
+            let old = m.pivot();
+            let position = [old[0] + delta[0], old[1] + delta[1]];
+            match m {
+                MemberState::Prop(p) => {
+                    let prop = s.physics.props.iter().find(|q| q.id == p.id).unwrap();
+                    let b = &mut s.physics.scene.bodies[prop.handle];
+                    b.set_translation(
+                        rapier2d::prelude::Vector::new(
+                            (p.position[0] + delta[0]) / PX,
+                            (p.position[1] + delta[1]) / PX,
+                        ),
+                        true,
+                    );
+                    b.set_rotation(rapier2d::prelude::Rotation::new(p.angle), true);
+                    if let Some(before) = &p.root {
+                        if let Some(root) = s.forest.roots.iter_mut().find(|r| r.id == p.id) {
+                            root.x = before.x + delta[0];
+                            root.y = before.y + delta[1];
+                            root.base_angle = before.base_angle;
+                        }
+                    }
+                }
+                MemberState::Actor(before) => {
+                    let a = s
+                        .enemies
+                        .entities
+                        .iter_mut()
+                        .find(|a| a.id == before.id)
+                        .unwrap();
+                    a.position = position;
+                    a.home = std::array::from_fn(|i| before.home[i] + delta[i]);
+                    if a.kind.bird() {
+                        a.flight = Some(crate::raven::Flight::new(position));
+                    }
+                }
+            }
+        }
+        self.group_delta = delta;
+        self.pose_dirty = delta != [0.0; 2];
+        true
+    }
     /// Preview a whole pose inside an existing gesture, with no history/raster copy.
     pub fn preview_move(&mut self, s: &mut Simulation, pivot: [f32; 2], angle: f32) -> bool {
         if !self.dragging
@@ -1088,7 +1346,13 @@ impl Editor {
     }
     /// Cancel only a live move; it must not consume the previous Undo entry.
     pub fn cancel_move(&mut self, s: &mut Simulation) -> bool {
-        if let Some(before) = &self.moving {
+        if !self.group_moving.is_empty() {
+            if !Self::restore_group(s, &self.group_moving) {
+                return false;
+            }
+            self.group_moving.clear();
+            self.group_delta = [0.0; 2];
+        } else if let Some(before) = &self.moving {
             if s.physics
                 .check_restore(&before.prop, Some(before.prop.id))
                 .is_err()
@@ -1177,6 +1441,18 @@ impl Editor {
         self.last = Some(p);
     }
     pub fn end(&mut self, s: &mut Simulation) {
+        if !self.group_moving.is_empty() {
+            let before = std::mem::take(&mut self.group_moving);
+            if self.group_delta != [0.0; 2] {
+                let ids: Vec<_> = before.iter().map(MemberState::id).collect();
+                if let Some(after) = Self::capture_group(s, &ids) {
+                    self.push(Edit::Group { before, after });
+                } else {
+                    Self::restore_group(s, &before);
+                }
+            }
+            self.group_delta = [0.0; 2];
+        }
         if let Some(before) = self.moving_actor.take() {
             let after = s
                 .enemies
@@ -1444,6 +1720,11 @@ impl Editor {
     }
     fn playback(&mut self, s: &mut Simulation, edit: &Edit, forward: bool) -> bool {
         match edit {
+            Edit::Group { before, after } => {
+                if !Self::restore_group(s, if forward { after } else { before }) {
+                    return false;
+                }
+            }
             Edit::Actor { before, after } => {
                 let next = if forward { after } else { before };
                 let id = before.as_ref().or(after.as_ref()).unwrap().id;

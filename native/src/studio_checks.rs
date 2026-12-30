@@ -591,6 +591,7 @@ pub fn run() -> Result<()> {
     scene_layers(&mut app)?;
     transforms(&mut app)?;
     gizmos(&mut app)?;
+    groups(&mut app)?;
     println!(
         "GPU STUDIO PASS: 5 egui modes · native mesh painter · canvas input · actor undo/redo · DPI/zoom picking · cursor anchored zoom"
     );
@@ -932,6 +933,215 @@ fn gizmos(app: &mut App) -> Result<()> {
     capture::write_ppm("/tmp/strata-studio-gizmo.ppm", 1600, 1000, &pixels)?;
     println!(
         "GIZMO PASS: DPI 1/2 · zoom 0.5/1/2 · axis lock · rotation seam + 15deg snap · free drag Esc · one Undo per gesture"
+    );
+    Ok(())
+}
+
+fn groups(app: &mut App) -> Result<()> {
+    use crate::{
+        studio_group,
+        studio_scene::{self as scene, Target},
+    };
+    use strata_native::{
+        editor::Editor,
+        physics::{BodyKind, Physics},
+    };
+    use winit::{
+        dpi::PhysicalPosition,
+        event::{ElementState, MouseButton},
+        keyboard::{KeyCode, ModifiersState},
+    };
+    app.editor.end(&mut app.sim);
+    app.sim.physics = Physics::new(600.0, 1420.0);
+    app.sim.enemies.clear_runtime();
+    app.sim.enemies.entities.clear();
+    app.sim.forest.roots.clear();
+    app.sim.scenery.lamps.clear();
+    app.sim.map_metadata.objects.clear();
+    app.editor.clear_history();
+    app.editor.mark_map_saved(app.editor.map_revision());
+    let mut studio = app.studio.take().unwrap();
+    studio.change_mode(Mode::Scene, app);
+    scene::clear(&mut studio, app);
+    studio.pick_planes = [true; 3];
+    studio.zoom = 1.0;
+    app.studio = Some(studio);
+    app.sim.camera = [400.25, 1250.75];
+    let a = app
+        .sim
+        .physics
+        .spawn_custom(BodyKind::Crate, 540.0, 1400.0, [16.0; 2])
+        .unwrap();
+    let b = app
+        .sim
+        .physics
+        .spawn_custom(BodyKind::Crate, 600.0, 1400.0, [16.0; 2])
+        .unwrap();
+    let c = app
+        .sim
+        .enemies
+        .spawn_kind(Kind::Hare, [650.0, 1400.0])
+        .unwrap();
+    app.studio_present();
+    app.studio_present();
+    let rev = app.editor.map_revision();
+    let chunks = app.sim.world.chunks.len();
+    app.studio_place([540.0, 1400.0]);
+    app.editor_mouse(MouseButton::Left, ElementState::Released);
+    app.modifiers = ModifiersState::SHIFT;
+    app.studio_place([600.0, 1400.0]);
+    let actor = app.sim.enemies.entities.iter().find(|e| e.id == c).unwrap();
+    let bounds = scene::actor_bounds(actor);
+    app.studio_place([(bounds[0] + bounds[2]) * 0.5, (bounds[1] + bounds[3]) * 0.5]);
+    app.modifiers = ModifiersState::empty();
+    ensure!(
+        app.studio.as_ref().unwrap().members.len() == 3,
+        "Shift picking failed to mix prop/actor ID namespaces"
+    );
+    ensure!(
+        app.editor.map_revision() == rev && !app.editor.has_unsaved_changes(),
+        "selection changed the map"
+    );
+    let mut studio = app.studio.take().unwrap();
+    studio_group::toggle(&mut studio, app, Target::Prop(b));
+    ensure!(
+        studio.members.len() == 2,
+        "Shift toggle did not remove member"
+    );
+    studio_group::toggle(&mut studio, app, Target::Prop(b));
+    app.studio = Some(studio);
+    let group = studio_group::bounds(app.studio.as_ref().unwrap(), app).unwrap();
+    let pivot = [(group[0] + group[2]) * 0.5, (group[1] + group[3]) * 0.5];
+    app.studio_place(pivot);
+    ensure!(
+        app.studio.as_ref().unwrap().gizmo.is_some(),
+        "group center did not start gesture"
+    );
+    let layout = app.layout();
+    let p = layout.point([pivot[0] + 16.0, pivot[1] - 8.0], app.sim.camera);
+    app.cursor = PhysicalPosition::new((p[0] * layout.dpi) as f64, (p[1] * layout.dpi) as f64);
+    app.editor_motion();
+    ensure!(
+        (Editor::object_pose(&app.sim, a).unwrap().0[0] - 556.0).abs() < 0.001,
+        "group did not move first prop"
+    );
+    ensure!(
+        (Editor::object_pose(&app.sim, b).unwrap().0[0] - 616.0).abs() < 0.001,
+        "group did not move second prop"
+    );
+    ensure!(
+        app.editor.map_revision() == rev,
+        "group preview created history"
+    );
+    app.editor_mouse(MouseButton::Left, ElementState::Released);
+    app.editor.undo(&mut app.sim);
+    ensure!(
+        app.editor.map_revision() == rev
+            && Editor::object_pose(&app.sim, a).unwrap().0 == [540.0, 1400.0],
+        "group Undo did not restore whole scene"
+    );
+    // Arrow nudge moves the entire selection; cancelling body drag retains it.
+    app.editor_key(KeyCode::ArrowRight, true, false, None);
+    app.editor_key(KeyCode::ArrowRight, false, false, None);
+    ensure!(
+        (Editor::object_pose(&app.sim, a).unwrap().0[0] - 541.0).abs() < 0.001
+            && (Editor::object_pose(&app.sim, b).unwrap().0[0] - 601.0).abs() < 0.001,
+        "group arrow moved only primary"
+    );
+    app.editor.undo(&mut app.sim);
+    app.studio_place([540.0, 1400.0]);
+    ensure!(
+        app.studio.as_ref().unwrap().gizmo.is_some(),
+        "selected member did not drag group"
+    );
+    let p = app.layout().point([560.0, 1410.0], app.sim.camera);
+    let dpi = app.layout().dpi;
+    app.cursor = PhysicalPosition::new((p[0] * dpi) as f64, (p[1] * dpi) as f64);
+    app.editor_motion();
+    app.editor_key(KeyCode::Escape, true, false, None);
+    ensure!(
+        app.studio.as_ref().unwrap().members.len() == 3
+            && app.editor.map_revision() == rev
+            && Editor::object_pose(&app.sim, a).unwrap().0 == [540.0, 1400.0],
+        "group body Esc lost members/history"
+    );
+    // A blank-area drag selects intersecting objects; it never starts terrain painting.
+    app.studio_place([520.0, 1370.0]);
+    ensure!(
+        app.studio.as_ref().unwrap().marquee.is_some(),
+        "blank drag did not start marquee"
+    );
+    let p = app.layout().point([615.0, 1420.0], app.sim.camera);
+    let dpi = app.layout().dpi;
+    app.cursor = PhysicalPosition::new((p[0] * dpi) as f64, (p[1] * dpi) as f64);
+    app.editor_motion();
+    app.editor_mouse(MouseButton::Left, ElementState::Released);
+    ensure!(
+        app.studio.as_ref().unwrap().members.len() == 2
+            && app
+                .studio
+                .as_ref()
+                .unwrap()
+                .members
+                .contains(&Target::Prop(a))
+            && app
+                .studio
+                .as_ref()
+                .unwrap()
+                .members
+                .contains(&Target::Prop(b)),
+        "marquee did not select two intersecting crates"
+    );
+    app.modifiers = ModifiersState::SHIFT;
+    app.studio_place([625.0, 1360.0]);
+    let p = app.layout().point([675.0, 1420.0], app.sim.camera);
+    app.cursor = PhysicalPosition::new((p[0] * dpi) as f64, (p[1] * dpi) as f64);
+    app.editor_motion();
+    app.editor_mouse(MouseButton::Left, ElementState::Released);
+    app.modifiers = ModifiersState::empty();
+    ensure!(
+        app.studio.as_ref().unwrap().members.len() == 3,
+        "additive marquee dropped previous selection"
+    );
+    app.studio_place([510.0, 1360.0]);
+    app.editor_key(KeyCode::Escape, true, false, None);
+    ensure!(
+        app.studio.as_ref().unwrap().members.len() == 3
+            && app.studio.as_ref().unwrap().marquee.is_none(),
+        "Esc did not preserve selection after marquee"
+    );
+    let before = Editor::object_pose(&app.sim, a).unwrap();
+    app.ui_action(crate::editor_ui::Action::Delete, None);
+    ensure!(
+        Editor::object_pose(&app.sim, a).unwrap() == before && app.sim.physics.props.len() == 2,
+        "group Delete silently removed one member"
+    );
+    app.studio_present();
+    let pixels = capture::read_frame(
+        app.renderer.as_mut().unwrap(),
+        &mut app.sim,
+        [600.0, 1400.0],
+    )?;
+    capture::write_ppm("/tmp/strata-studio-groups.ppm", 1600, 1000, &pixels)?;
+    app.studio.as_mut().unwrap().pick_planes = [true, false, true];
+    app.studio_present();
+    ensure!(
+        app.studio.as_ref().unwrap().members.is_empty(),
+        "locked plane kept group members"
+    );
+    ensure!(
+        app.editor.map_revision() == rev && app.sim.world.chunks.len() == chunks,
+        "selection streamed/edited the world"
+    );
+    app.studio.as_mut().unwrap().pick_planes = [true; 3];
+    app.editor.choose_asset(strata_native::editor::Asset::Crate);
+    app.studio_present();
+    ensure!(
+        app.editor.tool == MapTool::Place && app.studio.as_ref().unwrap().members.is_empty(),
+        "selection overrode placement template"
+    );
+    println!(
+        "GROUP SELECTION PASS: Shift toggle · mixed identities · one Undo · marquee/additive/Esc · plane filters · no scene edits or streaming"
     );
     Ok(())
 }

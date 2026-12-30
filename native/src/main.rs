@@ -68,6 +68,7 @@ mod snow_load_checks;
 mod spark_checks;
 mod studio_checks;
 mod studio_gizmo;
+mod studio_group;
 mod studio_map;
 mod studio_scene;
 mod studio_ui;
@@ -459,6 +460,7 @@ impl ApplicationHandler for App {
                 self.editor.end(&mut self.sim);
                 if let Some(studio) = &mut self.studio {
                     studio.gizmo = None;
+                    studio.marquee = None;
                 }
                 self.pan = None;
                 self.ui_drag = None;

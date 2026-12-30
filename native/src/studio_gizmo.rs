@@ -25,7 +25,11 @@ pub struct Gesture {
     previous: f32,
     turn: f32,
 }
-fn pose(app: &App, target: Target) -> Option<([f32; 2], f32)> {
+fn pose(studio: &Studio, app: &App, target: Target) -> Option<([f32; 2], f32)> {
+    if studio.members.len() > 1 {
+        return crate::studio_group::bounds(studio, app)
+            .map(|b| ([(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5], 0.0));
+    }
     match target {
         Target::Prop(id) => Editor::object_pose(&app.sim, id),
         Target::Actor(id) => app
@@ -68,11 +72,28 @@ pub fn hit(offset: [f32; 2], rotate: bool) -> Option<Handle> {
         None
     }
 }
+pub fn handle_at(studio: &Studio, app: &App, mouse: [f32; 2]) -> Option<Handle> {
+    let target = enabled(studio, app)?;
+    let (pivot, _) = pose(studio, app, target)?;
+    let l = studio.layout.as_ref()?;
+    let c = l.point(pivot, app.sim.camera);
+    if !l.viewport.contains(mouse)
+        || !l.area.contains(mouse)
+        || !l.viewport.contains(c)
+        || !l.area.contains(c)
+    {
+        return None;
+    }
+    hit(
+        [mouse[0] - c[0], mouse[1] - c[1]],
+        matches!(target, Target::Prop(_)) && studio.members.len() <= 1,
+    )
+}
 pub fn begin(studio: &mut Studio, app: &mut App, mouse: [f32; 2]) -> bool {
     let Some(target) = enabled(studio, app) else {
         return false;
     };
-    let Some((pivot, angle)) = pose(app, target) else {
+    let Some((pivot, angle)) = pose(studio, app, target) else {
         return false;
     };
     let Some(layout) = &studio.layout else {
@@ -87,33 +108,73 @@ pub fn begin(studio: &mut Studio, app: &mut App, mouse: [f32; 2]) -> bool {
     }
     let Some(handle) = hit(
         [mouse[0] - center[0], mouse[1] - center[1]],
-        matches!(target, Target::Prop(_)),
+        matches!(target, Target::Prop(_)) && studio.members.len() <= 1,
     ) else {
         return false;
     };
     let scale = layout.scale;
-    let started = match target {
-        Target::Prop(id) => app.editor.begin_object_move(&mut app.sim, id, pivot),
-        Target::Actor(id) => app.editor.begin_actor_move(&mut app.sim, id, pivot),
+    start(
+        studio,
+        app,
+        Gesture {
+            target,
+            handle,
+            start: mouse,
+            screen_pivot: center,
+            pivot,
+            angle,
+            scale,
+            previous: (mouse[1] - center[1]).atan2(mouse[0] - center[0]),
+            turn: 0.0,
+        },
+    )
+}
+fn start(studio: &mut Studio, app: &mut App, g: Gesture) -> bool {
+    let started = if studio.members.len() > 1 {
+        app.editor.begin_group_move(&mut app.sim, &studio.members)
+    } else {
+        match g.target {
+            Target::Prop(id) => app.editor.begin_object_move(&mut app.sim, id, g.pivot),
+            Target::Actor(id) => app.editor.begin_actor_move(&mut app.sim, id, g.pivot),
+        }
     };
     if !started {
         return false;
     }
     studio.transform = None;
-    studio.gizmo = Some(Gesture {
-        target,
-        handle,
-        start: mouse,
-        screen_pivot: center,
-        pivot,
-        angle,
-        scale,
-        previous: (mouse[1] - center[1]).atan2(mouse[0] - center[0]),
-        turn: 0.0,
-    });
+    studio.gizmo = Some(g);
     app.input = Default::default();
     app.pan = None;
     true
+}
+pub fn begin_body(studio: &mut Studio, app: &mut App, point: [f32; 2]) -> bool {
+    let Some(target) = enabled(studio, app) else {
+        return false;
+    };
+    let Some((pivot, angle)) = pose(studio, app, target) else {
+        return false;
+    };
+    let Some(l) = &studio.layout else {
+        return false;
+    };
+    let mouse = l.point(point, app.sim.camera);
+    let center = l.point(pivot, app.sim.camera);
+    let scale = l.scale;
+    start(
+        studio,
+        app,
+        Gesture {
+            target,
+            handle: Handle::Free,
+            start: mouse,
+            screen_pivot: center,
+            pivot,
+            angle,
+            scale,
+            previous: 0.0,
+            turn: 0.0,
+        },
+    )
 }
 pub fn motion(studio: &mut Studio, app: &mut App, mouse: [f32; 2]) -> bool {
     let Some(g) = studio.gizmo.as_mut() else {
@@ -159,10 +220,17 @@ pub fn motion(studio: &mut Studio, app: &mut App, mouse: [f32; 2]) -> bool {
                 delta.round()
             };
         }
-        pivot[0] = pivot[0].clamp(0.0, strata_native::terrain::WIDTH as f32 - 1.0);
-        pivot[1] = pivot[1].clamp(0.0, strata_native::terrain::HEIGHT as f32 - 1.0);
+        if studio.members.len() <= 1 {
+            pivot[0] = pivot[0].clamp(0.0, strata_native::terrain::WIDTH as f32 - 1.0);
+            pivot[1] = pivot[1].clamp(0.0, strata_native::terrain::HEIGHT as f32 - 1.0);
+        }
     }
-    app.editor.preview_move(&mut app.sim, pivot, angle);
+    if studio.members.len() > 1 {
+        app.editor
+            .preview_group_move(&mut app.sim, [pivot[0] - g.pivot[0], pivot[1] - g.pivot[1]]);
+    } else {
+        app.editor.preview_move(&mut app.sim, pivot, angle);
+    }
     true
 }
 pub fn finish(studio: &mut Studio, app: &mut App, cancel: bool) -> bool {
@@ -184,7 +252,7 @@ pub fn draw(studio: &Studio, app: &App, layout: &Layout, painter: &egui::Painter
     let Some(target) = enabled(studio, app) else {
         return;
     };
-    let Some((pivot, _)) = pose(app, target) else {
+    let Some((pivot, _)) = pose(studio, app, target) else {
         return;
     };
     let c = layout.point(pivot, app.sim.camera);
@@ -201,7 +269,7 @@ pub fn draw(studio: &Studio, app: &App, layout: &Layout, painter: &egui::Painter
     let hover = if layout.viewport.contains(mouse) && layout.area.contains(mouse) {
         hit(
             [mouse[0] - c[0], mouse[1] - c[1]],
-            matches!(target, Target::Prop(_)),
+            matches!(target, Target::Prop(_)) && studio.members.len() <= 1,
         )
     } else {
         None
@@ -218,7 +286,7 @@ pub fn draw(studio: &Studio, app: &App, layout: &Layout, painter: &egui::Painter
     };
     let x = color(Handle::X, Color32::from_rgb(242, 112, 100));
     let y = color(Handle::Y, Color32::from_rgb(122, 222, 148));
-    if matches!(target, Target::Prop(_)) {
+    if matches!(target, Target::Prop(_)) && studio.members.len() <= 1 {
         painter.circle_stroke(
             center,
             42.0,
@@ -242,7 +310,7 @@ pub fn draw(studio: &Studio, app: &App, layout: &Layout, painter: &egui::Painter
     );
     if let Some(g) = &studio.gizmo {
         let text = if g.handle == Handle::Rotate {
-            let a = pose(app, target).unwrap().1;
+            let a = pose(studio, app, target).unwrap().1;
             format!("{:.1}° · Esc — отмена", a.to_degrees())
         } else {
             format!("X {:.0}  Y {:.0} · Esc — отмена", pivot[0], pivot[1])

@@ -67,6 +67,15 @@ impl App {
             self.request_map_action(action);
         }
     }
+    pub(super) fn finish_studio_pointer(&mut self, cancel: bool) {
+        let mut studio = self.studio.take().unwrap();
+        if studio.marquee.is_some() {
+            crate::studio_group::finish(&mut studio, self, cancel);
+        } else {
+            crate::studio_gizmo::finish(&mut studio, self, cancel);
+        }
+        self.studio = Some(studio);
+    }
     pub(super) fn studio_place(&mut self, point: [f32; 2]) -> bool {
         if self.editor.tool == MapTool::Select
             && self
@@ -83,6 +92,18 @@ impl App {
                 .layout
                 .as_ref()
                 .map(|l| l.point(point, self.sim.camera));
+            let axis_handle = mouse
+                .and_then(|m| crate::studio_gizmo::handle_at(&studio, self, m))
+                .is_some_and(|h| h != crate::studio_gizmo::Handle::Free);
+            if self.modifiers.shift_key() && !cycle && !axis_handle {
+                if let Some(target) = crate::studio_scene::pick(&studio, self, point, false) {
+                    crate::studio_group::toggle(&mut studio, self, target);
+                } else {
+                    crate::studio_group::begin(&mut studio, self, point, true);
+                }
+                self.studio = Some(studio);
+                return true;
+            }
             if !cycle && mouse.is_some_and(|m| crate::studio_gizmo::begin(&mut studio, self, m)) {
                 self.studio = Some(studio);
                 return true;
@@ -91,7 +112,11 @@ impl App {
             if let Some(target) = hit {
                 if cycle {
                     crate::studio_scene::choose(&mut studio, self, target);
+                } else if studio.members.len() > 1 && studio.members.contains(&target) {
+                    crate::studio_gizmo::begin_body(&mut studio, self, point);
                 } else {
+                    studio.members.clear();
+                    studio.members.push(target);
                     studio.actor = None;
                     studio.custom = None;
                     studio.selected_actor = None;
@@ -108,7 +133,7 @@ impl App {
                     self.preview_pending = false;
                 }
             } else {
-                crate::studio_scene::clear(&mut studio, self);
+                crate::studio_group::begin(&mut studio, self, point, false);
             }
             self.studio = Some(studio);
             return true;
@@ -164,7 +189,11 @@ impl App {
             return;
         }
         let mouse = self.mouse_logical();
-        if self.studio.as_ref().is_some_and(|s| s.gizmo.is_some()) {
+        if self
+            .studio
+            .as_ref()
+            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+        {
             return;
         }
         let Some(studio) = &mut self.studio else {
@@ -210,9 +239,23 @@ impl App {
         if let (Some(input), Some(window)) = (&mut studio.input, self.window.as_deref()) {
             let _ = input.on_window_event(window, event);
         }
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            }
+        ) && (studio.gizmo.is_some() || studio.marquee.is_some())
+        {
+            self.finish_studio_pointer(false);
+            return true;
+        }
+        let studio = self.studio.as_mut().unwrap();
         let assets = matches!(studio.mode, Mode::Material | Mode::Drawing);
         match event {
             WindowEvent::Resized(_) => {
+                studio.marquee = None;
                 if studio.gizmo.take().is_some() {
                     self.editor.end(&mut self.sim);
                     studio.transform = None;
