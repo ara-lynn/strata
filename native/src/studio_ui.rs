@@ -79,6 +79,8 @@ pub struct Studio {
     pub scene_hovered: bool,
     message: String,
     search: String,
+    pub(super) scene_search: String,
+    pub(super) scene_rows: Vec<(crate::studio_scene::Target, &'static str)>,
     save_object_requested: bool,
     save_material_requested: bool,
     place_object_requested: bool,
@@ -156,6 +158,8 @@ impl Studio {
             scene_hovered: false,
             message: String::new(),
             search: String::new(),
+            scene_search: String::new(),
+            scene_rows: Vec::new(),
             save_object_requested: false,
             save_material_requested: false,
             place_object_requested: false,
@@ -250,6 +254,7 @@ impl Studio {
         self.actor = None;
         self.custom = None;
         self.selected_actor = None;
+        app.editor.selected = None;
         if let Some(generator) = match mode {
             Mode::Scene => Some(Asset::Crate),
             Mode::Decoration => Some(Asset::Tree),
@@ -286,6 +291,12 @@ impl Studio {
             egui::Pos2::ZERO,
             egui::vec2(size[0] as f32 / dpi, size[1] as f32 / dpi),
         ));
+        if self
+            .selected_actor
+            .is_some_and(|id| !app.sim.enemies.entities.iter().any(|e| e.id == id))
+        {
+            self.selected_actor = None;
+        }
         let ctx = self.context.clone();
         let mut actions = Vec::new();
         let mut map_action = None;
@@ -297,6 +308,18 @@ impl Studio {
         let mut fit_world = false;
         let output = ctx.run_ui(raw, |root| {
             if !blocked {
+                if !ctx.egui_wants_keyboard_input()
+                    && !self.overview
+                    && editable
+                    && matches!(self.mode, Mode::Scene | Mode::Decoration)
+                {
+                    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
+                        actions.push(Action::Duplicate);
+                    }
+                    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F)) {
+                        crate::studio_scene::focus(self, app);
+                    }
+                }
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
                     match self.mode {
                         Mode::Drawing => {
@@ -649,16 +672,84 @@ impl Studio {
                             }
                             if let Some(p) = ui
                                 .input(|i| i.pointer.hover_pos())
-                                .filter(|p| self.area.contains(*p))
+                                .filter(|p| self.area.contains(*p) && image.contains(*p))
                             {
-                                if self.mode == Mode::Terrain {
-                                    painter.circle_stroke(
-                                        p,
-                                        app.editor.radius as f32 * layout.scale,
-                                        egui::Stroke::new(1.0, Color32::from_rgb(105, 215, 189)),
-                                    );
+                                if self.mode == Mode::Terrain
+                                    && app.editor.tool != MapTool::Rectangle
+                                {
+                                    let color = if app.editor.tool == MapTool::Erase
+                                        || app.editor.material == 0
+                                    {
+                                        Color32::from_rgb(235, 110, 100)
+                                    } else {
+                                        Color32::from_rgb(105, 215, 189)
+                                    };
+                                    let world =
+                                        layout.world([p.x, p.y], app.sim.camera).map(f32::floor);
+                                    if app.editor.square {
+                                        let r = app.editor.radius as f32;
+                                        let lo = layout
+                                            .point([world[0] - r, world[1] - r], app.sim.camera);
+                                        let hi = layout.point(
+                                            [world[0] + r + 1.0, world[1] + r + 1.0],
+                                            app.sim.camera,
+                                        );
+                                        painter.rect_stroke(
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(lo[0], lo[1]),
+                                                egui::pos2(hi[0], hi[1]),
+                                            ),
+                                            0,
+                                            egui::Stroke::new(1.0, color),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                    } else {
+                                        let centre = layout.point(
+                                            [world[0] + 0.5, world[1] + 0.5],
+                                            app.sim.camera,
+                                        );
+                                        painter.circle_stroke(
+                                            egui::pos2(centre[0], centre[1]),
+                                            (app.editor.radius as f32 + 0.5) * layout.scale,
+                                            egui::Stroke::new(1.0, color),
+                                        );
+                                    }
                                 }
                             }
+                        }
+                        if !self.overview
+                            && self.mode == Mode::Terrain
+                            && app.editor.tool == MapTool::Rectangle
+                        {
+                            if let Some((a, b)) = app.editor.stroke_bounds() {
+                                let lo = [a[0].min(b[0]) as f32, a[1].min(b[1]) as f32];
+                                let hi = [(a[0].max(b[0]) + 1) as f32, (a[1].max(b[1]) + 1) as f32];
+                                let lo = layout.point(lo, app.sim.camera);
+                                let hi = layout.point(hi, app.sim.camera);
+                                let rect = egui::Rect::from_min_max(
+                                    egui::pos2(lo[0], lo[1]),
+                                    egui::pos2(hi[0], hi[1]),
+                                );
+                                let painter =
+                                    ui.painter().with_clip_rect(self.area.intersect(image));
+                                let color =
+                                    if app.editor.erase_rectangle || app.editor.material == 0 {
+                                        Color32::from_rgb(235, 110, 100)
+                                    } else {
+                                        Color32::from_rgb(105, 215, 189)
+                                    };
+                                painter.rect_filled(rect, 0, color.gamma_multiply(0.18));
+                                painter.rect_stroke(
+                                    rect,
+                                    0,
+                                    egui::Stroke::new(1.0, color),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
+                        if !self.overview {
+                            let painter = ui.painter().with_clip_rect(self.area.intersect(image));
+                            crate::studio_scene::outline(self, app, &layout, &painter);
                         }
                         self.layout = Some(if old_overview && !self.overview {
                             viewport_layout(size, dpi, self.area, self.zoom)
@@ -810,6 +901,8 @@ impl Studio {
                         .clicked()
                     {
                         app.editor.tool = MapTool::Place;
+                        app.editor.selected = None;
+                        self.selected_actor = None;
                     }
                     if ui
                         .selectable_label(app.editor.tool == MapTool::Select, "Выбрать")
@@ -845,6 +938,8 @@ impl Studio {
                         {
                             self.actor = Some(kind);
                             self.custom = None;
+                            self.selected_actor = None;
+                            app.editor.selected = None;
                             app.editor.tool = MapTool::Place;
                         }
                     }
@@ -873,6 +968,7 @@ impl Studio {
                             .clicked()
                         {
                             actions.push(Action::Preset(index as u16));
+                            self.selected_actor = None;
                             self.actor = None;
                             self.custom = None;
                         }
@@ -891,6 +987,8 @@ impl Studio {
                     {
                         self.custom = Some(i);
                         self.actor = None;
+                        self.selected_actor = None;
+                        app.editor.selected = None;
                         app.editor.tool = MapTool::Place;
                     }
                 }
@@ -1067,8 +1165,56 @@ impl Studio {
                 ui.add(egui::Slider::new(&mut app.editor.radius, 1..=48).suffix(" px"));
                 ui.checkbox(&mut app.editor.square, "Квадратная кисть");
                 ui.separator();
-                ui.selectable_value(&mut app.editor.background, false, "Ландшафт / коллизия");
-                ui.selectable_value(&mut app.editor.background, true, "Фон пещеры");
+                ui.strong("Что изменяет инструмент");
+                let mut layer = app.editor.terrain_layer();
+                for (value, name) in [
+                    (
+                        strata_native::editor::TerrainLayer::GroundAndBackground,
+                        "Грунт и фон",
+                    ),
+                    (
+                        strata_native::editor::TerrainLayer::GroundOnly,
+                        "Только грунт",
+                    ),
+                    (
+                        strata_native::editor::TerrainLayer::BackgroundOnly,
+                        "Только фон",
+                    ),
+                ] {
+                    ui.radio_value(&mut layer, value, name);
+                }
+                if layer != app.editor.terrain_layer() {
+                    app.editor.end(&mut app.sim);
+                    app.editor.set_terrain_layer(layer);
+                }
+                if app.editor.tool == MapTool::Rectangle {
+                    ui.checkbox(
+                        &mut app.editor.erase_rectangle,
+                        "Стереть прямоугольную область",
+                    );
+                }
+                let erasing = app.editor.tool == MapTool::Erase
+                    || app.editor.tool == MapTool::Rectangle && app.editor.erase_rectangle
+                    || app.editor.material == 0;
+                ui.label(match (layer, erasing) {
+                    (strata_native::editor::TerrainLayer::GroundAndBackground, true) => "Будут удалены грунт и фон внутри области.",
+                    (strata_native::editor::TerrainLayer::GroundAndBackground, false) => "Твёрдый материал создаёт грунт и фон. Жидкости заполняют только игровой слой.",
+                    (strata_native::editor::TerrainLayer::GroundOnly, true) => "Грунт будет удалён, фон останется — так можно прокладывать пещеры.",
+                    (strata_native::editor::TerrainLayer::GroundOnly, false) => "Изменится только грунт. Фон останется прежним.",
+                    (strata_native::editor::TerrainLayer::BackgroundOnly, _) => "Изменится только фон. Коллизия грунта сохранится.",
+                });
+                if layer == strata_native::editor::TerrainLayer::BackgroundOnly
+                    && !erasing
+                    && strata_native::catalog::get()
+                        .material_profile(app.editor.material)
+                        .phase
+                        != strata_native::engine::material::Phase::Solid
+                {
+                    ui.colored_label(
+                        Color32::from_rgb(240, 190, 100),
+                        "Для рисования фона выберите твёрдый материал.",
+                    );
+                }
                 ui.small("Изменения отменяются Cmd/Ctrl+Z");
                 ui.collapsing("Атмосфера и туман", |ui| {
                     let mut fog = app.sim.map_metadata.fog.clone();
@@ -1100,6 +1246,7 @@ impl Studio {
                 });
             }
             Mode::Scene | Mode::Decoration => {
+                crate::studio_scene::browser(self, ui, app);
                 if let Some(id) = self.selected_actor {
                     if let Some(mut enemy) = app
                         .sim
@@ -1129,10 +1276,14 @@ impl Studio {
                         if changed {
                             app.editor.edit_actor(&mut app.sim, id, Some(enemy));
                         }
-                        if ui.button("Удалить персонажа").clicked() {
-                            app.editor.edit_actor(&mut app.sim, id, None);
-                            self.selected_actor = None;
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Дублировать").clicked() {
+                                actions.push(Action::Duplicate);
+                            }
+                            if ui.button("Удалить").clicked() {
+                                actions.push(Action::Delete);
+                            }
+                        });
                         return;
                     }
                 }
@@ -1260,26 +1411,6 @@ impl Studio {
                         }
                     }
                 }
-                ui.separator();
-                ui.label("Объекты сцены");
-                egui::ScrollArea::vertical()
-                    .id_salt("scene_list")
-                    .max_height(220.0)
-                    .show_rows(ui, 22.0, app.sim.physics.props.len(), |ui, range| {
-                        for i in range {
-                            let prop = &app.sim.physics.props[i];
-                            if ui
-                                .selectable_label(
-                                    app.editor.selected == Some(prop.id),
-                                    format!("#{:04} · {:?}", prop.id, prop.kind),
-                                )
-                                .clicked()
-                            {
-                                app.editor.selected = Some(prop.id);
-                                app.sync_inspector();
-                            }
-                        }
-                    });
             }
             Mode::Material => {
                 let m = &mut self.material;
@@ -1674,7 +1805,7 @@ impl Studio {
         ui.label("Варианты хранятся независимо. Применение заменяет настройки выбранного базового типа в проекте.");
     }
 }
-pub fn actor_name(kind: Kind) -> &'static str {
+pub(super) fn actor_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Kikimora => "Кикимора",
         Kind::Leshy => "Леший",

@@ -127,6 +127,111 @@ pub fn run() -> Result<()> {
         app.sim.enemies.entities.iter().any(|e| e.id == id),
         "actor redo failed"
     );
+    // Exercise the same viewport route used by native mouse input.
+    app.editor.tool = MapTool::Select;
+    let revision = app.editor.map_revision();
+    ensure!(app.studio_place([120.0, 1100.0]), "actor picking failed");
+    ensure!(app.editor.dragging, "actor pick did not start drag");
+    app.editor.drag(&mut app.sim, [152.0, 1108.0]);
+    app.editor.end(&mut app.sim);
+    ensure!(
+        app.sim
+            .enemies
+            .entities
+            .iter()
+            .any(|e| e.id == id && e.position == [152.0, 1108.0]),
+        "actor did not follow pointer"
+    );
+    app.editor.undo(&mut app.sim);
+    ensure!(
+        app.editor.map_revision() == revision,
+        "actor gesture was more than one undo step"
+    );
+    app.editor.redo(&mut app.sim);
+    app.ui_action(crate::editor_ui::Action::Duplicate, None);
+    let copy = app.studio.as_ref().unwrap().selected_actor.unwrap();
+    ensure!(
+        copy != id && app.sim.enemies.entities.iter().any(|e| e.id == copy),
+        "actor duplicate routing failed"
+    );
+    app.ui_action(crate::editor_ui::Action::Delete, None);
+    ensure!(
+        !app.sim.enemies.entities.iter().any(|e| e.id == copy),
+        "actor delete routing failed"
+    );
+    app.editor.undo(&mut app.sim);
+    ensure!(
+        app.sim.enemies.entities.iter().any(|e| e.id == copy),
+        "actor delete undo failed"
+    );
+    let mut studio = app.studio.take().unwrap();
+    crate::studio_scene::choose(
+        &mut studio,
+        &mut app,
+        crate::studio_scene::Target::Actor(id),
+    );
+    crate::studio_scene::focus(&studio, &mut app);
+    app.studio = Some(studio);
+    ensure!(
+        (app.sim.camera[1] + 150.0 - 1120.0).abs() < 1.0,
+        "scene focus mismatch"
+    );
+    app.studio_present();
+    let pixels = capture::read_frame(
+        app.renderer.as_mut().unwrap(),
+        &mut app.sim,
+        [150.0, 1100.0],
+    )?;
+    capture::write_ppm("/tmp/strata-studio-scene.ppm", 1600, 1000, &pixels)?;
+    // Typing in the scene filter must not duplicate the selected actor.
+    let search = egui::Id::unique("scene_search");
+    app.studio
+        .as_ref()
+        .unwrap()
+        .context
+        .memory_mut(|m| m.request_focus(search));
+    app.studio_present();
+    let population = app.sim.enemies.entities.len();
+    let command = egui::Modifiers {
+        command: true,
+        mac_cmd: true,
+        ..Default::default()
+    };
+    app.studio_present_input(Some(egui::RawInput {
+        events: vec![
+            egui::Event::ModifiersChanged(command),
+            egui::Event::Key {
+                key: egui::Key::D,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: command,
+            },
+        ],
+        ..Default::default()
+    }));
+    ensure!(
+        app.sim.enemies.entities.len() == population,
+        "Cmd+D duplicated actor while typing"
+    );
+    app.studio
+        .as_ref()
+        .unwrap()
+        .context
+        .memory_mut(|m| m.surrender_focus(search));
+    app.studio_present_input(Some(egui::RawInput {
+        events: vec![
+            egui::Event::ModifiersChanged(command),
+            egui::Event::Key {
+                key: egui::Key::D,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: command,
+            },
+        ],
+        ..Default::default()
+    }));
     app.studio_present();
     let p = app.studio.as_ref().unwrap().area.center();
     app.cursor = winit::dpi::PhysicalPosition::new(p.x as f64, p.y as f64);
@@ -175,6 +280,64 @@ pub fn run() -> Result<()> {
         app.editor.tool == MapTool::Place && app.studio.as_ref().unwrap().mode == Mode::Scene,
         "map load changed the scene tool into a terrain brush"
     );
+    // A background-only cavity is visible, then erased together with its wall.
+    {
+        use strata_native::editor::TerrainLayer;
+        let mut studio = app.studio.take().unwrap();
+        studio.change_mode(Mode::Terrain, &mut app);
+        app.studio = Some(studio);
+        app.sim.camera = [0.0, 1000.0];
+        app.sim.world.bootstrap(132, 1140);
+        app.editor
+            .set_terrain_layer(TerrainLayer::GroundAndBackground);
+        app.editor.material = 2;
+        app.editor.tool = MapTool::Rectangle;
+        app.editor.erase_rectangle = false;
+        app.editor.begin(&mut app.sim, [120.0, 1130.0]);
+        app.editor.drag(&mut app.sim, [145.0, 1150.0]);
+        app.editor.end(&mut app.sim);
+        app.editor.set_terrain_layer(TerrainLayer::GroundOnly);
+        app.editor.erase_rectangle = true;
+        app.editor.begin(&mut app.sim, [124.0, 1134.0]);
+        app.editor.drag(&mut app.sim, [141.0, 1146.0]);
+        app.editor.end(&mut app.sim);
+        app.studio_present();
+        let before = capture::read_frame(
+            app.renderer.as_mut().unwrap(),
+            &mut app.sim,
+            [150.0, 1100.0],
+        )?;
+        capture::write_ppm("/tmp/strata-studio-cave-wall.ppm", 1600, 1000, &before)?;
+        app.editor
+            .set_terrain_layer(TerrainLayer::GroundAndBackground);
+        app.editor.begin(&mut app.sim, [124.0, 1134.0]);
+        app.editor.drag(&mut app.sim, [141.0, 1146.0]);
+        app.editor.end(&mut app.sim);
+        app.studio_present();
+        let after = capture::read_frame(
+            app.renderer.as_mut().unwrap(),
+            &mut app.sim,
+            [150.0, 1100.0],
+        )?;
+        capture::write_ppm("/tmp/strata-studio-erased-wall.ppm", 1600, 1000, &after)?;
+        let screen = app.layout().point([132.0, 1140.0], app.sim.camera);
+        let i = (screen[1] as usize * 1600 + screen[0] as usize) * 3;
+        ensure!(
+            &before[i..i + 3] != &after[i..i + 3],
+            "background erasure was not uploaded to GPU"
+        );
+        let (k, i) = strata_native::world::World::location(132, 1140);
+        ensure!(
+            app.sim.world.chunks[&k].background[i] == 0,
+            "paired erasure kept the cave wall"
+        );
+        app.editor.undo(&mut app.sim);
+        ensure!(
+            app.sim.world.chunks[&k].background[i] == 2,
+            "paired background undo failed"
+        );
+        app.editor.erase_rectangle = false;
+    }
     // A real high-DPI frame, in addition to the projection matrix checks above.
     app.renderer.as_mut().unwrap().resize(2560, 1720);
     app.studio

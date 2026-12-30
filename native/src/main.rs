@@ -67,6 +67,7 @@ mod snow_load_checks;
 mod spark_checks;
 mod studio_checks;
 mod studio_map;
+mod studio_scene;
 mod studio_ui;
 mod surface;
 mod surface_checks;

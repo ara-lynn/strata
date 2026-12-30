@@ -286,9 +286,24 @@ impl App {
                 self.editor.apply_object(&mut self.sim);
                 self.sync_inspector();
             }
-            Action::Delete => self.editor.delete_selected(&mut self.sim),
+            Action::Delete => {
+                self.editor.end(&mut self.sim);
+                if let Some(id) = self.studio.as_mut().and_then(|s| s.selected_actor.take()) {
+                    self.editor.edit_actor(&mut self.sim, id, None);
+                } else {
+                    self.editor.delete_selected(&mut self.sim);
+                }
+            }
             Action::Duplicate => {
-                self.editor.duplicate_selected(&mut self.sim);
+                self.editor.end(&mut self.sim);
+                if let Some(id) = self.studio.as_ref().and_then(|s| s.selected_actor) {
+                    let next = self.editor.duplicate_actor(&mut self.sim, id);
+                    if let Some(next) = next {
+                        self.studio.as_mut().unwrap().selected_actor = Some(next);
+                    }
+                } else {
+                    self.editor.duplicate_selected(&mut self.sim);
+                }
                 self.sync_inspector();
             }
             Action::ToPlayer => {

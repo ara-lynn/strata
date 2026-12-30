@@ -69,6 +69,8 @@ impl App {
             return false;
         };
         if self.editor.tool == MapTool::Select {
+            studio.actor = None;
+            studio.custom = None;
             studio.selected_actor = None;
             if studio.mode == Mode::Scene {
                 studio.selected_actor = self
@@ -78,13 +80,12 @@ impl App {
                     .iter()
                     .rev()
                     .find(|e| {
-                        (point[0] - e.position[0]).abs() <= e.kind.half() + 2.0
-                            && point[1] >= e.position[1] - e.kind.height()
-                            && point[1] <= e.position[1] + 4.0
+                        let b = crate::studio_scene::actor_bounds(e);
+                        point[0] >= b[0] && point[0] < b[2] && point[1] >= b[1] && point[1] < b[3]
                     })
                     .map(|e| e.id);
-                if studio.selected_actor.is_some() {
-                    self.editor.selected = None;
+                if let Some(id) = studio.selected_actor {
+                    self.editor.begin_actor_move(&mut self.sim, id, point);
                     return true;
                 }
             }
@@ -94,6 +95,7 @@ impl App {
             return false;
         }
         if let Some(kind) = studio.actor {
+            self.editor.selected = None;
             studio.selected_actor = self.editor.place_actor(&mut self.sim, kind, point);
             self.status = if studio.selected_actor.is_some() {
                 "Персонаж размещён".into()
@@ -103,6 +105,7 @@ impl App {
             return true;
         }
         if let Some(asset) = studio.custom.and_then(|i| studio.objects.get(i)).cloned() {
+            studio.selected_actor = None;
             match asset.raster(point.map(|p| p.floor() as i32)) {
                 Ok(raster) => {
                     self.status = if self
@@ -186,7 +189,9 @@ impl App {
                 let shortcut = (self.modifiers.control_key() || self.modifiers.super_key())
                     && matches!(
                         event.physical_key,
-                        PhysicalKey::Code(KeyCode::KeyS | KeyCode::KeyO | KeyCode::KeyZ)
+                        PhysicalKey::Code(
+                            KeyCode::KeyS | KeyCode::KeyO | KeyCode::KeyZ | KeyCode::KeyD
+                        )
                     );
                 let overview_key = studio.overview
                     && matches!(

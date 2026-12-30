@@ -17,6 +17,12 @@ pub enum MapTool {
     Select,
     Place,
 }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TerrainLayer {
+    GroundAndBackground,
+    GroundOnly,
+    BackgroundOnly,
+}
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Asset {
     Boulder,
@@ -273,6 +279,8 @@ pub struct Editor {
     pub radius: u32,
     pub square: bool,
     pub background: bool,
+    pub linked_background: bool,
+    pub erase_rectangle: bool,
     pub spec: ObjectSpec,
     pub preview: Option<Raster>,
     pub selected: Option<u32>,
@@ -295,6 +303,7 @@ pub struct Editor {
     pub stroke_start: Option<[i32; 2]>,
     last: Option<[i32; 2]>,
     moving: Option<Box<ObjectState>>,
+    moving_actor: Option<Box<crate::kikimora::Enemy>>,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -311,6 +320,8 @@ impl Default for Editor {
             radius: 10,
             square: false,
             background: false,
+            linked_background: true,
+            erase_rectangle: false,
             preview: spec.raster([0, 0]),
             spec,
             selected: None,
@@ -333,10 +344,28 @@ impl Default for Editor {
             stroke_start: None,
             last: None,
             moving: None,
+            moving_actor: None,
         }
     }
 }
 impl Editor {
+    pub fn terrain_layer(&self) -> TerrainLayer {
+        if self.background {
+            TerrainLayer::BackgroundOnly
+        } else if self.linked_background {
+            TerrainLayer::GroundAndBackground
+        } else {
+            TerrainLayer::GroundOnly
+        }
+    }
+    pub fn set_terrain_layer(&mut self, layer: TerrainLayer) {
+        self.background = layer == TerrainLayer::BackgroundOnly;
+        self.linked_background = layer == TerrainLayer::GroundAndBackground;
+    }
+    pub fn stroke_bounds(&self) -> Option<([i32; 2], [i32; 2])> {
+        self.dragging.then_some(())?;
+        Some((self.stroke_start?, self.last?))
+    }
     pub fn place_actor(
         &mut self,
         s: &mut Simulation,
@@ -368,6 +397,49 @@ impl Editor {
             after: next.map(Box::new),
         });
         true
+    }
+    /// One history transaction for a whole pointer gesture, never one per frame.
+    pub fn begin_actor_move(&mut self, s: &mut Simulation, id: u32, point: [f32; 2]) -> bool {
+        if !self.paused || self.waiting || !point.into_iter().all(f32::is_finite) {
+            return false;
+        }
+        self.end(s);
+        let Some(before) = s.enemies.entities.iter().find(|e| e.id == id).cloned() else {
+            return false;
+        };
+        // Remove any paused runtime body before editing its persistent pose.
+        if !s
+            .enemies
+            .edit_entity(id, Some(before.clone()), &mut s.physics)
+        {
+            return false;
+        }
+        self.moving_actor = Some(Box::new(before));
+        self.tool = MapTool::Select;
+        self.selected = None;
+        self.dragging = true;
+        self.stroke_start = Some(point.map(|v| v.floor() as i32));
+        self.last = self.stroke_start;
+        true
+    }
+    pub fn duplicate_actor(&mut self, s: &mut Simulation, id: u32) -> Option<u32> {
+        if !self.paused || self.waiting {
+            return None;
+        }
+        self.end(s);
+        let source = s.enemies.entities.iter().find(|e| e.id == id)?.clone();
+        let next = s
+            .enemies
+            .spawn_kind(source.kind, [source.position[0] + 16.0, source.position[1]])?;
+        let actor = s.enemies.entities.iter_mut().find(|e| e.id == next)?;
+        actor.health = source.health;
+        actor.facing_right = source.facing_right;
+        let after = actor.clone();
+        self.push(Edit::Actor {
+            before: None,
+            after: Some(Box::new(after)),
+        });
+        Some(next)
     }
     pub fn place_raster(
         &mut self,
@@ -485,7 +557,8 @@ impl Editor {
     pub fn has_unsaved_changes(&self) -> bool {
         self.map_revision != self.saved_map_revision
             || !self.stroke.is_empty()
-            || self.moving.is_some() && self.last != self.stroke_start
+            || (self.moving.is_some() || self.moving_actor.is_some())
+                && self.last != self.stroke_start
     }
     pub fn refresh(&mut self) {
         self.preview = self.spec.raster([0, 0]);
@@ -561,7 +634,11 @@ impl Editor {
         }
     }
     fn paint_cell(&mut self, s: &mut Simulation, x: i32, y: i32, erase: bool) {
-        if self.background && crate::reactive_liquids::is_liquid(self.material) {
+        let erase = erase || self.material == 0;
+        let solid = self.material != 0
+            && crate::catalog::get().material_profile(self.material).phase
+                == crate::engine::material::Phase::Solid;
+        if self.background && !erase && !solid {
             return;
         }
         let Some(before) = cell(s, x, y) else {
@@ -569,8 +646,16 @@ impl Editor {
         };
         let mut after = before.clone();
         if self.background {
-            after.back = if erase { 0 } else { self.material.min(15) };
-            after.anchor = if after.back == 0 { 0 } else { after.mat };
+            after.back = if erase { 0 } else { self.material };
+            after.anchor = if after.back == 0
+                || after.mat == 0
+                || crate::catalog::get().material_profile(after.mat).phase
+                    != crate::engine::material::Phase::Solid
+            {
+                0
+            } else {
+                after.mat
+            };
         } else if self.material == 255 && !erase {
             if before.mat == 0 {
                 after.water = 1.0;
@@ -578,7 +663,18 @@ impl Editor {
         } else {
             after.mat = if erase { 0 } else { self.material };
             after.color = 0;
-            after.anchor = if after.back != 0 { after.mat } else { 0 };
+            if self.linked_background {
+                if erase {
+                    after.back = 0;
+                } else if solid {
+                    after.back = self.material;
+                }
+            }
+            after.anchor = if after.back != 0 && !erase && solid {
+                after.mat
+            } else {
+                0
+            };
             if erase {
                 after.water = 0.0;
             }
@@ -668,6 +764,12 @@ impl Editor {
                 )
             })
             .map(|(_, p)| p.id);
+        self.select_id(s, self.selected);
+    }
+    /// Resolve an exact stable identity, without a second hit test at its centre.
+    pub fn select_id(&mut self, s: &Simulation, id: Option<u32>) {
+        self.glow_dirty = false;
+        self.selected = id.filter(|id| s.physics.props.iter().any(|p| p.id == *id));
         if let Some(id) = self.selected {
             if let Some(spec) = s.map_metadata.objects.get(&id) {
                 self.spec = spec.clone();
@@ -786,7 +888,19 @@ impl Editor {
             return;
         }
         let p = point.map(|v| v.floor() as i32);
-        if self.tool == MapTool::Select {
+        if let (Some(before), Some(start)) = (&self.moving_actor, self.stroke_start) {
+            let mut delta = [p[0] - start[0], p[1] - start[1]];
+            if self.snap {
+                delta = delta.map(|v| v.div_euclid(8) * 8);
+            }
+            if let Some(actor) = s.enemies.entities.iter_mut().find(|e| e.id == before.id) {
+                actor.position = std::array::from_fn(|i| before.position[i] + delta[i] as f32);
+                actor.home = std::array::from_fn(|i| before.home[i] + delta[i] as f32);
+                if actor.kind.bird() {
+                    actor.flight = Some(crate::raven::Flight::new(actor.position));
+                }
+            }
+        } else if self.tool == MapTool::Select {
             if let (Some(before), Some(start)) = (&self.moving, self.stroke_start) {
                 let mut delta = [p[0] - start[0], p[1] - start[1]];
                 if self.snap {
@@ -825,6 +939,23 @@ impl Editor {
         self.last = Some(p);
     }
     pub fn end(&mut self, s: &mut Simulation) {
+        if let Some(before) = self.moving_actor.take() {
+            let after = s
+                .enemies
+                .entities
+                .iter()
+                .find(|e| e.id == before.id)
+                .cloned();
+            if after
+                .as_ref()
+                .is_some_and(|a| a.position != before.position)
+            {
+                self.push(Edit::Actor {
+                    before: Some(before),
+                    after: after.map(Box::new),
+                });
+            }
+        }
         if self.dragging
             && self.tool == MapTool::Rectangle
             && let (Some(a), Some(b)) = (self.stroke_start, self.last)
@@ -836,7 +967,7 @@ impl Editor {
             ];
             for y in min[1]..=max[1] {
                 for x in min[0]..=max[0] {
-                    self.paint_cell(s, x, y, false);
+                    self.paint_cell(s, x, y, self.erase_rectangle);
                 }
             }
         }

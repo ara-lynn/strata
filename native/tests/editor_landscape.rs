@@ -1,0 +1,124 @@
+use strata_native::{
+    editor::{Editor, MapTool, TerrainLayer},
+    save::Snapshot,
+    simulation::Simulation,
+    terrain::AREA,
+    world::World,
+};
+fn map() -> Simulation {
+    let mut s = Simulation::new(137);
+    s.world.chunks.clear();
+    for cx in 0..2 {
+        let mut c = s.world.terrain.generate(cx, 8);
+        c.cells.fill(0);
+        c.background.fill(0);
+        c.anchors.fill(0);
+        c.water.fill(0.0);
+        s.world.chunks.insert((cx, 8), c);
+    }
+    s
+}
+fn read(s: &Simulation, p: [i32; 2]) -> (u8, u8, u8, f32) {
+    let (k, i) = World::location(p[0], p[1]);
+    let c = &s.world.chunks[&k];
+    (c.cells[i], c.background[i], c.anchors[i], c.water[i])
+}
+fn rectangle(e: &mut Editor, s: &mut Simulation, a: [f32; 2], b: [f32; 2]) {
+    e.tool = MapTool::Rectangle;
+    e.begin(s, a);
+    e.drag(s, b);
+    e.end(s);
+}
+#[test]
+fn paired_rectangle_crosses_chunks_and_undo_restores_both_layers() {
+    let mut s = map();
+    let mut e = Editor::default();
+    e.material = 16;
+    assert_eq!(e.terrain_layer(), TerrainLayer::GroundAndBackground);
+    rectangle(&mut e, &mut s, [124.0, 1070.0], [132.0, 1074.0]);
+    assert_eq!(read(&s, [127, 1072]), (16, 16, 16, 0.0));
+    assert_eq!(read(&s, [128, 1072]), (16, 16, 16, 0.0));
+    let revision = e.map_revision();
+    e.mark_map_saved(revision);
+    e.erase_rectangle = true;
+    rectangle(&mut e, &mut s, [126.0, 1071.0], [130.0, 1073.0]);
+    assert_eq!(read(&s, [128, 1072]), (0, 0, 0, 0.0));
+    assert_eq!(read(&s, [125, 1072]), (16, 16, 16, 0.0));
+    e.undo(&mut s);
+    assert_eq!(e.map_revision(), revision);
+    assert!(!e.has_unsaved_changes());
+    assert_eq!(read(&s, [128, 1072]), (16, 16, 16, 0.0));
+    e.redo(&mut s);
+    let restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+    assert_eq!(read(&restored, [128, 1072]), (0, 0, 0, 0.0));
+}
+#[test]
+fn ground_only_carves_cave_and_keeps_background() {
+    let mut s = map();
+    let mut e = Editor::default();
+    e.material = 2;
+    rectangle(&mut e, &mut s, [120.0, 1070.0], [124.0, 1074.0]);
+    e.set_terrain_layer(TerrainLayer::GroundOnly);
+    e.tool = MapTool::Erase;
+    e.radius = 1;
+    e.begin(&mut s, [122.0, 1072.0]);
+    e.end(&mut s);
+    assert_eq!(read(&s, [122, 1072]), (0, 2, 0, 0.0));
+    e.undo(&mut s);
+    assert_eq!(read(&s, [122, 1072]), (2, 2, 2, 0.0));
+}
+#[test]
+fn background_only_does_not_change_solid_color_or_water() {
+    let mut s = map();
+    let mut e = Editor::default();
+    e.material = 16;
+    s.world.set_colored(122, 1072, 2, 0xaabbcc);
+    let (k, i) = World::location(122, 1072);
+    s.world.chunks.get_mut(&k).unwrap().water[i] = 0.5;
+    e.set_terrain_layer(TerrainLayer::BackgroundOnly);
+    e.radius = 1;
+    e.begin(&mut s, [122.0, 1072.0]);
+    e.end(&mut s);
+    assert_eq!(read(&s, [122, 1072]), (2, 16, 2, 0.5));
+    assert_eq!(s.world.color(122, 1072), 0xaabbcc);
+    e.undo(&mut s);
+    assert_eq!(read(&s, [122, 1072]), (2, 0, 0, 0.5));
+}
+#[test]
+fn water_and_reactive_liquids_never_create_background() {
+    for mat in [255, 18, 19] {
+        let mut s = map();
+        let mut e = Editor::default();
+        e.material = mat;
+        e.radius = 1;
+        e.begin(&mut s, [122.0, 1072.0]);
+        e.end(&mut s);
+        let (ground, back, anchor, water) = read(&s, [122, 1072]);
+        assert_eq!((back, anchor), (0, 0));
+        if mat == 255 {
+            assert_eq!((ground, water), (0, 1.0));
+        } else {
+            assert_eq!(ground, mat);
+        }
+        e.set_terrain_layer(TerrainLayer::BackgroundOnly);
+        e.begin(&mut s, [130.0, 1072.0]);
+        e.end(&mut s);
+        assert_eq!(read(&s, [130, 1072]), (0, 0, 0, 0.0));
+    }
+}
+#[test]
+fn paired_erase_clears_existing_cave_wall_even_without_solid() {
+    let mut s = map();
+    let mut e = Editor::default();
+    let c = s.world.chunks.get_mut(&(0, 8)).unwrap();
+    c.background.fill(2);
+    e.tool = MapTool::Erase;
+    e.material = 255;
+    e.radius = 1;
+    e.begin(&mut s, [122.0, 1072.0]);
+    e.end(&mut s);
+    assert_eq!(read(&s, [122, 1072]), (0, 0, 0, 0.0));
+    e.undo(&mut s);
+    assert_eq!(read(&s, [122, 1072]), (0, 2, 0, 0.0));
+    assert_eq!(s.world.chunks[&(0, 8)].cells.len(), AREA);
+}
