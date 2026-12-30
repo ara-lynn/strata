@@ -602,3 +602,23 @@ fn particle_blast_response_is_physical_frozen_and_rejects_invalid_edits() {
     watcher.request();
     assert!(matches!(wait(&watcher), Event::Failed(_)));
 }
+
+#[test]
+fn particle_flutter_profiles_are_frozen_and_reject_incomplete_definitions() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "catalog/materials.json", |v| {
+        v["materials"][14]["particle_flutter"]["profile"]["lateral_air_speed"]["base"] = 12.into()
+    });
+    let next = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!base.live_compatible(&next));
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::RestartRequired));
+    edit(dir.path(), "catalog/materials.json", |v| {
+        v["materials"][14]["particle_flutter"] = serde_json::json!({"model":"harmonic"})
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+}

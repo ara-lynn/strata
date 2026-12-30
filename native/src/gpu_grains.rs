@@ -83,7 +83,8 @@ pub(crate) fn supported_profile(mat: u8) -> bool {
         let c = crate::catalog::get();
         std::array::from_fn(|i| {
             let m = c.material(i as u8);
-            m.acceleration[1] == 0.0
+            c.particle_flutter_table()[i].is_none()
+                && m.acceleration[1] == 0.0
                 && m.terminal_speed[1] == 0.0
                 && c.materials
                     .iter()

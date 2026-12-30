@@ -22,6 +22,10 @@ impl ParticleRates {
             .air(usize::from(mat), (mat == 14).then_some(particle_drag))
     }
     #[inline]
+    pub fn air_with_override(&self, mat: u8, particle_drag: Option<f32>) -> f32 {
+        self.cache.air(usize::from(mat), particle_drag)
+    }
+    #[inline]
     pub fn floor(&self, mat: u8) -> f32 {
         self.cache.floor(usize::from(mat))
     }

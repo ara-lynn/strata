@@ -144,3 +144,5 @@ pub mod particle_motion_data;
 pub mod weapon_data;
 
 pub mod particle_blast_data;
+
+pub mod particle_flutter_data;

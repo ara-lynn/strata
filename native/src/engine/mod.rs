@@ -64,3 +64,5 @@ pub mod kinematic_boxes;
 pub mod one_way;
 
 pub mod particle_motion;
+
+pub mod flutter;

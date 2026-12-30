@@ -1423,6 +1423,8 @@ impl Simulation {
         self.particle_rates.update_dt(dt);
         let rates = &self.particle_rates;
         let material_table = crate::catalog::get().material_table();
+        let flutter_profiles = crate::catalog::get().particle_flutter_table();
+        let flutter_time = self.tick as f32 / 60.0;
         let profiles = crate::catalog::get().material_profiles();
         let fields = &self.physics.fields;
         let has_fields = !fields.is_empty();
@@ -1609,19 +1611,20 @@ impl Simulation {
                 } else {
                     random(5) * material.terminal_speed[1]
                 };
-            let leaf_drag = if g.mat == 14 {
-                1.3 + random(7) * 1.4
-            } else {
-                0.0
-            };
             let mut air = self.wind;
-            if g.mat == 14 {
-                let phase = random(11) * std::f32::consts::TAU;
-                let time = self.tick as f32 / 60.0;
-                air += (time * (2.3 + random(13) * 3.0) + phase).sin() * (16.0 + random(17) * 24.0);
-                g.vy += (time * (3.1 + random(19) * 2.0) + phase).cos() * 24.0 * dt;
-            }
-            g.vx += (air - g.vx) * rates.air(g.mat, leaf_drag);
+            let individual_drag = if let Some(profile) = &flutter_profiles[g.mat as usize] {
+                let flutter = profile.sample(
+                    flutter_time,
+                    dt,
+                    [random(7), random(11), random(13), random(17), random(19)],
+                );
+                air += flutter.lateral_air_velocity;
+                g.vy += flutter.vertical_delta_velocity;
+                Some(flutter.air_drag)
+            } else {
+                None
+            };
+            g.vx += (air - g.vx) * rates.air_with_override(g.mat, individual_drag);
             g.vy = (g.vy + acceleration * dt).min(terminal);
             if field_active {
                 g.vx += field_acceleration[0] * dt;

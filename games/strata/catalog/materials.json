@@ -55,7 +55,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 1,
@@ -120,7 +123,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 2,
@@ -185,7 +191,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 3,
@@ -245,7 +254,10 @@
         "air_drag": 1.0,
         "floor_drag": 5.0
       },
-      "particle_blast_response": 1.0
+      "particle_blast_response": 1.0,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 4,
@@ -305,7 +317,10 @@
         "air_drag": 0.22,
         "floor_drag": 9.0
       },
-      "particle_blast_response": 0.4
+      "particle_blast_response": 0.4,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 5,
@@ -365,7 +380,10 @@
         "air_drag": 0.55,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 6,
@@ -432,7 +450,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 7,
@@ -492,7 +513,10 @@
         "air_drag": 0.25,
         "floor_drag": 20.0
       },
-      "particle_blast_response": 0.5
+      "particle_blast_response": 0.5,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 8,
@@ -552,7 +576,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 9,
@@ -612,7 +639,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 10,
@@ -672,7 +702,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 11,
@@ -732,7 +765,10 @@
         "air_drag": 3.0,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 1.6666666
+      "particle_blast_response": 1.6666666,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 12,
@@ -792,7 +828,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 13,
@@ -853,7 +892,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 14,
@@ -909,7 +951,29 @@
         "air_drag": 0.6,
         "floor_drag": 8.0
       },
-      "particle_blast_response": 1.6666666
+      "particle_blast_response": 1.6666666,
+      "particle_flutter": {
+        "model": "harmonic",
+        "profile": {
+          "air_drag": {
+            "base": 1.3,
+            "spread": 1.4
+          },
+          "lateral_angular_frequency": {
+            "base": 2.3,
+            "spread": 3.0
+          },
+          "lateral_air_speed": {
+            "base": 16.0,
+            "spread": 24.0
+          },
+          "vertical_angular_frequency": {
+            "base": 3.1,
+            "spread": 2.0
+          },
+          "vertical_acceleration": 24.0
+        }
+      }
     },
     {
       "id": 15,
@@ -969,7 +1033,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 16,
@@ -1025,7 +1092,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 17,
@@ -1085,7 +1155,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 18,
@@ -1154,7 +1227,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 19,
@@ -1217,7 +1293,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 20,
@@ -1277,7 +1356,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 21,
@@ -1337,7 +1419,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     },
     {
       "id": 255,
@@ -1393,7 +1478,10 @@
         "air_drag": 0.6,
         "floor_drag": 12.0
       },
-      "particle_blast_response": 0.6666667
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      }
     }
   ],
   "editor_palette": [
