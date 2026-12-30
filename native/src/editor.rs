@@ -328,7 +328,7 @@ impl Default for Editor {
             tab: 0,
             fog_caves: false,
             grid: false,
-            work_light: true,
+            work_light: false,
             snap: false,
             message: "Готово к редактированию".into(),
             water_edits: Vec::new(),

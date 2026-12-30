@@ -267,7 +267,8 @@ fn relief_light(world:vec2<f32>,normal:vec3<f32>,back:bool,contour:f32,shoulder:
             +fade*fade*(0.15+shoulder*0.85)*spec
                 *mix(1.0,smoothstep(0.1,0.65,fade),shoulder));
     }
-    if p.actor.z< -1.5 {result=max(result,vec3<f32>(select(0.72,0.25,back)));}
+    // Optional editing fill must preserve the contrast of occluded matter.
+    if p.actor.z< -1.5 {result=max(result,vec3<f32>(select(0.14,0.06,back)));}
     return result;
 }
 fn surface_light(world:vec2<f32>,normal:vec3<f32>,back:bool)->vec3<f32>{return relief_light(world,normal,back,0.0,0.0);}

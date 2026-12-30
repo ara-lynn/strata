@@ -15,6 +15,7 @@ mod cloud_checks;
 mod content_checks;
 mod current_checks;
 mod editor_checks;
+mod editor_light_checks;
 mod editor_ui;
 #[path = "engine/ui_painter.rs"]
 mod egui_painter;
@@ -1427,6 +1428,9 @@ fn main() -> Result<()> {
         return object_checks::run();
     }
     let mut args = std::env::args_os();
+    if std::env::args().any(|a| a == "--editor-light-test") {
+        return editor_light_checks::run();
+    }
     if std::env::args().any(|a| a == "--studio-test") {
         return studio_checks::run();
     }

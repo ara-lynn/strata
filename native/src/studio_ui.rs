@@ -1152,7 +1152,10 @@ impl Studio {
             ui.separator();
             ui.checkbox(&mut app.editor.grid, "Сетка 8 px");
             ui.checkbox(&mut app.editor.snap, "Привязка");
-            ui.checkbox(&mut app.editor.work_light, "Рабочий свет");
+            ui.checkbox(&mut app.editor.work_light, "Подсветка редактора")
+                .on_hover_text(
+                    "Слабая вспомогательная подсветка. Выключите для освещения как в игре.",
+                );
             ui.checkbox(&mut app.sim.night, "Ночь");
             ui.checkbox(&mut app.sim.weather.enabled, "Осадки");
             ui.small("Колесо — масштаб\nПКМ / СКМ — перемещение");
