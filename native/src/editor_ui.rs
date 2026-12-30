@@ -97,7 +97,6 @@ pub enum Action {
     FogDensity(bool),
     FogPreset(u32),
     FogReset,
-    WorkLight,
     Navigate,
     Weapon(usize),
 }
@@ -667,12 +666,16 @@ pub fn build(
             editor.snap,
             Action::Snap,
         );
-        f.check(
+        f.text(
             17.0,
             h - 102.0,
-            "Рабочий свет",
-            editor.work_light,
-            Action::WorkLight,
+            12,
+            if editor.paused {
+                "Без затенения"
+            } else {
+                "Игровой свет"
+            },
+            MUTED,
         );
         f.text(17.0, h - 61.0, 12, "ПКМ / средняя — панорама", MUTED);
         let x = w - layout.right + 20.0;

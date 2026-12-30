@@ -42,7 +42,11 @@ pub fn run() -> Result<()> {
         }
     }
     let mut editor = Editor::default();
-    ensure!(!editor.work_light, "editor starts with forced illumination");
+    editor.enabled = true;
+    ensure!(editor.unlit_view(), "paused editing must be unlit");
+    editor.paused = false;
+    ensure!(!editor.unlit_view(), "test must use scene lighting");
+    editor.paused = true;
     patch(&mut editor, &mut sim, 2, [20.0, 1300.0], [380.0, 1310.0]);
     patch(&mut editor, &mut sim, 2, [90.0, 1350.0], [180.0, 1450.0]);
     patch(&mut editor, &mut sim, 5, [230.0, 1350.0], [320.0, 1450.0]);
@@ -58,9 +62,20 @@ pub fn run() -> Result<()> {
         luma(&work, 260, 100)
     );
     ensure!(
-        luma(&work, 260, 100) < luma(&dark, 260, 100) * 4.0 + 1.0,
-        "editor fill washes out painted soil"
+        luma(&work, 260, 100) > luma(&dark, 260, 100) * 4.0,
+        "editing still hides soil in darkness"
     );
+    ensure!(
+        luma(&work, 130, 100) > luma(&dark, 130, 100) * 4.0,
+        "editing still hides deep stone"
+    );
+    sim.night = false;
+    let daylight = capture::read_frame(&mut gpu, &mut sim, [100.0, 1400.0])?;
+    ensure!(
+        (luma(&daylight, 260, 100) - luma(&work, 260, 100)).abs() < 1.0,
+        "night affects unlit editing material"
+    );
+    sim.night = true;
     capture::write_ppm("/tmp/strata-painted-normal.ppm", 400, 300, &dark)?;
     capture::write_ppm("/tmp/strata-painted-work.ppm", 400, 300, &work)?;
     // Surface lighting of newly painted soil, without changing camera/chunk slots.
@@ -78,11 +93,11 @@ pub fn run() -> Result<()> {
     gpu.editor_light = true;
     let assisted = capture::read_frame(&mut gpu, &mut sim, [100.0, 1400.0])?;
     ensure!(
-        luma(&assisted, 258, 61) > luma(&assisted, 258, 106) * 1.3,
-        "editor fill suppresses material shadows"
+        (luma(&assisted, 258, 106) - luma(&work, 258, 106)).abs() < 1.0,
+        "lamp casts shadows or highlights in editing mode"
     );
     println!(
-        "GPU EDITOR LIGHT PASS: scene default, painted soil/stone, light occlusion, assisted contrast"
+        "GPU EDITOR LIGHT PASS: unlit editing, night independence, lit test/game, lamp occlusion"
     );
     Ok(())
 }

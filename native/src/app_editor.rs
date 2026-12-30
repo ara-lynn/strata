@@ -309,7 +309,6 @@ impl App {
             Action::ToPlayer => {
                 self.sim.camera = [self.sim.player.x - 200.0, self.sim.player.y - 140.0]
             }
-            Action::WorkLight => self.editor.work_light = !self.editor.work_light,
             Action::Navigate => {
                 if let Some(point) = point
                     && let Some(hit) = self
@@ -763,7 +762,7 @@ impl App {
         let mut frame = build_frame();
         let r = self.renderer.as_mut().unwrap();
         r.ui_visible = true;
-        r.editor_light = self.editor.enabled && self.editor.work_light;
+        r.editor_light = self.editor.unlit_view();
         r.set_viewport([
             layout.area.x * layout.dpi,
             layout.area.y * layout.dpi,

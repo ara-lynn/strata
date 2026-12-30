@@ -36,6 +36,36 @@ pub fn run() -> Result<()> {
         let font = ab_glyph::FontArc::try_from_slice(crate::ui_font::bytes())?;
         ensure!(font.glyph_id('Я').0 != 0, "editor font has no Cyrillic");
     }
+    // Real test/stop controller must switch rendering without changing the map.
+    app.studio_present();
+    ensure!(
+        app.renderer.as_ref().unwrap().editor_light,
+        "editing is not unlit"
+    );
+    app.ui_action(crate::editor_ui::Action::Run, None);
+    {
+        let r = app.renderer.as_mut().unwrap();
+        r.environment
+            .water
+            .flush(&r.device, &r.queue, &mut app.sim.world)?;
+    }
+    app.editor.waiting = false;
+    app.start_pending_test();
+    ensure!(
+        !app.editor.paused,
+        "lighting test did not start simulation preview"
+    );
+    app.studio_present();
+    ensure!(
+        !app.renderer.as_ref().unwrap().editor_light,
+        "test retained unlit rendering"
+    );
+    app.ui_action(crate::editor_ui::Action::Run, None);
+    app.studio_present();
+    ensure!(
+        app.editor.paused && app.renderer.as_ref().unwrap().editor_light,
+        "stop did not restore unlit editing"
+    );
     for dpi in [1.0, 2.0] {
         for zoom in [1.0 / 64.0, 1.0 / 32.0, 0.125, 0.5, 1.0, 2.0, 4.0, 8.0] {
             let area =

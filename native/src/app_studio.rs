@@ -39,7 +39,7 @@ impl App {
         let r = self.renderer.as_mut().unwrap();
         r.ui_visible = true;
         r.modern_ui_active = true;
-        r.editor_light = self.editor.work_light;
+        r.editor_light = self.editor.unlit_view();
         r.editor_scene_visible = !studio.overview
             && matches!(studio.mode, Mode::Scene | Mode::Terrain | Mode::Decoration);
         if let Some(l) = &studio.layout {

@@ -222,6 +222,8 @@ fn light_color(color:vec3<f32>,cave:f32)->vec3<f32> {
     return mix(color,pow(color/peak,vec3<f32>(1.45))*peak,cave)*mix(1.0,1.55,cave);
 }
 fn relief_light(world:vec2<f32>,normal:vec3<f32>,back:bool,contour:f32,shoulder:f32)->vec3<f32> {
+    // Paused editing displays albedo; testing and gameplay use physical lighting.
+    if p.actor.z< -1.5 {return vec3<f32>(1.0);}
     let source=p.player.xy+vec2<f32>(0,8);let delta=world-source;let distance=length(delta);
     let aim=normalize(p.aim.xy-source+vec2<f32>(0.001));
     let cone=smoothstep(0.78,0.96,dot(normalize(delta+vec2<f32>(0.001)),aim));
@@ -267,8 +269,6 @@ fn relief_light(world:vec2<f32>,normal:vec3<f32>,back:bool,contour:f32,shoulder:
             +fade*fade*(0.15+shoulder*0.85)*spec
                 *mix(1.0,smoothstep(0.1,0.65,fade),shoulder));
     }
-    // Optional editing fill must preserve the contrast of occluded matter.
-    if p.actor.z< -1.5 {result=max(result,vec3<f32>(select(0.14,0.06,back)));}
     return result;
 }
 fn surface_light(world:vec2<f32>,normal:vec3<f32>,back:bool)->vec3<f32>{return relief_light(world,normal,back,0.0,0.0);}
@@ -527,7 +527,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
             normal=normalize(mix(normal,vec3<f32>(face.normal*edge,0.85),depth));
         }
         var illumination=relief_light(world,normal,false,edge*depth,0.0);
-        if rocky||data.r==10u {
+        if (rocky||data.r==10u)&&p.actor.z>= -1.5 {
             let hard=0.16+0.84*exp(-max(0.0,distance-1.0)/5.5);
             let soft=0.20+0.80*exp(-max(0.0,distance-1.0)/17.0);
             illumination*=mix(1.0,mix(hard,soft,face.backing*0.95)*0.7,depth);
@@ -539,7 +539,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         if depth<0.1 {color=max(color,palette(data.r)*mix(0.55,0.12,p.player.z));}
     }
     for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let data=textureLoad(buildings,q,i32(n),0);if data.r!=0u{color=construction_color(data.r,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}if data.a!=0u{color=construction_color(8u,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}}}
-    if data.r==0u&&depth>0.5 {
+    if data.r==0u&&depth>0.5&&p.actor.z>= -1.5 {
         let sky_light=sky_at(world);let shaft=max(0.0,sky_light.x-sky_light.y*0.25);
         let dust=0.75+hash(vec2<i32>(floor(world/4.0)))*0.25;
         color+=mix(vec3<f32>(1.0,0.88,0.63),vec3<f32>(0.48,0.65,1),p.player.z)*shaft*0.065*dust;

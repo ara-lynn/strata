@@ -287,7 +287,6 @@ pub struct Editor {
     pub tab: u8,
     pub fog_caves: bool,
     pub grid: bool,
-    pub work_light: bool,
     pub snap: bool,
     pub message: String,
     pub water_edits: Vec<(i32, i32)>,
@@ -328,7 +327,6 @@ impl Default for Editor {
             tab: 0,
             fog_caves: false,
             grid: false,
-            work_light: false,
             snap: false,
             message: "Готово к редактированию".into(),
             water_edits: Vec::new(),
@@ -349,6 +347,9 @@ impl Default for Editor {
     }
 }
 impl Editor {
+    pub fn unlit_view(&self) -> bool {
+        self.enabled && self.paused
+    }
     pub fn terrain_layer(&self) -> TerrainLayer {
         if self.background {
             TerrainLayer::BackgroundOnly
