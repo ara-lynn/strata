@@ -119,6 +119,8 @@ pub struct WeaponDef {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Weapons {
+    #[serde(default)]
+    blast_impulse: crate::weapon_data::BlastImpulseProfile,
     version: u32,
     weapons: Vec<WeaponDef>,
 }
@@ -229,6 +231,7 @@ pub struct WorldDef {
 }
 #[derive(PartialEq)]
 pub struct LiveData {
+    pub blast_impulse: crate::weapon_data::CompiledBlastImpulse,
     pub effects: crate::effect_data::CompiledEffects,
     pub atlases: Vec<Vec<u32>>,
     pub atlas: Vec<u32>,
@@ -450,6 +453,7 @@ impl GamePack {
                 "duplicate or missing weapon"
             );
         }
+        let blast_impulse = weapons.blast_impulse.compile()?;
         weapons.weapons.sort_by_key(|w| w.id as usize);
         for w in &weapons.weapons {
             ensure!(
@@ -545,6 +549,7 @@ impl GamePack {
             watch_paths,
             frozen,
             live: Arc::new(LiveData {
+                blast_impulse,
                 effects,
                 atlases,
                 atlas,

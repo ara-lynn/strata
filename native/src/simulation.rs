@@ -619,6 +619,7 @@ impl Simulation {
         self.physics.teleport_player(x, y);
     }
     pub fn blast(&mut self, x: f32, y: f32, radius: f32) -> crate::blast_residue::Report {
+        let impulse_scale = crate::weapons::blast_impulse(radius);
         let first_grain = self.grains.len();
         let first_flake = self.snow.flakes.len();
         self.snow
@@ -677,7 +678,7 @@ impl Simulation {
             self.physics.released_pixels.extend(chips);
         }
         if !self.gpu_grains.leases.is_empty() {
-            let impulse = [x, y, radius, 140.0 * crate::weapons::blast_impulse(radius)];
+            let impulse = [x, y, radius, 140.0 * impulse_scale];
             self.gpu_grains.blasts.push(impulse);
             self.gpu_grains.history.push((self.tick, impulse));
         }
@@ -689,7 +690,7 @@ impl Simulation {
                 let force = (1.0 - d / (radius * 3.0))
                     * 140.0
                     * crate::gpu_grains::blast_response(g.mat)
-                    * crate::weapons::blast_impulse(radius);
+                    * impulse_scale;
                 g.vx += dx / d * force;
                 g.vy += dy / d * force;
             }
@@ -705,7 +706,7 @@ impl Simulation {
         if distance < radius * 1.8 {
             self.hp = (self.hp - (1.0 - distance / (radius * 1.8)) * 38.0).max(0.0);
         }
-        self.physics.blast(x, y, radius);
+        self.physics.blast_scaled(x, y, radius, impulse_scale);
         let crushed =
             self.physics
                 .crack_rocks(x, y, radius, 24000usize.saturating_sub(self.grains.len()));

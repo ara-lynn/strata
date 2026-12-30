@@ -3658,6 +3658,10 @@ impl Physics {
         (bodies, pixels)
     }
     pub fn blast(&mut self, x: f32, y: f32, radius: f32) {
+        self.blast_scaled(x, y, radius, crate::weapons::blast_impulse(radius));
+    }
+    /// Apply an already snapshotted gameplay multiplier to all affected bodies.
+    pub fn blast_scaled(&mut self, x: f32, y: f32, radius: f32, impulse_scale: f32) {
         let mut fracture = Vec::new();
         for p in &self.props {
             let b = &mut self.scene.bodies[p.handle];
@@ -3675,7 +3679,7 @@ impl Physics {
             };
             if p.physics_enabled {
                 b.apply_impulse_at_point(
-                    normal * (strength * b.mass() * 7.0 * crate::weapons::blast_impulse(radius)),
+                    normal * (strength * b.mass() * 7.0 * impulse_scale),
                     Vector::new(x / PX, y / PX),
                     true,
                 );

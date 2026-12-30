@@ -67,5 +67,5 @@ pub struct Spark {
 }
 /// Additional impulse for larger charges; existing launcher/bullet blasts stay unchanged.
 pub fn blast_impulse(radius: f32) -> f32 {
-    (radius / 22.0).clamp(1.0, 2.0)
+    crate::game_data::live().blast_impulse.scale(radius)
 }

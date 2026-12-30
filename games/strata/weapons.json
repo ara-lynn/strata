@@ -65,5 +65,12 @@
       "projectile_speed": 190,
       "projectile_lifetime": 0.75
     }
-  ]
+  ],
+  "blast_impulse": {
+    "reference_radius": 22.0,
+    "scale_range": [
+      1.0,
+      2.0
+    ]
+  }
 }

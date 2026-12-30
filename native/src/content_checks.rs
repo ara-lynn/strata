@@ -24,6 +24,11 @@ pub fn run() -> Result<()> {
     let mut weapons = old.weapons.clone();
     weapons[0].cooldown = 0.42;
     let next = Arc::new(LiveData {
+        blast_impulse: strata_native::weapon_data::BlastImpulseProfile {
+            reference_radius: 16.0,
+            scale_range: [1.0, 3.0],
+        }
+        .compile()?,
         effects: old.effects,
         atlas: atlases.iter().flatten().copied().collect(),
         atlases,
@@ -34,6 +39,10 @@ pub fn run() -> Result<()> {
     ensure!(
         Weapon::Launcher.cooldown() == 0.42,
         "weapon snapshot was not replaced"
+    );
+    ensure!(
+        strata_native::weapons::blast_impulse(32.0) == 2.0,
+        "weapon blast curve was not replaced"
     );
     ensure!(
         strata_native::actor::atlas() == next.atlases[0],
@@ -52,7 +61,12 @@ pub fn run() -> Result<()> {
         .filter(|(a, b)| a != b)
         .count();
     gpu.reload_actor_atlas(&old.atlas);
+    let original_scale = old.blast_impulse.scale(32.0);
     game_data::install_live(old);
+    ensure!(
+        strata_native::weapons::blast_impulse(32.0) == original_scale,
+        "blast curve did not restore"
+    );
     let restored = capture::read_frame(&mut gpu, &mut sim, aim)?;
     ensure!(
         changed > 40,
@@ -64,7 +78,7 @@ pub fn run() -> Result<()> {
     );
     capture::write_ppm("/tmp/strata-content-reload.ppm", 800, 600, &after)?;
     println!(
-        "GPU CONTENT PASS: {changed} pixels changed, original frame restored exactly; physical table retained"
+        "GPU CONTENT PASS: {changed} pixels changed, original frame restored exactly; physical table retained; live weapon impulse curve applied/restored"
     );
     Ok(())
 }

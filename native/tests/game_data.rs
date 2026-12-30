@@ -538,3 +538,47 @@ fn particle_damping_edits_require_restart_and_invalid_profiles_are_rejected() {
     watcher.request();
     assert!(matches!(wait(&watcher), Event::Failed(_)));
 }
+
+#[test]
+fn blast_impulse_curve_is_live_validated_and_optional_for_old_packs() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(
+        dir.path(),
+        "weapons.json",
+        |v| v["blast_impulse"] = serde_json::json!({"reference_radius":16,"scale_range":[1,3]}),
+    );
+    let edited = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(base.live_compatible(&edited));
+    watcher.request();
+    match wait(&watcher) {
+        Event::Ready(data) => assert_eq!(data.blast_impulse.scale(32.0), 2.0),
+        _ => panic!("blast curve must hot reload"),
+    }
+    assert_eq!(
+        base.live.blast_impulse.scale(32.0).to_bits(),
+        (32.0_f32 / 22.0).to_bits()
+    );
+    for invalid in [
+        serde_json::json!({"reference_radius":16}),
+        serde_json::json!({"reference_radius":0,"scale_range":[1,2]}),
+        serde_json::json!({"reference_radius":22,"scale_range":[2,1]}),
+        serde_json::json!({"reference_radius":22,"scale_range":[1,2],"typo":0}),
+    ] {
+        edit(dir.path(), "weapons.json", |v| v["blast_impulse"] = invalid);
+        assert!(GamePack::load(Some(dir.path()), None).is_err());
+    }
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+    edit(dir.path(), "weapons.json", |v| {
+        v.as_object_mut().unwrap().remove("blast_impulse");
+    });
+    let old = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(old.live.blast_impulse, base.live.blast_impulse);
+    watcher.request();
+    match wait(&watcher) {
+        Event::Ready(data) => assert_eq!(data.blast_impulse, base.live.blast_impulse),
+        _ => panic!("legacy curve did not recover"),
+    }
+}
