@@ -139,6 +139,27 @@ pub fn run() -> Result<()> {
         "GPU motion ignored catalog damping: vx={} expected={expected_vx}",
         p.motion[2]
     );
+    probe
+        .gpu_grains
+        .blasts
+        .push([p.motion[0] - 10.0, p.motion[1], 10.0, 140.0]);
+    steps(&mut g, &mut probe, 1, true)?;
+    let after = crate::capture::read_storage(
+        &g.device,
+        &g.queue,
+        &g.environment.grains.as_ref().unwrap().backend.states,
+        32,
+    )?;
+    let after: strata_native::engine::gpu_particles::Particle =
+        bytemuck::pod_read_unaligned(&after);
+    let response = strata_native::catalog::get().particle_blast_responses()[4];
+    let expected = (p.motion[2] + (1.0 - 10.0 / 30.0) * 140.0 * response) * (-drag / 60.0).exp();
+    ensure!(
+        (after.motion[2] - expected).abs() < 0.01,
+        "GPU impulse ignored material response {response}: vx={} expected={expected}",
+        after.motion[2]
+    );
+    println!("GPU GAME MATERIAL BLAST PASS: actual GPU impulse uses loaded response {response}");
     drain(&mut g, &mut probe)?;
     println!(
         "GPU GAME MATERIAL DAMPING PASS: live GPU velocity agrees with the loaded material profile"

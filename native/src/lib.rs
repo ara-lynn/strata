@@ -142,3 +142,5 @@ pub mod tree_passage;
 pub mod particle_motion_data;
 
 pub mod weapon_data;
+
+pub mod particle_blast_data;

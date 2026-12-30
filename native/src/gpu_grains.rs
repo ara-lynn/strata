@@ -51,25 +51,24 @@ impl Flights {
     }
 }
 
-/// Game presets shared by the old CPU path, GPU profile and late-event correction.
+/// Compatibility accessor. Production batch paths borrow the dense table once.
 pub fn blast_response(mat: u8) -> f32 {
-    1.0 / match mat {
-        14 | 11 => 0.6,
-        3 => 1.0,
-        4 => 2.5,
-        7 => 2.0,
-        _ => 1.5,
-    }
+    crate::catalog::get().particle_blast_responses()[usize::from(mat)]
 }
 impl Flights {
     pub fn late_impulses(&self, g: &mut Grain, after: u64) {
+        self.late_impulses_with_response(g, after, blast_response(g.mat));
+    }
+    /// Caller supplies its frozen material response; no catalog access per grain
+    /// or historical command in the GPU feedback loop.
+    pub fn late_impulses_with_response(&self, g: &mut Grain, after: u64, response: f32) {
         for &(tick, b) in &self.history {
             if tick > after {
                 let dx = g.x - b[0];
                 let dy = g.y - b[1];
                 let d = dx.hypot(dy).max(1.0);
                 if d < b[2] * 3.0 {
-                    let f = (1.0 - d / (b[2] * 3.0)) * b[3] * blast_response(g.mat);
+                    let f = (1.0 - d / (b[2] * 3.0)) * b[3] * response;
                     g.vx += dx / d * f;
                     g.vy += dy / d * f;
                 }

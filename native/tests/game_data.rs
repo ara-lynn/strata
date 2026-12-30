@@ -582,3 +582,23 @@ fn blast_impulse_curve_is_live_validated_and_optional_for_old_packs() {
         _ => panic!("legacy curve did not recover"),
     }
 }
+
+#[test]
+fn particle_blast_response_is_physical_frozen_and_rejects_invalid_edits() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "catalog/materials.json", |v| {
+        v["materials"][4]["particle_blast_response"] = 1.25.into()
+    });
+    let changed = GamePack::load(Some(dir.path()), None).unwrap();
+    assert!(!base.live_compatible(&changed));
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::RestartRequired));
+    edit(dir.path(), "catalog/materials.json", |v| {
+        v["materials"][4]["particle_blast_response"] = (-1).into()
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+}

@@ -19,6 +19,8 @@ fn default_friction() -> f32 {
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particle_blast_response: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particle_motion: Option<crate::engine::particle_motion::DampingProfile>,
     #[serde(default = "default_friction")]
     pub friction: f32,
@@ -160,6 +162,7 @@ pub struct Catalog {
     pub presets: Vec<ObjectPreset>,
     params: [MaterialParams; 256],
     particle_motion: [crate::engine::particle_motion::DampingProfile; 256],
+    particle_blast_responses: [f32; 256],
     profiles: [crate::engine::material::MaterialProfile; 256],
     material_library: crate::engine::material_library::MaterialLibrary,
     material_indices: [Option<crate::engine::material_library::MaterialIndex>; 256],
@@ -274,11 +277,21 @@ impl Catalog {
             acceleration: [1150.0, 0.0],
             terminal_speed: [600.0, 0.0],
         });
+        let mut particle_blast_responses = *crate::particle_blast_data::legacy();
         let mut particle_motion = *crate::particle_motion_data::legacy();
         let mut profiles = [crate::engine::material::MaterialProfile::default(); 256];
         // Keys also form part of the save-format contract; reordering JSON is safe.
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
+            let response = d
+                .particle_blast_response
+                .unwrap_or(particle_blast_responses[d.id as usize]);
+            ensure!(
+                crate::particle_blast_data::valid(response),
+                "invalid particle blast response for {}",
+                d.key
+            );
+            particle_blast_responses[d.id as usize] = response;
             let motion = d.particle_motion.unwrap_or(particle_motion[d.id as usize]);
             ensure!(
                 crate::particle_motion_data::valid(motion),
@@ -535,6 +548,7 @@ impl Catalog {
             presets: o.presets,
             params,
             particle_motion,
+            particle_blast_responses,
             profiles,
             material_library,
             material_indices,
@@ -577,6 +591,9 @@ impl Catalog {
     #[inline]
     pub fn material(&self, id: u8) -> &MaterialParams {
         &self.params[id as usize]
+    }
+    pub fn particle_blast_responses(&self) -> &[f32; 256] {
+        &self.particle_blast_responses
     }
     pub fn particle_motion_table(&self) -> &[crate::engine::particle_motion::DampingProfile; 256] {
         &self.particle_motion

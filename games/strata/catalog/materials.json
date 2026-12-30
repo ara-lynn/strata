@@ -54,7 +54,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 1,
@@ -118,7 +119,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 2,
@@ -182,7 +184,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 3,
@@ -241,7 +244,8 @@
       "particle_motion": {
         "air_drag": 1.0,
         "floor_drag": 5.0
-      }
+      },
+      "particle_blast_response": 1.0
     },
     {
       "id": 4,
@@ -300,7 +304,8 @@
       "particle_motion": {
         "air_drag": 0.22,
         "floor_drag": 9.0
-      }
+      },
+      "particle_blast_response": 0.4
     },
     {
       "id": 5,
@@ -359,7 +364,8 @@
       "particle_motion": {
         "air_drag": 0.55,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 6,
@@ -425,7 +431,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 7,
@@ -484,7 +491,8 @@
       "particle_motion": {
         "air_drag": 0.25,
         "floor_drag": 20.0
-      }
+      },
+      "particle_blast_response": 0.5
     },
     {
       "id": 8,
@@ -543,7 +551,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 9,
@@ -602,7 +611,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 10,
@@ -661,7 +671,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 11,
@@ -720,7 +731,8 @@
       "particle_motion": {
         "air_drag": 3.0,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 1.6666666
     },
     {
       "id": 12,
@@ -779,7 +791,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 13,
@@ -839,7 +852,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 14,
@@ -894,7 +908,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 8.0
-      }
+      },
+      "particle_blast_response": 1.6666666
     },
     {
       "id": 15,
@@ -953,7 +968,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 16,
@@ -1008,7 +1024,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 17,
@@ -1067,7 +1084,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 18,
@@ -1135,7 +1153,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 19,
@@ -1197,7 +1216,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 20,
@@ -1256,7 +1276,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 21,
@@ -1315,7 +1336,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     },
     {
       "id": 255,
@@ -1370,7 +1392,8 @@
       "particle_motion": {
         "air_drag": 0.6,
         "floor_drag": 12.0
-      }
+      },
+      "particle_blast_response": 0.6666667
     }
   ],
   "editor_palette": [

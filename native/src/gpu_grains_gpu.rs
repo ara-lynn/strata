@@ -26,6 +26,7 @@ pub struct GpuGrains {
     pub backend: GpuParticles,
     pub cells: GpuCellRelease,
     queue: Queue,
+    blast_responses: &'static [f32; 256],
     events: Buffer,
     commands: Buffer,
     pool_bind: BindGroup,
@@ -144,11 +145,12 @@ impl GpuGrains {
         water: &crate::water::GpuWater,
         tick: u64,
     ) -> Result<Self> {
+        let blast_responses = strata_native::catalog::get().particle_blast_responses();
         let backend = GpuParticles::new(device, [512, 384], CAPACITY)?;
         let table = std::array::from_fn(|i| {
             let m = strata_native::catalog::get().material(i as u8);
             let drag = strata_native::catalog::get().particle_motion_table()[i].air_drag;
-            let response = strata_native::gpu_grains::blast_response(i as u8);
+            let response = blast_responses[i];
             MotionMaterial {
                 dynamics: [
                     0.0,
@@ -423,6 +425,7 @@ impl GpuGrains {
             backend,
             cells,
             queue: queue.clone(),
+            blast_responses,
             events,
             commands,
             pool_bind,
@@ -727,7 +730,9 @@ impl GpuGrains {
         )? {
             for p in values {
                 if let Some(mut g) = sim.gpu_grains.accept(p) {
-                    sim.gpu_grains.late_impulses(&mut g, tick);
+                    let response = self.blast_responses[usize::from(g.mat)];
+                    sim.gpu_grains
+                        .late_impulses_with_response(&mut g, tick, response);
                     let index = SlotPool::<()>::index(p.meta[1]).unwrap();
                     self.backend.write_slot(
                         &self.queue,

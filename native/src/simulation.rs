@@ -682,6 +682,7 @@ impl Simulation {
             self.gpu_grains.blasts.push(impulse);
             self.gpu_grains.history.push((self.tick, impulse));
         }
+        let blast_responses = crate::catalog::get().particle_blast_responses();
         for g in &mut self.grains {
             let dx = g.x - x;
             let dy = g.y - y;
@@ -689,7 +690,7 @@ impl Simulation {
             if d < radius * 3.0 {
                 let force = (1.0 - d / (radius * 3.0))
                     * 140.0
-                    * crate::gpu_grains::blast_response(g.mat)
+                    * blast_responses[usize::from(g.mat)]
                     * impulse_scale;
                 g.vx += dx / d * force;
                 g.vy += dy / d * force;

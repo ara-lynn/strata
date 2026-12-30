@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "fallback": 0.6666667,
+  "overrides": [
+    {"id": 3, "response": 1.0},
+    {"id": 4, "response": 0.4},
+    {"id": 7, "response": 0.5},
+    {"id": 11, "response": 1.6666666},
+    {"id": 14, "response": 1.6666666}
+  ]
+}
