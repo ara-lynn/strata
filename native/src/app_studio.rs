@@ -33,6 +33,9 @@ impl App {
                 ..Default::default()
             }
         };
+        if !self.editor.dragging {
+            studio.gizmo = None;
+        }
         raw.time = Some(self.start.elapsed().as_secs_f64());
         let (actions, map_action) = studio.frame(self, raw);
         self.clamp_editor_camera();
@@ -76,6 +79,14 @@ impl App {
             }
             let mut studio = self.studio.take().unwrap();
             let cycle = self.modifiers.alt_key();
+            let mouse = studio
+                .layout
+                .as_ref()
+                .map(|l| l.point(point, self.sim.camera));
+            if !cycle && mouse.is_some_and(|m| crate::studio_gizmo::begin(&mut studio, self, m)) {
+                self.studio = Some(studio);
+                return true;
+            }
             let hit = crate::studio_scene::pick(&studio, self, point, cycle);
             if let Some(target) = hit {
                 if cycle {
@@ -153,6 +164,9 @@ impl App {
             return;
         }
         let mouse = self.mouse_logical();
+        if self.studio.as_ref().is_some_and(|s| s.gizmo.is_some()) {
+            return;
+        }
         let Some(studio) = &mut self.studio else {
             return;
         };
@@ -198,6 +212,13 @@ impl App {
         }
         let assets = matches!(studio.mode, Mode::Material | Mode::Drawing);
         match event {
+            WindowEvent::Resized(_) => {
+                if studio.gizmo.take().is_some() {
+                    self.editor.end(&mut self.sim);
+                    studio.transform = None;
+                }
+                false
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 use winit::keyboard::{KeyCode, PhysicalKey};
                 let shortcut = (self.modifiers.control_key() || self.modifiers.super_key())
@@ -237,6 +258,8 @@ impl App {
                 if consume && *state == ElementState::Released {
                     if *button == MouseButton::Left {
                         self.editor.end(&mut self.sim);
+                        studio.gizmo = None;
+                        studio.transform = None;
                     }
                     self.pan = None;
                 }

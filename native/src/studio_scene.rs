@@ -112,7 +112,8 @@ pub fn transform_controls(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App,
     if reset || applied {
         studio.transform = None;
     }
-    ui.small("Стрелки — сдвиг на 1 px; Shift или сетка — на 8 px. WASD — камера.");
+    ui.small("Во вьюпорте: стрелки X/Y — оси, центр — перенос, кольцо — поворот. Shift: 8 px / 15°. Esc — отмена жеста.");
+    ui.small("Клавиши-стрелки — сдвиг на 1 px; Shift или сетка — на 8 px. WASD — камера.");
     ui.separator();
 }
 /// One key press is one transaction; held repeat never serializes large rasters.

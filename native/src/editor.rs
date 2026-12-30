@@ -304,6 +304,7 @@ pub struct Editor {
     last: Option<[i32; 2]>,
     moving: Option<Box<ObjectState>>,
     moving_actor: Option<Box<crate::kikimora::Enemy>>,
+    pose_dirty: bool,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -344,6 +345,7 @@ impl Default for Editor {
             last: None,
             moving: None,
             moving_actor: None,
+            pose_dirty: false,
         }
     }
 }
@@ -420,17 +422,45 @@ impl Editor {
             && (0.0..crate::terrain::HEIGHT as f32).contains(&position[1])
     }
     /// Mutate only the pose; callers own the single history transaction.
-    fn pose_object(s: &mut Simulation, id: u32, pivot: [f32; 2], angle: f32) -> bool {
+    fn pose_object(
+        s: &mut Simulation,
+        id: u32,
+        pivot: [f32; 2],
+        angle: f32,
+        basis: Option<&ObjectState>,
+    ) -> bool {
         let Some((old_pivot, old_angle)) = Self::object_pose(s, id) else {
             return false;
         };
         let Some(prop) = s.physics.props.iter().find(|p| p.id == id) else {
             return false;
         };
+        let current = s.physics.scene.bodies[prop.handle].translation() * PX;
+        let (old_pivot, old_angle, pos, base_angle) = if let Some(before) = basis {
+            (
+                before
+                    .root
+                    .as_ref()
+                    .map_or(before.prop.position, |r| [r.x, r.y]),
+                before.prop.angle,
+                before.prop.position,
+                before.root.as_ref().map_or(0.0, |r| r.base_angle),
+            )
+        } else {
+            (
+                old_pivot,
+                old_angle,
+                [current.x, current.y],
+                s.forest
+                    .roots
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map_or(0.0, |r| r.base_angle),
+            )
+        };
         let body = &mut s.physics.scene.bodies[prop.handle];
-        let pos = body.translation() * PX;
         let delta = angle - old_angle;
-        let offset = [old_pivot[0] - pos.x, old_pivot[1] - pos.y];
+        let offset = [old_pivot[0] - pos[0], old_pivot[1] - pos[1]];
         let (sin, cos) = delta.sin_cos();
         let center = [
             pivot[0] - offset[0] * cos + offset[1] * sin,
@@ -444,7 +474,7 @@ impl Editor {
         if let Some(root) = s.forest.roots.iter_mut().find(|r| r.id == id) {
             root.x = pivot[0];
             root.y = pivot[1];
-            root.base_angle += delta;
+            root.base_angle = base_angle + delta;
         }
         true
     }
@@ -470,7 +500,7 @@ impl Editor {
         let Some(before) = Self::state(s, id) else {
             return false;
         };
-        if !Self::pose_object(s, id, pivot, angle) {
+        if !Self::pose_object(s, id, pivot, angle, Some(&before)) {
             return false;
         }
         let after = Self::state(s, id).map(Box::new);
@@ -639,9 +669,11 @@ impl Editor {
         self.stroke.clear();
         self.selected = None;
         self.dragging = false;
+        self.pose_dirty = false;
         self.last = None;
         self.stroke_start = None;
         self.moving = None;
+        self.moving_actor = None;
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -658,6 +690,7 @@ impl Editor {
     pub fn has_unsaved_changes(&self) -> bool {
         self.map_revision != self.saved_map_revision
             || !self.stroke.is_empty()
+            || self.pose_dirty
             || (self.moving.is_some() || self.moving_actor.is_some())
                 && self.last != self.stroke_start
     }
@@ -1020,6 +1053,74 @@ impl Editor {
             _ => self.dab(s, p),
         }
     }
+    /// Preview a whole pose inside an existing gesture, with no history/raster copy.
+    pub fn preview_move(&mut self, s: &mut Simulation, pivot: [f32; 2], angle: f32) -> bool {
+        if !self.dragging
+            || !self.paused
+            || self.waiting
+            || !Self::valid_position(pivot)
+            || !angle.is_finite()
+        {
+            return false;
+        }
+        if let Some(before) = &self.moving_actor {
+            let Some(actor) = s.enemies.entities.iter_mut().find(|a| a.id == before.id) else {
+                return false;
+            };
+            actor.position = pivot;
+            actor.home = std::array::from_fn(|i| before.home[i] + pivot[i] - before.position[i]);
+            if actor.kind.bird() {
+                actor.flight = Some(crate::raven::Flight::new(pivot));
+            }
+            self.pose_dirty = pivot != before.position;
+            return true;
+        }
+        let Some(before) = &self.moving else {
+            return false;
+        };
+        let id = before.prop.id;
+        let initial = before
+            .root
+            .as_ref()
+            .map_or(before.prop.position, |r| [r.x, r.y]);
+        self.pose_dirty = initial != pivot || (before.prop.angle - angle).abs() > 0.00001;
+        Self::pose_object(s, id, pivot, angle, Some(before))
+    }
+    /// Cancel only a live move; it must not consume the previous Undo entry.
+    pub fn cancel_move(&mut self, s: &mut Simulation) -> bool {
+        if let Some(before) = &self.moving {
+            if s.physics
+                .check_restore(&before.prop, Some(before.prop.id))
+                .is_err()
+            {
+                return false;
+            }
+            let Some(live) = Self::state(s, before.prop.id) else {
+                return false;
+            };
+            Self::remove(s, before.prop.id);
+            if !Self::restore(s, before) {
+                Self::restore(s, &live);
+                return false;
+            }
+        } else if let Some(before) = &self.moving_actor {
+            if !s
+                .enemies
+                .edit_entity(before.id, Some((**before).clone()), &mut s.physics)
+            {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        self.moving = None;
+        self.moving_actor = None;
+        self.pose_dirty = false;
+        self.dragging = false;
+        self.last = None;
+        self.stroke_start = None;
+        true
+    }
     pub fn drag(&mut self, s: &mut Simulation, point: [f32; 2]) {
         if !self.dragging {
             return;
@@ -1110,10 +1211,10 @@ impl Editor {
         }
         if let Some(before) = self.moving.take() {
             let after = Self::state(s, before.prop.id).map(Box::new);
-            if after
-                .as_ref()
-                .is_some_and(|after| after.prop.position != before.prop.position)
-            {
+            if after.as_ref().is_some_and(|after| {
+                after.prop.position != before.prop.position
+                    || (after.prop.angle - before.prop.angle).abs() > 0.00001
+            }) {
                 self.push(Edit::Object {
                     before: Some(before),
                     after,
@@ -1131,6 +1232,7 @@ impl Editor {
             self.push(Edit::Cells(edits));
         }
         self.dragging = false;
+        self.pose_dirty = false;
         self.last = None;
         self.stroke_start = None;
     }
@@ -1284,7 +1386,7 @@ impl Editor {
                 .root
                 .as_ref()
                 .map_or(before.prop.position, |r| [r.x, r.y]);
-            Self::pose_object(s, next, pivot, before.prop.angle);
+            Self::pose_object(s, next, pivot, before.prop.angle, None);
             let after = Self::state(s, next).map(Box::new);
             self.push(Edit::Object {
                 before: Some(Box::new(before)),

@@ -403,6 +403,14 @@ impl App {
     }
     pub(super) fn editor_mouse(&mut self, button: MouseButton, state: ElementState) -> bool {
         let pressed = state == ElementState::Pressed;
+        if self.studio.as_ref().is_some_and(|s| s.gizmo.is_some()) {
+            if button == MouseButton::Left && !pressed {
+                let mut studio = self.studio.take().unwrap();
+                crate::studio_gizmo::finish(&mut studio, self, false);
+                self.studio = Some(studio);
+            }
+            return true;
+        }
         let mouse = self.mouse_logical();
         if self.storage_blocks_input() {
             if button == MouseButton::Left
@@ -498,6 +506,14 @@ impl App {
             self.input.lamp = false;
             self.right_down = false;
         }
+        if self.studio.as_ref().is_some_and(|s| s.gizmo.is_some()) {
+            let mut studio = self.studio.take().unwrap();
+            let handled = crate::studio_gizmo::motion(&mut studio, self, mouse);
+            self.studio = Some(studio);
+            if handled {
+                return;
+            }
+        }
         if let Some(action) = self.ui_drag {
             self.ui_action(action, Some(mouse));
         }
@@ -548,6 +564,16 @@ impl App {
             if down && !repeat && key == KeyCode::Escape {
                 self.confirm_map_action(DraftChoice::Cancel);
             }
+            return true;
+        }
+        if key == KeyCode::Escape
+            && down
+            && !repeat
+            && self.studio.as_ref().is_some_and(|s| s.gizmo.is_some())
+        {
+            let mut studio = self.studio.take().unwrap();
+            crate::studio_gizmo::finish(&mut studio, self, true);
+            self.studio = Some(studio);
             return true;
         }
         if key == KeyCode::Tab {
@@ -717,7 +743,10 @@ impl App {
             self.preview_pending = false;
             self.preview_last = Instant::now();
         }
-        if self.editor.enabled && self.editor.paused {
+        if self.editor.enabled
+            && self.editor.paused
+            && !self.studio.as_ref().is_some_and(|s| s.gizmo.is_some())
+        {
             let speed = if self.modifiers.shift_key() {
                 900.0
             } else {

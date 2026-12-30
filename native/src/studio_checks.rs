@@ -590,6 +590,7 @@ pub fn run() -> Result<()> {
     );
     scene_layers(&mut app)?;
     transforms(&mut app)?;
+    gizmos(&mut app)?;
     println!(
         "GPU STUDIO PASS: 5 egui modes · native mesh painter · canvas input · actor undo/redo · DPI/zoom picking · cursor anchored zoom"
     );
@@ -805,6 +806,132 @@ fn transforms(app: &mut App) -> Result<()> {
     app.editor_key(KeyCode::ArrowRight, false, false, None);
     println!(
         "TRANSFORMS PASS: real inspector · arrow nudge · Shift/grid step · no held repeat · atomic undo · camera ownership"
+    );
+    Ok(())
+}
+
+fn gizmos(app: &mut App) -> Result<()> {
+    use crate::studio_scene::{self as scene, Target};
+    use strata_native::editor::{Asset, Editor};
+    use winit::{
+        dpi::PhysicalPosition,
+        event::{ElementState, MouseButton},
+        keyboard::{KeyCode, ModifiersState},
+    };
+    let mut studio = app.studio.take().unwrap();
+    studio.change_mode(Mode::Scene, app);
+    app.editor.choose_asset(Asset::Crate);
+    app.editor.place(&mut app.sim, [600, 1400]);
+    let id = app.editor.selected.unwrap();
+    scene::choose(&mut studio, app, Target::Prop(id));
+    app.studio = Some(studio);
+    app.sim.camera = [400.25, 1250.75];
+    let old = Editor::object_pose(&app.sim, id).unwrap();
+    for (dpi, zoom) in [(1.0, 0.5), (1.0, 2.0), (2.0, 1.0)] {
+        app.renderer
+            .as_mut()
+            .unwrap()
+            .resize((1600.0 * dpi) as u32, (1000.0 * dpi) as u32);
+        app.studio
+            .as_ref()
+            .unwrap()
+            .context
+            .set_pixels_per_point(dpi);
+        app.studio.as_mut().unwrap().zoom = zoom;
+        app.studio_present();
+        app.studio_present();
+        let layout = app.layout();
+        let center = layout.point(old.0, app.sim.camera);
+        let start = [center[0] + 35.0, center[1]];
+        let rev = app.editor.map_revision();
+        app.studio_place(layout.world(start, app.sim.camera));
+        ensure!(
+            app.studio.as_ref().unwrap().gizmo.is_some(),
+            "X handle missed at DPI {dpi}, zoom {zoom}"
+        );
+        for step in 1..=10 {
+            let mouse = [
+                start[0] + step as f32 * layout.scale,
+                start[1] + 20.0 * layout.scale,
+            ];
+            app.cursor = PhysicalPosition::new((mouse[0] * dpi) as f64, (mouse[1] * dpi) as f64);
+            app.editor_motion();
+        }
+        let moved = Editor::object_pose(&app.sim, id).unwrap();
+        ensure!(
+            (moved.0[0] - old.0[0] - 10.0).abs() < 0.001 && moved.0[1] == old.0[1],
+            "axis drag did not constrain Y"
+        );
+        ensure!(
+            app.editor.map_revision() == rev && app.editor.has_unsaved_changes(),
+            "preview created history or lost dirty state"
+        );
+        app.editor_mouse(MouseButton::Left, ElementState::Released);
+        ensure!(
+            app.studio.as_ref().unwrap().gizmo.is_none(),
+            "release retained gizmo gesture"
+        );
+        app.editor.undo(&mut app.sim);
+        ensure!(
+            app.editor.map_revision() == rev && Editor::object_pose(&app.sim, id).unwrap() == old,
+            "axis Undo not atomic"
+        );
+        // Cross atan2's -PI/PI seam; Shift rounds 20 degrees to 15 degrees.
+        app.modifiers = ModifiersState::SHIFT;
+        app.studio_place(layout.world([center[0] - 42.0, center[1]], app.sim.camera));
+        ensure!(
+            app.studio.as_ref().unwrap().gizmo.is_some(),
+            "rotation ring missed"
+        );
+        let turn = 20.0_f32.to_radians();
+        let mouse = [center[0] - 42.0 * turn.cos(), center[1] - 42.0 * turn.sin()];
+        app.cursor = PhysicalPosition::new((mouse[0] * dpi) as f64, (mouse[1] * dpi) as f64);
+        app.editor_motion();
+        let rotated = Editor::object_pose(&app.sim, id).unwrap();
+        ensure!(
+            (rotated.1 - old.1 - 15.0_f32.to_radians()).abs() < 0.001 && rotated.0 == old.0,
+            "rotation snap/pivot failed"
+        );
+        app.editor_mouse(MouseButton::Left, ElementState::Released);
+        app.editor.undo(&mut app.sim);
+        app.modifiers = ModifiersState::empty();
+        // Free move cancellation consumes no previous history and keeps selection.
+        app.studio_place(layout.world(center, app.sim.camera));
+        let mouse = [
+            center[0] + 24.0 * layout.scale,
+            center[1] + 16.0 * layout.scale,
+        ];
+        app.cursor = PhysicalPosition::new((mouse[0] * dpi) as f64, (mouse[1] * dpi) as f64);
+        app.editor_motion();
+        app.editor_key(KeyCode::Escape, true, false, None);
+        ensure!(
+            app.editor.selected == Some(id)
+                && !app.editor.dragging
+                && app.studio.as_ref().unwrap().gizmo.is_none(),
+            "Esc did not cancel and retain selection"
+        );
+        ensure!(
+            app.editor.map_revision() == rev && Editor::object_pose(&app.sim, id).unwrap() == old,
+            "Esc changed history or kept preview pose"
+        );
+    }
+    app.renderer.as_mut().unwrap().resize(1600, 1000);
+    app.studio
+        .as_ref()
+        .unwrap()
+        .context
+        .set_pixels_per_point(1.0);
+    app.studio.as_mut().unwrap().zoom = 1.0;
+    app.studio_present();
+    app.studio_present();
+    let pixels = capture::read_frame(
+        app.renderer.as_mut().unwrap(),
+        &mut app.sim,
+        [600.0, 1400.0],
+    )?;
+    capture::write_ppm("/tmp/strata-studio-gizmo.ppm", 1600, 1000, &pixels)?;
+    println!(
+        "GIZMO PASS: DPI 1/2 · zoom 0.5/1/2 · axis lock · rotation seam + 15deg snap · free drag Esc · one Undo per gesture"
     );
     Ok(())
 }

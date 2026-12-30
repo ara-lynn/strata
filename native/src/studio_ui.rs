@@ -58,6 +58,7 @@ pub struct Studio {
     pub selected_actor: Option<u32>,
     pub(super) transform: Option<crate::studio_scene::TransformDraft>,
     pub pick_planes: [bool; 3],
+    pub(super) gizmo: Option<crate::studio_gizmo::Gesture>,
     pub pending_map: Option<MapAction>,
     root: Option<PathBuf>,
     pub objects: Vec<ObjectAsset>,
@@ -139,6 +140,7 @@ impl Studio {
             selected_actor: None,
             transform: None,
             pick_planes: [true; 3],
+            gizmo: None,
             pending_map: None,
             root,
             objects: Vec::new(),
@@ -255,6 +257,7 @@ impl Studio {
         self.overview = false;
         self.map = None;
         self.mode = mode;
+        self.gizmo = None;
         self.transform = None;
         self.actor = None;
         self.custom = None;
@@ -779,6 +782,7 @@ impl Studio {
                         if !self.overview {
                             let painter = ui.painter().with_clip_rect(self.area.intersect(image));
                             crate::studio_scene::outline(self, app, &layout, &painter);
+                            crate::studio_gizmo::draw(self, app, &layout, &painter);
                         }
                         self.layout = Some(if old_overview && !self.overview {
                             viewport_layout(size, dpi, self.area, self.zoom)
