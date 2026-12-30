@@ -588,8 +588,154 @@ pub fn run() -> Result<()> {
         "WARM UI CPU: median {:.3} ms, p95 {:.3} ms (egui + mesh upload, no GPU wait)",
         timings[60], timings[114]
     );
+    scene_layers(&mut app)?;
     println!(
         "GPU STUDIO PASS: 5 egui modes · native mesh painter · canvas input · actor undo/redo · DPI/zoom picking · cursor anchored zoom"
+    );
+    Ok(())
+}
+
+fn scene_layers(app: &mut App) -> Result<()> {
+    use crate::studio_scene::{self as scene, Target};
+    use strata_native::{fracture::Raster, outcrops::RockPlane, physics::Physics};
+    app.editor.end(&mut app.sim);
+    app.sim.enemies.clear_runtime();
+    app.sim.enemies.entities.clear();
+    app.sim.physics = Physics::new(600.0, 1420.0);
+    app.sim.forest.roots.clear();
+    app.sim.scenery.lamps.clear();
+    app.sim.map_metadata.objects.clear();
+    app.sim.camera = [400.0, 1250.0];
+    let mut studio = app.studio.take().unwrap();
+    studio.change_mode(Mode::Scene, app);
+    studio.pick_planes = [true; 3];
+    app.editor.tool = MapTool::Select;
+    let raster = Raster {
+        width: 16,
+        height: 16,
+        origin: [592, 1392],
+        cells: vec![2; 256],
+        colors: vec![0x8899aa; 256],
+        trunk: Vec::new(),
+    };
+    let rear = app
+        .sim
+        .physics
+        .make_outcrop(raster.clone(), RockPlane::Background, true)
+        .unwrap();
+    let mid = app
+        .sim
+        .physics
+        .make_outcrop(raster.clone(), RockPlane::Actor, true)
+        .unwrap();
+    let front = app
+        .sim
+        .physics
+        .make_outcrop(raster, RockPlane::Foreground, true)
+        .unwrap();
+    let actor = app
+        .sim
+        .enemies
+        .spawn_kind(Kind::Leshy, [600.0, 1400.0])
+        .unwrap();
+    let point = [600.0, 1400.0];
+    let revision = app.editor.map_revision();
+    let chunks = app.sim.world.chunks.len();
+    let poses = |app: &App| {
+        app.sim
+            .physics
+            .props
+            .iter()
+            .map(|p| {
+                let b = &app.sim.physics.scene.bodies[p.handle];
+                (p.id, b.translation(), b.is_sleeping(), b.is_fixed())
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = poses(app);
+    ensure!(
+        scene::pick(&studio, app, point, false) == Some(Target::Prop(front)),
+        "foreground did not precede actor"
+    );
+    for (current, next) in [
+        (Target::Prop(front), Target::Actor(actor)),
+        (Target::Actor(actor), Target::Prop(mid)),
+        (Target::Prop(mid), Target::Prop(rear)),
+        (Target::Prop(rear), Target::Prop(front)),
+    ] {
+        scene::choose(&mut studio, app, current);
+        ensure!(
+            scene::pick(&studio, app, point, true) == Some(next),
+            "overlap cycle order mismatch"
+        );
+    }
+    ensure!(
+        poses(app) == before
+            && app.editor.map_revision() == revision
+            && app.sim.world.chunks.len() == chunks,
+        "selection changed physics or map"
+    );
+    studio.pick_planes = [true, true, false];
+    ensure!(
+        scene::pick(&studio, app, point, false) == Some(Target::Actor(actor)),
+        "locked foreground still picked"
+    );
+    studio.pick_planes = [true, false, false];
+    ensure!(
+        scene::pick(&studio, app, point, false) == Some(Target::Prop(rear)),
+        "background-only filter failed"
+    );
+    studio.pick_planes = [false; 3];
+    ensure!(
+        scene::pick(&studio, app, point, true).is_none(),
+        "all-locked picking did not return empty"
+    );
+    app.studio = Some(studio);
+    app.studio_present();
+    ensure!(
+        scene::selected(app.studio.as_ref().unwrap(), app).is_none(),
+        "locked selection stayed in inspector"
+    );
+    app.studio.as_mut().unwrap().pick_planes = [true; 3];
+    app.modifiers = winit::keyboard::ModifiersState::ALT;
+    app.studio_place(point);
+    ensure!(
+        app.editor.selected == Some(front) && !app.editor.dragging,
+        "Alt click started a drag"
+    );
+    app.studio_place(point);
+    ensure!(
+        app.studio.as_ref().unwrap().selected_actor == Some(actor) && !app.editor.dragging,
+        "Alt click did not cycle to actor"
+    );
+    app.modifiers = winit::keyboard::ModifiersState::empty();
+    app.studio.as_mut().unwrap().pick_planes = [true, false, false];
+    app.studio_place(point);
+    ensure!(
+        app.editor.selected == Some(rear) && app.editor.dragging,
+        "exact background drag failed"
+    );
+    app.editor.drag(&mut app.sim, [616.0, 1400.0]);
+    app.editor.end(&mut app.sim);
+    let p = app.sim.physics.props.iter().find(|p| p.id == rear).unwrap();
+    ensure!(
+        (app.sim.physics.scene.bodies[p.handle].translation().x * 16.0 - 616.0).abs() < 0.1,
+        "wrong overlap moved"
+    );
+    app.editor.undo(&mut app.sim);
+    let p = app.sim.physics.props.iter().find(|p| p.id == rear).unwrap();
+    ensure!(
+        (app.sim.physics.scene.bodies[p.handle].translation().x * 16.0 - 600.0).abs() < 0.1,
+        "layer drag undo failed"
+    );
+    ensure!(
+        app.editor.map_revision() == revision,
+        "layer gesture was not one transaction"
+    );
+    app.studio.as_mut().unwrap().pick_planes = [true; 3];
+    app.studio_present();
+    println!(
+        "SCENE LAYERS PASS: draw-order picking · Alt cycle · plane locks · exact-ID drag · no wake on selection"
     );
     Ok(())
 }

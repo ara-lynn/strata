@@ -26,7 +26,86 @@ pub fn selected(studio: &Studio, app: &App) -> Option<Target> {
         .map(Target::Actor)
         .or(app.editor.selected.map(Target::Prop))
 }
+fn plane_index(plane: i8) -> usize {
+    (plane.clamp(-1, 1) + 1) as usize
+}
+pub fn target_plane(app: &App, target: Target) -> Option<i8> {
+    match target {
+        Target::Actor(id) => app
+            .sim
+            .enemies
+            .entities
+            .iter()
+            .any(|e| e.id == id)
+            .then_some(0),
+        Target::Prop(id) => app
+            .sim
+            .physics
+            .props
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.render_layer()),
+    }
+}
+pub fn selectable(studio: &Studio, app: &App, target: Target) -> bool {
+    target_plane(app, target).is_some_and(|plane| studio.pick_planes[plane_index(plane)])
+}
+/// Precise prop masks / actor frames, render-order priority, optional cycling.
+pub fn pick(studio: &Studio, app: &App, point: [f32; 2], cycle: bool) -> Option<Target> {
+    if !point.into_iter().all(f32::is_finite) {
+        return None;
+    }
+    let mut hits = Vec::new();
+    for (index, prop) in app.sim.physics.props.iter().enumerate() {
+        let plane = prop.render_layer();
+        if studio.pick_planes[plane_index(plane)]
+            && strata_native::editor::Editor::object_contains(&app.sim, prop, point)
+        {
+            hits.push((plane, 0u8, index, Target::Prop(prop.id)));
+        }
+    }
+    if studio.mode == Mode::Scene && studio.pick_planes[1] {
+        let camera = strata_native::camera::origin(app.sim.camera);
+        for (index, actor) in app
+            .sim
+            .enemies
+            .entities
+            .iter()
+            .filter(|e| e.visible(camera, 28.0))
+            .take(128)
+            .enumerate()
+        {
+            let b = actor_bounds(actor);
+            if actor.opacity() > 0.0
+                && point[0] >= b[0]
+                && point[0] < b[2]
+                && point[1] >= b[1]
+                && point[1] < b[3]
+            {
+                hits.push((0, 1, index, Target::Actor(actor.id)));
+            }
+        }
+    }
+    hits.sort_unstable_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+    let next = if cycle {
+        selected(studio, app)
+            .and_then(|target| hits.iter().position(|h| h.3 == target))
+            .map_or(0, |i| (i + 1) % hits.len())
+    } else {
+        0
+    };
+    hits.get(next).map(|h| h.3)
+}
+pub fn clear(studio: &mut Studio, app: &mut App) {
+    app.editor.end(&mut app.sim);
+    studio.selected_actor = None;
+    app.editor.select_id(&app.sim, None);
+    app.preview_pending = false;
+}
 pub fn choose(studio: &mut Studio, app: &mut App, target: Target) {
+    if !selectable(studio, app, target) {
+        return;
+    }
     app.editor.end(&mut app.sim);
     studio.actor = None;
     studio.custom = None;
@@ -84,6 +163,23 @@ fn label(kind: BodyKind) -> &'static str {
     }
 }
 pub fn browser(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App) {
+    ui.strong("Планы, доступные для выбора");
+    ui.horizontal_wrapped(|ui| {
+        for (slot, name) in studio
+            .pick_planes
+            .iter_mut()
+            .zip(["Задний", "Персонаж", "Передний"])
+        {
+            ui.checkbox(slot, name);
+        }
+        if ui.small_button("Все").clicked() {
+            studio.pick_planes = [true; 3];
+        }
+    });
+    if selected(studio, app).is_some_and(|t| !selectable(studio, app, t)) {
+        clear(studio, app);
+    }
+    ui.small("Alt + щелчок — следующий объект под курсором");
     ui.strong("Список сцены");
     ui.add(
         egui::TextEdit::singleline(&mut studio.scene_search)
@@ -97,15 +193,18 @@ pub fn browser(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App) {
     let matches = |name: &str, id: u32| {
         filter.is_empty() || id_filter == Some(id) || name.to_lowercase().contains(&filter)
     };
-    if studio.mode == Mode::Scene {
+    if studio.mode == Mode::Scene && studio.pick_planes[1] {
         for actor in &app.sim.enemies.entities {
             let name = actor_name(actor.kind);
             if matches(name, actor.id) {
-                rows.push((Target::Actor(actor.id), name));
+                rows.push((Target::Actor(actor.id), name, 0));
             }
         }
     }
     for prop in &app.sim.physics.props {
+        if !studio.pick_planes[plane_index(prop.render_layer())] {
+            continue;
+        }
         let name = app
             .sim
             .map_metadata
@@ -113,7 +212,7 @@ pub fn browser(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App) {
             .get(&prop.id)
             .map_or(label(prop.kind), |s| s.asset.label());
         if matches(name, prop.id) {
-            rows.push((Target::Prop(prop.id), name));
+            rows.push((Target::Prop(prop.id), name, prop.render_layer()));
         }
     }
     let count = rows.len();
@@ -122,16 +221,30 @@ pub fn browser(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App) {
         .max_height(190.0)
         .show_rows(ui, 22.0, count, |ui, range| {
             for i in range {
-                let (target, name) = rows[i];
+                let (target, name, plane) = rows[i];
                 let (actor, id) = match target {
                     Target::Actor(id) => (true, id),
                     Target::Prop(id) => (false, id),
                 };
                 ui.push_id((actor, id), |ui| {
-                    let response = ui.selectable_label(
-                        selected(studio, app) == Some(target),
-                        format!("{} #{id} · {name}", if actor { "NPC" } else { "Объект" }),
+                    let title = format!(
+                        "{} #{id} · {name} · {}",
+                        if actor { "NPC" } else { "Объект" },
+                        match plane {
+                            -1 => "задний",
+                            1 => "передний",
+                            _ => "персонаж",
+                        }
                     );
+                    let response = ui
+                        .add(
+                            egui::Button::selectable(
+                                selected(studio, app) == Some(target),
+                                title.as_str(),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(title);
                     if response.clicked() {
                         choose(studio, app, target);
                     }
@@ -157,7 +270,9 @@ pub fn browser(studio: &mut Studio, ui: &mut egui::Ui, app: &mut App) {
     ui.separator();
 }
 pub fn outline(studio: &Studio, app: &App, layout: &Layout, painter: &egui::Painter) {
-    if !matches!(studio.mode, Mode::Scene | Mode::Decoration) {
+    if !matches!(studio.mode, Mode::Scene | Mode::Decoration)
+        || selected(studio, app).is_some_and(|t| !selectable(studio, app, t))
+    {
         return;
     }
     let bounds = match selected(studio, app) {

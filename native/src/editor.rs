@@ -735,6 +735,26 @@ impl Editor {
         }
         true
     }
+    pub fn object_contains(s: &Simulation, p: &crate::physics::Prop, point: [f32; 2]) -> bool {
+        point.into_iter().all(f32::is_finite) && s.physics.prop_hit(p, point[0], point[1])
+    }
+    /// Begin a gesture on an exact picked identity without another hit test or waking scenery.
+    pub fn begin_object_move(&mut self, s: &mut Simulation, id: u32, point: [f32; 2]) -> bool {
+        if !self.paused || self.waiting || !point.into_iter().all(f32::is_finite) {
+            return false;
+        }
+        self.end(s);
+        let Some(before) = Self::state(s, id) else {
+            return false;
+        };
+        self.select_id(s, Some(id));
+        self.moving = Some(Box::new(before));
+        self.tool = MapTool::Select;
+        self.stroke_start = Some(point.map(|v| v.floor() as i32));
+        self.last = self.stroke_start;
+        self.dragging = true;
+        true
+    }
     pub fn select(&mut self, s: &Simulation, point: [f32; 2]) {
         self.glow_dirty = false;
         self.selected = s
@@ -742,29 +762,8 @@ impl Editor {
             .props
             .iter()
             .enumerate()
-            .filter(|(_, p)| {
-                if p.raster.is_some() {
-                    s.physics.background_hit(p.id, point[0], point[1])
-                } else {
-                    let q = s.physics.scene.bodies[p.handle]
-                        .position()
-                        .inverse_transform_point(
-                            rapier2d::prelude::Vector::new(point[0], point[1]) / PX,
-                        )
-                        * PX;
-                    q.x.abs() < p.size[0] * 0.5 && q.y.abs() < p.size[1] * 0.5
-                }
-            })
-            .max_by_key(|(index, p)| {
-                (
-                    (if p.passable {
-                        if p.foreground { 1 } else { -1 }
-                    } else {
-                        0
-                    }),
-                    *index,
-                )
-            })
+            .filter(|(_, p)| Self::object_contains(s, p, point))
+            .max_by_key(|(index, p)| (p.render_layer(), *index))
             .map(|(_, p)| p.id);
         self.select_id(s, self.selected);
     }

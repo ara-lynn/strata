@@ -65,32 +65,46 @@ impl App {
         }
     }
     pub(super) fn studio_place(&mut self, point: [f32; 2]) -> bool {
+        if self.editor.tool == MapTool::Select
+            && self
+                .studio
+                .as_ref()
+                .is_some_and(|s| matches!(s.mode, Mode::Scene | Mode::Decoration))
+        {
+            if !self.editor.paused || self.editor.waiting {
+                return true;
+            }
+            let mut studio = self.studio.take().unwrap();
+            let cycle = self.modifiers.alt_key();
+            let hit = crate::studio_scene::pick(&studio, self, point, cycle);
+            if let Some(target) = hit {
+                if cycle {
+                    crate::studio_scene::choose(&mut studio, self, target);
+                } else {
+                    studio.actor = None;
+                    studio.custom = None;
+                    studio.selected_actor = None;
+                    match target {
+                        crate::studio_scene::Target::Actor(id) => {
+                            if self.editor.begin_actor_move(&mut self.sim, id, point) {
+                                studio.selected_actor = Some(id);
+                            }
+                        }
+                        crate::studio_scene::Target::Prop(id) => {
+                            self.editor.begin_object_move(&mut self.sim, id, point);
+                        }
+                    }
+                    self.preview_pending = false;
+                }
+            } else {
+                crate::studio_scene::clear(&mut studio, self);
+            }
+            self.studio = Some(studio);
+            return true;
+        }
         let Some(studio) = &mut self.studio else {
             return false;
         };
-        if self.editor.tool == MapTool::Select {
-            studio.actor = None;
-            studio.custom = None;
-            studio.selected_actor = None;
-            if studio.mode == Mode::Scene {
-                studio.selected_actor = self
-                    .sim
-                    .enemies
-                    .entities
-                    .iter()
-                    .rev()
-                    .find(|e| {
-                        let b = crate::studio_scene::actor_bounds(e);
-                        point[0] >= b[0] && point[0] < b[2] && point[1] >= b[1] && point[1] < b[3]
-                    })
-                    .map(|e| e.id);
-                if let Some(id) = studio.selected_actor {
-                    self.editor.begin_actor_move(&mut self.sim, id, point);
-                    return true;
-                }
-            }
-            return false;
-        }
         if self.editor.tool != MapTool::Place {
             return false;
         }

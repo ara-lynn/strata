@@ -56,6 +56,7 @@ pub struct Studio {
     pub actor: Option<Kind>,
     pub custom: Option<usize>,
     pub selected_actor: Option<u32>,
+    pub pick_planes: [bool; 3],
     pub pending_map: Option<MapAction>,
     root: Option<PathBuf>,
     pub objects: Vec<ObjectAsset>,
@@ -80,7 +81,7 @@ pub struct Studio {
     message: String,
     search: String,
     pub(super) scene_search: String,
-    pub(super) scene_rows: Vec<(crate::studio_scene::Target, &'static str)>,
+    pub(super) scene_rows: Vec<(crate::studio_scene::Target, &'static str, i8)>,
     save_object_requested: bool,
     save_material_requested: bool,
     place_object_requested: bool,
@@ -135,6 +136,7 @@ impl Studio {
             actor: None,
             custom: None,
             selected_actor: None,
+            pick_planes: [true; 3],
             pending_map: None,
             root,
             objects: Vec::new(),
@@ -1324,6 +1326,10 @@ impl Studio {
                         });
                         return;
                     }
+                }
+                if app.editor.tool == MapTool::Select && app.editor.selected.is_none() {
+                    ui.label("Выберите объект в сцене или списке.");
+                    return;
                 }
                 if let Some(kind) = self.actor {
                     ui.strong(actor_name(kind));

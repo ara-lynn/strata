@@ -148,3 +148,63 @@ fn failed_actor_copy_does_not_change_history_or_population() {
         strata_native::kikimora::MAX_ACTORS
     );
 }
+
+#[test]
+fn exact_object_drag_moves_only_the_chosen_overlap_and_undoes_once() {
+    let mut sim = Simulation::new(137);
+    let mut editor = Editor::default();
+    let a = sim
+        .physics
+        .spawn_custom(BodyKind::Crate, 160.0, 1100.0, [16.0, 16.0])
+        .unwrap();
+    let b = sim
+        .physics
+        .spawn_custom(BodyKind::Beam, 160.0, 1100.0, [16.0, 16.0])
+        .unwrap();
+    let pos = |s: &Simulation, id| {
+        let p = s.physics.props.iter().find(|p| p.id == id).unwrap();
+        let v = s.physics.scene.bodies[p.handle].translation() * strata_native::physics::PX;
+        [v.x, v.y]
+    };
+    let revision = editor.map_revision();
+    assert!(editor.begin_object_move(&mut sim, a, [160.0, 1100.0]));
+    editor.drag(&mut sim, [176.0, 1108.0]);
+    editor.end(&mut sim);
+    assert_eq!(pos(&sim, a), [176.0, 1108.0]);
+    assert_eq!(pos(&sim, b), [160.0, 1100.0]);
+    editor.undo(&mut sim);
+    assert_eq!(editor.map_revision(), revision);
+    assert_eq!(pos(&sim, a), [160.0, 1100.0]);
+    editor.redo(&mut sim);
+    assert_eq!(pos(&sim, a), [176.0, 1108.0]);
+}
+#[test]
+fn precise_prop_hit_preserves_holes_and_handles_rotation() {
+    let mut sim = Simulation::new(137);
+    let mut editor = Editor::default();
+    let mut raster = strata_native::fracture::Raster {
+        width: 8,
+        height: 8,
+        origin: [100, 1100],
+        cells: vec![2; 64],
+        colors: Vec::new(),
+        trunk: Vec::new(),
+    };
+    raster.cells[4 * 8 + 4] = 0;
+    let id = editor
+        .place_raster(&mut sim, raster, true, true, 1)
+        .unwrap();
+    let p = sim.physics.props.iter().find(|p| p.id == id).unwrap();
+    assert_eq!(p.render_layer(), 1);
+    assert!(!Editor::object_contains(&sim, p, [104.0, 1104.0]));
+    assert!(Editor::object_contains(&sim, p, [101.0, 1101.0]));
+    let handle = p.handle;
+    sim.physics.scene.bodies[handle].set_rotation(
+        rapier2d::prelude::Rotation::new(std::f32::consts::FRAC_PI_2),
+        true,
+    );
+    let p = sim.physics.props.iter().find(|p| p.id == id).unwrap();
+    assert!(Editor::object_contains(&sim, p, [107.0, 1101.0]));
+    assert!(!Editor::object_contains(&sim, p, [120.0, 1101.0]));
+    assert!(!Editor::object_contains(&sim, p, [f32::NAN, 1101.0]));
+}

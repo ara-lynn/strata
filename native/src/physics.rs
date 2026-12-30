@@ -167,7 +167,7 @@ impl Prop {
     }
     // Attachment state determines depth independently of creation order.
     // Detached solids share the actor plane; only attached scenery keeps depth.
-    pub(crate) fn render_layer(&self) -> i8 {
+    pub fn render_layer(&self) -> i8 {
         if matches!(self.kind, BodyKind::Crate | BodyKind::Rock | BodyKind::Beam) {
             return 0;
         }
@@ -1053,17 +1053,22 @@ impl Physics {
         })
     }
     pub fn background_hit(&self, id: u32, x: f32, y: f32) -> bool {
-        self.props.iter().find(|p| p.id == id).is_some_and(|p| {
-            let local = self.scene.bodies[p.handle]
-                .position()
-                .inverse_transform_point(Vector::new(x / PX, y / PX))
-                * PX;
-            let local = Vector::from(p.unbend([local.x, local.y]));
-            p.raster.as_ref().map_or_else(
-                || local.x.abs() <= p.size[0] * 0.5 && local.y.abs() <= p.size[1] * 0.5,
-                |r| crate::branches::foliage_material(r, [local.x, local.y], p.foliage) != 0,
-            )
-        })
+        self.props
+            .iter()
+            .find(|p| p.id == id)
+            .is_some_and(|p| self.prop_hit(p, x, y))
+    }
+    /// Shared precise hit test for a known live prop; no repeated ID scan.
+    pub fn prop_hit(&self, p: &Prop, x: f32, y: f32) -> bool {
+        let local = self.scene.bodies[p.handle]
+            .position()
+            .inverse_transform_point(Vector::new(x / PX, y / PX))
+            * PX;
+        let local = Vector::from(p.unbend([local.x, local.y]));
+        p.raster.as_ref().map_or_else(
+            || local.x.abs() <= p.size[0] * 0.5 && local.y.abs() <= p.size[1] * 0.5,
+            |r| crate::branches::foliage_material(r, [local.x, local.y], p.foliage) != 0,
+        )
     }
     /// Test only moving solid pixels near a loose cell; foliage has no contact force.
     pub fn contact_velocity(&self, x: f32, y: f32) -> Option<[f32; 2]> {
