@@ -50,6 +50,9 @@ pub struct Studio {
     pub layout: Option<Layout>,
     pub mode: Mode,
     pub zoom: f32,
+    pub overview: bool,
+    detail_zoom: f32,
+    pub map: Option<crate::studio_map::MapView>,
     pub actor: Option<Kind>,
     pub custom: Option<usize>,
     pub selected_actor: Option<u32>,
@@ -124,6 +127,9 @@ impl Studio {
             layout: None,
             mode: Mode::Terrain,
             zoom: 1.0,
+            overview: false,
+            detail_zoom: 1.0,
+            map: None,
             actor: None,
             custom: None,
             selected_actor: None,
@@ -235,6 +241,11 @@ impl Studio {
         app.input = Default::default();
         app.pan = None;
         app.ui_drag = None;
+        if self.overview {
+            self.zoom = self.detail_zoom;
+        }
+        self.overview = false;
+        self.map = None;
         self.mode = mode;
         self.actor = None;
         self.custom = None;
@@ -280,8 +291,10 @@ impl Studio {
         let mut map_action = None;
         let old_layout = self.layout.as_ref().map(|l| (l.viewport, l.scale));
         let old_zoom = self.zoom;
+        let old_overview = self.overview;
         let blocked = app.storage_blocks_input() || self.pending_map.is_some();
         let editable = app.editor.paused && !app.editor.waiting && !blocked;
+        let mut fit_world = false;
         let output = ctx.run_ui(raw, |root| {
             if !blocked {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
@@ -375,6 +388,7 @@ impl Studio {
                                 Action::Run,
                                 !blocked
                                     && !app.editor.waiting
+                                    && !self.overview
                                     && !matches!(self.mode, Mode::Drawing | Mode::Material),
                             ),
                         ] {
@@ -438,7 +452,9 @@ impl Studio {
                     egui::ScrollArea::vertical()
                         .id_salt("tools_scroll")
                         .show(ui, |ui| {
-                            ui.add_enabled_ui(editable, |ui| self.tools(ui, app, &mut actions));
+                            ui.add_enabled_ui(editable && !self.overview, |ui| {
+                                self.tools(ui, app, &mut actions)
+                            });
                         });
                 });
             Panel::right("studio_inspector")
@@ -452,7 +468,16 @@ impl Studio {
                     egui::ScrollArea::vertical()
                         .id_salt("inspector_scroll")
                         .show(ui, |ui| {
-                            ui.add_enabled_ui(editable, |ui| self.inspector(ui, app, &mut actions));
+                            if self.overview {
+                                ui.label("Навигация по карте");
+                                ui.label(
+                                    "Двойной щелчок — открыть выбранное место для редактирования.",
+                                );
+                            } else {
+                                ui.add_enabled_ui(editable, |ui| {
+                                    self.inspector(ui, app, &mut actions)
+                                });
+                            }
                         });
                 });
             egui::CentralPanel::default()
@@ -463,12 +488,38 @@ impl Studio {
                     } else if self.mode == Mode::Material {
                         self.material_preview(ui);
                     } else {
-                        ui.horizontal(|ui| {
-                            ui.label("Вьюпорт");
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    app.editor.paused && !app.editor.waiting && !blocked,
+                                    egui::Button::new("Обзор карты").selected(self.overview),
+                                )
+                                .clicked()
+                            {
+                                self.overview = !self.overview;
+                                app.editor.end(&mut app.sim);
+                                app.input = Default::default();
+                                app.pan = None;
+                                if self.overview {
+                                    self.detail_zoom = self.zoom;
+                                    self.zoom = 0.125;
+                                    app.water_wait();
+                                } else {
+                                    self.zoom = self.detail_zoom;
+                                    self.map = None;
+                                }
+                            }
+                            if self.overview && ui.small_button("Весь мир").clicked() {
+                                fit_world = true;
+                            }
+                            ui.label("Масштаб");
                             ui.add(
-                                egui::Slider::new(&mut self.zoom, 0.5..=8.0)
-                                    .logarithmic(true)
-                                    .show_value(false),
+                                egui::Slider::new(
+                                    &mut self.zoom,
+                                    (if self.overview { 1.0 / 64.0 } else { 0.5 })..=8.0,
+                                )
+                                .logarithmic(true)
+                                .show_value(false),
                             );
                             for (label, value) in
                                 [("50%", 0.5), ("100%", 1.0), ("200%", 2.0), ("400%", 4.0)]
@@ -486,82 +537,134 @@ impl Studio {
                             ui.input(|i| i.pointer.hover_pos())
                                 .unwrap_or(egui::pos2(-1.0, -1.0)),
                         );
-                        ui.allocate_rect(self.area, egui::Sense::hover());
+                        let response = ui.allocate_rect(
+                            self.area,
+                            if self.overview {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        if fit_world {
+                            let unit = viewport_layout(size, dpi, self.area, 1.0).scale;
+                            self.zoom = (self.area.width() / strata_native::terrain::WIDTH as f32)
+                                .min(self.area.height() / strata_native::terrain::HEIGHT as f32)
+                                / unit;
+                            self.zoom = self.zoom.clamp(1.0 / 64.0, 8.0);
+                            app.sim.camera = [
+                                strata_native::terrain::WIDTH as f32 / 2.0 - 200.0,
+                                strata_native::terrain::HEIGHT as f32 / 2.0 - 150.0,
+                            ];
+                        }
                         let layout = viewport_layout(size, dpi, self.area, self.zoom);
                         let image = egui::Rect::from_min_size(
                             egui::pos2(layout.viewport.x, layout.viewport.y),
                             egui::vec2(layout.viewport.w, layout.viewport.h),
                         );
-                        // Mask the letterbox with UI geometry; the scene is drawn directly on the same GPU target.
-                        let painter = ui.painter().with_clip_rect(self.area);
-                        for region in [
-                            egui::Rect::from_min_max(
-                                self.area.min,
-                                egui::pos2(self.area.max.x, image.min.y.max(self.area.min.y)),
-                            ),
-                            egui::Rect::from_min_max(
-                                egui::pos2(self.area.min.x, image.max.y.min(self.area.max.y)),
-                                self.area.max,
-                            ),
-                            egui::Rect::from_min_max(
-                                self.area.min,
-                                egui::pos2(image.min.x.max(self.area.min.x), self.area.max.y),
-                            ),
-                            egui::Rect::from_min_max(
-                                egui::pos2(image.max.x.min(self.area.max.x), self.area.min.y),
-                                self.area.max,
-                            ),
-                        ] {
-                            if region.is_positive() {
-                                painter.rect_filled(region, 0, Color32::from_rgb(10, 14, 20));
+                        if self.overview {
+                            if !app.editor.waiting {
+                                let key = (app.sim.tick, app.editor.map_revision());
+                                if self.map.as_ref().is_none_or(|m| m.key != key) {
+                                    self.map = Some(crate::studio_map::MapView::new(app));
+                                }
+                                self.map.as_mut().unwrap().draw(ui, app, &layout, self.area);
+                            }
+                            if response.double_clicked() && !blocked && !app.editor.waiting {
+                                if let Some(p) = response.interact_pointer_pos() {
+                                    let world = layout.world([p.x, p.y], app.sim.camera);
+                                    if world[0] < 0.0
+                                        || world[1] < 0.0
+                                        || world[0] >= strata_native::terrain::WIDTH as f32
+                                        || world[1] >= strata_native::terrain::HEIGHT as f32
+                                    {
+                                        self.layout = Some(layout);
+                                        return;
+                                    }
+                                    app.sim.camera = [world[0] - 200.0, world[1] - 150.0];
+                                    self.overview = false;
+                                    self.zoom = self.detail_zoom;
+                                    self.map = None;
+                                    app.input = Default::default();
+                                    app.pan = None;
+                                    // Recompute next frame; do not reuse overview picking for paint.
+                                }
+                            }
+                        } else {
+                            // Mask the letterbox with UI geometry; the scene is drawn directly on the same GPU target.
+                            let painter = ui.painter().with_clip_rect(self.area);
+                            for region in [
+                                egui::Rect::from_min_max(
+                                    self.area.min,
+                                    egui::pos2(self.area.max.x, image.min.y.max(self.area.min.y)),
+                                ),
+                                egui::Rect::from_min_max(
+                                    egui::pos2(self.area.min.x, image.max.y.min(self.area.max.y)),
+                                    self.area.max,
+                                ),
+                                egui::Rect::from_min_max(
+                                    self.area.min,
+                                    egui::pos2(image.min.x.max(self.area.min.x), self.area.max.y),
+                                ),
+                                egui::Rect::from_min_max(
+                                    egui::pos2(image.max.x.min(self.area.max.x), self.area.min.y),
+                                    self.area.max,
+                                ),
+                            ] {
+                                if region.is_positive() {
+                                    painter.rect_filled(region, 0, Color32::from_rgb(10, 14, 20));
+                                }
+                            }
+                            painter.rect_stroke(
+                                self.area.shrink(0.5),
+                                0,
+                                egui::Stroke::new(1.0, Color32::from_rgb(60, 71, 84)),
+                                egui::StrokeKind::Inside,
+                            );
+                            if app.editor.grid {
+                                let scale = layout.scale;
+                                let camera = strata_native::camera::origin(app.sim.camera);
+                                let color = Color32::from_white_alpha(24);
+                                for n in 0..=50 {
+                                    let x = layout.viewport.x
+                                        + (n as f32 * 8.0 - camera[0].rem_euclid(8.0)) * scale;
+                                    painter.line_segment(
+                                        [
+                                            egui::pos2(x, self.area.min.y),
+                                            egui::pos2(x, self.area.max.y),
+                                        ],
+                                        egui::Stroke::new(1.0, color),
+                                    );
+                                }
+                                for n in 0..=38 {
+                                    let y = layout.viewport.y
+                                        + (n as f32 * 8.0 - camera[1].rem_euclid(8.0)) * scale;
+                                    painter.line_segment(
+                                        [
+                                            egui::pos2(self.area.min.x, y),
+                                            egui::pos2(self.area.max.x, y),
+                                        ],
+                                        egui::Stroke::new(1.0, color),
+                                    );
+                                }
+                            }
+                            if let Some(p) = ui
+                                .input(|i| i.pointer.hover_pos())
+                                .filter(|p| self.area.contains(*p))
+                            {
+                                if self.mode == Mode::Terrain {
+                                    painter.circle_stroke(
+                                        p,
+                                        app.editor.radius as f32 * layout.scale,
+                                        egui::Stroke::new(1.0, Color32::from_rgb(105, 215, 189)),
+                                    );
+                                }
                             }
                         }
-                        painter.rect_stroke(
-                            self.area.shrink(0.5),
-                            0,
-                            egui::Stroke::new(1.0, Color32::from_rgb(60, 71, 84)),
-                            egui::StrokeKind::Inside,
-                        );
-                        if app.editor.grid {
-                            let scale = layout.scale;
-                            let camera = strata_native::camera::origin(app.sim.camera);
-                            let color = Color32::from_white_alpha(24);
-                            for n in 0..=50 {
-                                let x = layout.viewport.x
-                                    + (n as f32 * 8.0 - camera[0].rem_euclid(8.0)) * scale;
-                                painter.line_segment(
-                                    [
-                                        egui::pos2(x, self.area.min.y),
-                                        egui::pos2(x, self.area.max.y),
-                                    ],
-                                    egui::Stroke::new(1.0, color),
-                                );
-                            }
-                            for n in 0..=38 {
-                                let y = layout.viewport.y
-                                    + (n as f32 * 8.0 - camera[1].rem_euclid(8.0)) * scale;
-                                painter.line_segment(
-                                    [
-                                        egui::pos2(self.area.min.x, y),
-                                        egui::pos2(self.area.max.x, y),
-                                    ],
-                                    egui::Stroke::new(1.0, color),
-                                );
-                            }
-                        }
-                        if let Some(p) = ui
-                            .input(|i| i.pointer.hover_pos())
-                            .filter(|p| self.area.contains(*p))
-                        {
-                            if self.mode == Mode::Terrain {
-                                painter.circle_stroke(
-                                    p,
-                                    app.editor.radius as f32 * layout.scale,
-                                    egui::Stroke::new(1.0, Color32::from_rgb(105, 215, 189)),
-                                );
-                            }
-                        }
-                        self.layout = Some(layout);
+                        self.layout = Some(if old_overview && !self.overview {
+                            viewport_layout(size, dpi, self.area, self.zoom)
+                        } else {
+                            layout
+                        });
                     }
                 });
             if let Some(MapRequest::Confirm(_)) = &app.map_request {
@@ -625,7 +728,7 @@ impl Studio {
                 }
             }
         }
-        if self.zoom != old_zoom {
+        if self.zoom != old_zoom && self.overview == old_overview && !fit_world {
             if let (Some((old, scale)), Some(new)) = (old_layout, self.layout.as_ref()) {
                 let mouse = ctx
                     .input(|i| i.pointer.hover_pos())
@@ -1590,7 +1693,7 @@ pub fn viewport_layout(size: [u32; 2], dpi: f32, area: egui::Rect, zoom: f32) ->
         .floor()
         .max(1.0)
         / dpi;
-    layout.scale = fit * zoom.clamp(0.5, 8.0);
+    layout.scale = fit * zoom.clamp(1.0 / 64.0, 8.0);
     layout.viewport = Rect::new(
         area.center().x - 200.0 * layout.scale,
         area.center().y - 150.0 * layout.scale,

@@ -413,6 +413,7 @@ impl App {
         if let Some(studio) = &mut self.studio {
             self.editor.spec = spec;
             studio.selected_actor = None;
+            studio.map = None;
             self.editor.tool = if studio.mode == crate::studio_ui::Mode::Terrain {
                 strata_native::editor::MapTool::Brush
             } else {

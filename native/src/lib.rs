@@ -40,6 +40,7 @@ pub mod debris_store;
 
 pub mod editor;
 pub mod editor_assets;
+pub mod editor_map;
 
 pub mod body_cache;
 

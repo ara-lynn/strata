@@ -66,6 +66,7 @@ mod snow_checks;
 mod snow_load_checks;
 mod spark_checks;
 mod studio_checks;
+mod studio_map;
 mod studio_ui;
 mod surface;
 mod surface_checks;
@@ -314,7 +315,7 @@ impl App {
             && !self.editor.waiting
             && !self.storage_blocks_input()
             && self.studio.as_ref().is_some_and(|s| {
-                matches!(s.mode, studio_ui::Mode::Material | studio_ui::Mode::Drawing)
+                s.overview || matches!(s.mode, studio_ui::Mode::Material | studio_ui::Mode::Drawing)
             })
         {
             self.editor_present();
@@ -361,6 +362,13 @@ impl App {
         let aim = self.aim();
         self.editor_present();
         let renderer = self.renderer.as_mut().unwrap();
+        if renderer.modern_ui_active && !renderer.editor_scene_visible {
+            if let Err(e) = renderer.present() {
+                self.error = Some(e.to_string());
+                event_loop.exit();
+            }
+            return;
+        }
         if let Err(e) = (if synchronized {
             Ok(())
         } else {

@@ -40,8 +40,8 @@ impl App {
         r.ui_visible = true;
         r.modern_ui_active = true;
         r.editor_light = self.editor.work_light;
-        r.editor_scene_visible =
-            matches!(studio.mode, Mode::Scene | Mode::Terrain | Mode::Decoration);
+        r.editor_scene_visible = !studio.overview
+            && matches!(studio.mode, Mode::Scene | Mode::Terrain | Mode::Decoration);
         if let Some(l) = &studio.layout {
             let dpi = l.dpi;
             r.set_editor_viewport(
@@ -152,7 +152,8 @@ impl App {
             MouseScrollDelta::LineDelta(_, y) => y,
             MouseScrollDelta::PixelDelta(p) => p.y as f32 / 100.0,
         };
-        studio.zoom = (studio.zoom * (steps * 0.13).exp()).clamp(0.5, 8.0);
+        studio.zoom = (studio.zoom * (steps * 0.13).exp())
+            .clamp(if studio.overview { 1.0 / 64.0 } else { 0.5 }, 8.0);
         let r = self.renderer.as_ref().unwrap();
         let next = viewport_layout(
             [r.config.width, r.config.height],
@@ -187,7 +188,13 @@ impl App {
                         event.physical_key,
                         PhysicalKey::Code(KeyCode::KeyS | KeyCode::KeyO | KeyCode::KeyZ)
                     );
+                let overview_key = studio.overview
+                    && matches!(
+                        event.physical_key,
+                        PhysicalKey::Code(KeyCode::Space | KeyCode::Delete | KeyCode::Backspace)
+                    );
                 shortcut
+                    || overview_key
                     || assets
                     || studio.context.egui_wants_keyboard_input()
                     || studio.pending_map.is_some()
@@ -202,7 +209,8 @@ impl App {
                     .context
                     .layer_id_at(point)
                     .is_some_and(|l| l.order > egui::Order::Background);
-                let consume = assets
+                let consume = (studio.overview && *button == MouseButton::Left)
+                    || assets
                     || !studio.area.contains(point)
                     || popup
                     || studio.pending_map.is_some()

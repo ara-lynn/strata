@@ -37,7 +37,7 @@ pub fn run() -> Result<()> {
         ensure!(font.glyph_id('Я').0 != 0, "editor font has no Cyrillic");
     }
     for dpi in [1.0, 2.0] {
-        for zoom in [0.5, 1.0, 2.0, 4.0, 8.0] {
+        for zoom in [1.0 / 64.0, 1.0 / 32.0, 0.125, 0.5, 1.0, 2.0, 4.0, 8.0] {
             let area =
                 egui::Rect::from_min_size(egui::pos2(240.0, 100.0), egui::vec2(700.0, 650.0));
             let l = viewport_layout(
@@ -194,6 +194,110 @@ pub fn run() -> Result<()> {
         [150.0, 1100.0],
     )?;
     capture::write_ppm("/tmp/strata-studio-retina.ppm", 2560, 1720, &pixels)?;
+    // The overview owns an immutable CPU checkpoint and never streams its full extent.
+    app.water_wait();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        let r = app.renderer.as_mut().unwrap();
+        r.environment.collect(&r.device, &mut app.sim)?;
+        if r.environment.checkpoint_ready(&app.sim) {
+            break;
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "overview checkpoint timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    app.editor.waiting = false;
+    let chunks = app.sim.world.chunks.len();
+    let bodies = app.sim.physics.props.len();
+    let tick = app.sim.tick;
+    let revision = app.editor.map_revision();
+    app.studio.as_mut().unwrap().overview = true;
+    app.studio.as_mut().unwrap().zoom = 1.0 / 32.0;
+    app.sim.camera = [7992.0, 2410.0];
+    let begin_map = std::time::Instant::now();
+    loop {
+        app.studio_present();
+        if app
+            .studio
+            .as_ref()
+            .unwrap()
+            .map
+            .as_ref()
+            .is_some_and(|m| m.ready())
+        {
+            break;
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "overview generation timed out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    println!(
+        "OVERVIEW: full world built in {:.2}s on worker",
+        begin_map.elapsed().as_secs_f64()
+    );
+    ensure!(
+        app.sim.world.chunks.len() == chunks
+            && app.sim.physics.props.len() == bodies
+            && app.sim.tick == tick,
+        "overview activated simulation"
+    );
+    ensure!(
+        !app.renderer.as_ref().unwrap().editor_scene_visible,
+        "overview runs scene rendering"
+    );
+    let pixels = capture::read_frame(
+        app.renderer.as_mut().unwrap(),
+        &mut app.sim,
+        [150.0, 1100.0],
+    )?;
+    capture::write_ppm("/tmp/strata-studio-overview.ppm", 2560, 1720, &pixels)?;
+    let mut overview_times = Vec::with_capacity(120);
+    for _ in 0..120 {
+        let begin = std::time::Instant::now();
+        app.studio_present();
+        overview_times.push(begin.elapsed().as_secs_f64() * 1000.0);
+    }
+    overview_times.sort_by(f64::total_cmp);
+    println!(
+        "WARM OVERVIEW UI CPU: median {:.3} ms, p95 {:.3} ms (no GPU wait)",
+        overview_times[60], overview_times[114]
+    );
+    // Real pointer input: a double click navigates without painting any terrain.
+    let point = app.studio.as_ref().unwrap().area.center() + egui::vec2(20.0, 10.0);
+    let target = app.layout().world([point.x, point.y], app.sim.camera);
+    for pressed in [true, false, true, false] {
+        app.studio_present_input(Some(egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ],
+            ..Default::default()
+        }));
+    }
+    ensure!(
+        !app.studio.as_ref().unwrap().overview,
+        "double click did not leave overview"
+    );
+    ensure!(
+        (app.sim.camera[0] + 200.0 - target[0]).abs() < 1.1
+            && (app.sim.camera[1] + 150.0 - target[1]).abs() < 1.1,
+        "overview navigation coordinates mismatch"
+    );
+    ensure!(
+        app.editor.map_revision() == revision && !app.editor.dragging,
+        "overview navigation changed the map"
+    );
+    app.studio_present();
     let mut timings = Vec::new();
     for _ in 0..120 {
         let begin = std::time::Instant::now();

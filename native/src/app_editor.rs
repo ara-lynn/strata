@@ -42,7 +42,7 @@ impl App {
             self.editor.water_edits.clear();
         }
     }
-    fn water_wait(&mut self) {
+    pub(super) fn water_wait(&mut self) {
         self.editor.waiting = true;
         self.upload_water_edits();
         let r = self.renderer.as_mut().unwrap();
