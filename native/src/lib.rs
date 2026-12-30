@@ -65,6 +65,7 @@ pub mod shared_map;
 mod world_archive;
 
 pub mod catalog;
+pub mod project;
 
 mod tree_prefetch;
 

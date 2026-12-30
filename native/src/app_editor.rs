@@ -54,6 +54,10 @@ impl App {
         }
     }
     pub(super) fn toggle_editor(&mut self) {
+        if crate::editor_application() && self.editor.enabled {
+            self.status = "Отдельный редактор: используйте Тест / Стоп для проверки карты".into();
+            return;
+        }
         self.editor.end(&mut self.sim);
         self.commit_seed();
         self.input = Default::default();

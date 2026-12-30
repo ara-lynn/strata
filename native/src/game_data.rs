@@ -620,23 +620,7 @@ pub fn atlas(index: usize) -> Vec<u32> {
     live().atlases[index].clone()
 }
 pub fn discover() -> Result<Option<PathBuf>> {
-    let args: Vec<_> = std::env::args_os().collect();
-    if let Some(i) = args.iter().position(|a| a == "--game-dir") {
-        return Ok(Some(
-            args.get(i + 1)
-                .context("--game-dir requires a directory")?
-                .into(),
-        ));
-    }
-    if let Some(dir) = std::env::var_os("STRATA_GAME_DIR") {
-        return Ok(Some(dir.into()));
-    }
-    let cwd = std::env::current_dir()?;
-    let mut paths = vec![cwd.join("games/strata"), cwd.join("../games/strata")];
-    if let Some(exe) = std::env::current_exe()?.parent().and_then(Path::parent) {
-        paths.push(exe.join("Resources/games/strata"));
-    }
-    Ok(paths.into_iter().find(|p| p.is_dir()))
+    crate::project::discover()
 }
 
 /// Constant-folded sprite layout, compiled once with the physical material shader.

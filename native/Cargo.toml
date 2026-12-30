@@ -3,6 +3,15 @@ name = "strata-native"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "strata-native"
+
+[[bin]]
+name = "strata-native"
+path = "src/main.rs"
+
+[[bin]]
+name = "strata-editor"
+path = "src/editor_main.rs"
 
 [dependencies]
 ab_glyph = "0.2.33"

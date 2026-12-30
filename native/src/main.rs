@@ -81,6 +81,23 @@ mod water_snapshot_checks;
 mod wave_checks;
 mod weather_force_checks;
 use anyhow::Result;
+fn editor_application() -> bool {
+    env!("CARGO_BIN_NAME") == "strata-editor"
+}
+fn application_title() -> String {
+    let pack = strata_native::game_data::initial();
+    if editor_application() {
+        format!(
+            "{} Editor · {}",
+            pack.manifest.name,
+            pack.root
+                .as_deref()
+                .map_or_else(|| "embedded".into(), |p| p.display().to_string())
+        )
+    } else {
+        pack.manifest.name.clone()
+    }
+}
 use app_storage::{MapAction, MapRequest, Storage};
 use renderer::Renderer;
 use std::{
@@ -340,7 +357,7 @@ impl App {
         if self.report.elapsed() >= Duration::from_secs(1) {
             let fps = self.frames as f64 / self.report.elapsed().as_secs_f64();
             let cpu = self.cpu_ms / self.frames.max(1) as f64;
-            self.window.as_ref().unwrap().set_title(&format!("{} · {} · {fps:.0} FPS · CPU {cpu:.2} ms · {} · HP {:.0} · {} чанков · {} · G поднять/опустить · Z/X оружие · Q динамит · E дверь · B дом · 6 светильник · Ctrl/Cmd+S сохранить · Ctrl/Cmd+O загрузить · {}",strata_native::game_data::initial().manifest.name,self.map_name(),self.sim.weapon.name(),self.sim.hp,self.sim.world.chunks.len(),self.tool.label(),self.status));
+            self.window.as_ref().unwrap().set_title(&format!("{} · {} · {fps:.0} FPS · CPU {cpu:.2} ms · {} · HP {:.0} · {} чанков · {} · G поднять/опустить · Z/X оружие · Q динамит · E дверь · B дом · 6 светильник · Ctrl/Cmd+S сохранить · Ctrl/Cmd+O загрузить · {}",application_title(),self.map_name(),self.sim.weapon.name(),self.sim.hp,self.sim.world.chunks.len(),self.tool.label(),self.status));
             self.report = Instant::now();
             self.frames = 0;
             self.cpu_ms = 0.0;
@@ -358,7 +375,7 @@ impl ApplicationHandler for App {
             let w = Arc::new(
                 event_loop.create_window(
                     Window::default_attributes()
-                        .with_title(&strata_native::game_data::initial().manifest.name)
+                        .with_title(application_title())
                         .with_inner_size(LogicalSize::new(1280.0, 860.0))
                         .with_min_inner_size(LogicalSize::new(1000.0, 800.0)),
                 )?,
@@ -372,7 +389,7 @@ impl ApplicationHandler for App {
                 self.window = Some(w);
                 self.renderer = Some(r);
                 self.last = Instant::now();
-                if std::env::args().any(|a| a == "--editor") {
+                if editor_application() || std::env::args().any(|a| a == "--editor") {
                     self.toggle_editor();
                 }
             }
@@ -1302,12 +1319,30 @@ mod ember_checks;
 mod object_checks;
 fn main() -> Result<()> {
     let game_dir = strata_native::game_data::discover()?;
-    let config_dir = strata_native::catalog::discover()?;
+    let config_dir = strata_native::catalog::discover_for_project(game_dir.as_deref())?;
+    anyhow::ensure!(
+        !editor_application() || game_dir.is_some(),
+        "editor requires an external game project; pass --project <directory containing game.json>"
+    );
     strata_native::game_data::initialize(game_dir.as_deref(), config_dir.as_deref())?;
     strata_native::catalog::initialize(None)?;
     if std::env::args().any(|a| a == "--config-check" || a == "--game-check") {
         let catalog = strata_native::catalog::get();
         let game = strata_native::game_data::initial();
+        println!(
+            "HOST: {}",
+            if editor_application() {
+                "editor"
+            } else {
+                "game"
+            }
+        );
+        println!(
+            "PROJECT: {}",
+            game.root
+                .as_deref()
+                .map_or_else(|| "embedded defaults".into(), |p| p.display().to_string())
+        );
         println!(
             "GAME PASS: {} · {} · {} sprite atlases",
             game.manifest.id,

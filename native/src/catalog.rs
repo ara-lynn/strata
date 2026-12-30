@@ -723,6 +723,9 @@ pub fn initialize(dir: Option<&Path>) -> Result<()> {
         .map_err(|_| anyhow::anyhow!("catalog already initialized"))
 }
 pub fn discover() -> Result<Option<PathBuf>> {
+    discover_for_project(None)
+}
+pub fn discover_for_project(project: Option<&Path>) -> Result<Option<PathBuf>> {
     let args: Vec<_> = std::env::args_os().collect();
     if let Some(i) = args.iter().position(|v| v == "--config-dir") {
         return Ok(Some(
@@ -735,7 +738,10 @@ pub fn discover() -> Result<Option<PathBuf>> {
         return Ok(Some(dir.into()));
     }
     // Legacy catalog overlays are explicit or user-owned. Package defaults live in game.json.
-    if args.iter().any(|v| v == "--game-dir") || std::env::var_os("STRATA_GAME_DIR").is_some() {
+    if project.is_some()
+        || args.iter().any(|v| v == "--game-dir" || v == "--project")
+        || std::env::var_os("STRATA_GAME_DIR").is_some()
+    {
         return Ok(None);
     }
     Ok(dirs::data_dir()
