@@ -1,4 +1,22 @@
 {
+  "leaf_water": {
+    "drying_rate": 0.25,
+    "max_wet_time": 10.0,
+    "hold_time_base": 2.0,
+    "hold_time_spread": 2.5,
+    "saturation_time": 2.0,
+    "lateral_drag": 3.5,
+    "max_flow_speed": 80.0,
+    "flow_coupling": 0.45,
+    "wind_coupling": 0.035,
+    "surface_offset": 0.9,
+    "bob_angular_frequency": 2.0,
+    "bob_amplitude": 0.08,
+    "surface_relaxation": 20.0,
+    "sink_speed": 1.0,
+    "soaked_sink_increment": 2.5,
+    "sink_seed_step": 0.08
+  },
   "tree_passage": {"speed_scale": 0.88, "support_skin": 0.75, "min_up_normal": 0.35},
   "version": 1,
   "bodies": [

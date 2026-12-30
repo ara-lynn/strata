@@ -120,6 +120,8 @@ pub struct MaterialFile {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_water: Option<crate::engine::surface_float::Profile>,
     #[serde(default)]
     pub tree_passage: crate::tree_passage::Settings,
     #[serde(default)]
@@ -148,6 +150,7 @@ pub struct ObjectFile {
     pub fire_glow: crate::glow::Glow,
 }
 pub struct Catalog {
+    pub leaf_water: crate::leaf_water_data::CompiledProfile,
     pub tree_passage: crate::tree_passage::Settings,
     pub kikimora: crate::kikimora::Settings,
     pub leshy: crate::kikimora::Settings,
@@ -212,6 +215,9 @@ impl Catalog {
             "unsupported catalog version"
         );
         ensure!(o.fire_glow.valid(), "invalid fire glow");
+        let leaf_water = crate::leaf_water_data::compile(
+            o.leaf_water.unwrap_or_else(crate::leaf_water_data::legacy),
+        )?;
         ensure!(o.tree_passage.valid(), "invalid tree passage settings");
         ensure!(o.kikimora.valid(), "invalid kikimora settings");
         ensure!(
@@ -552,6 +558,7 @@ impl Catalog {
             material_indices[d.id as usize] = material_library.find_material(&d.key);
         }
         Ok(Self {
+            leaf_water,
             materials: m.materials,
             palette: m.editor_palette,
             presets: o.presets,

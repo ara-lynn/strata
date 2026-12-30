@@ -622,3 +622,22 @@ fn particle_flutter_profiles_are_frozen_and_reject_incomplete_definitions() {
     watcher.request();
     assert!(matches!(wait(&watcher), Event::Failed(_)));
 }
+
+#[test]
+fn leaf_water_recipe_is_frozen_validated_and_not_partially_hot_applied() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "catalog/objects.json", |v| {
+        v["leaf_water"]["hold_time_base"] = 3.into()
+    });
+    assert!(!base.live_compatible(&GamePack::load(Some(dir.path()), None).unwrap()));
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::RestartRequired));
+    edit(dir.path(), "catalog/objects.json", |v| {
+        v["leaf_water"] = serde_json::json!({"hold_time_base":3})
+    });
+    assert!(GamePack::load(Some(dir.path()), None).is_err());
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+}

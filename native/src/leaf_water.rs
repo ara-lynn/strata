@@ -9,11 +9,29 @@ pub struct Sample {
     pub flow: [f32; 2],
     pub tick: u64,
 }
-#[derive(Default)]
 pub struct LeafWater {
+    profile: &'static crate::engine::surface_float::Profile,
     pub probes: Vec<[i32; 4]>,
     cache: HashMap<(i32, i32), Sample>,
     seen: HashSet<(i32, i32)>,
+}
+impl Default for LeafWater {
+    fn default() -> Self {
+        Self {
+            profile: crate::catalog::get().leaf_water.data(),
+            probes: Vec::new(),
+            cache: HashMap::new(),
+            seen: HashSet::new(),
+        }
+    }
+}
+fn contact(y: f32, s: Sample) -> crate::engine::surface_float::Contact {
+    let touches = s.surface >= 0.0 && y + 1.0 >= s.surface - 0.6 && y < s.surface + 12.0;
+    crate::engine::surface_float::Contact {
+        surface: touches.then_some(s.surface),
+        immersed: s.water >= 0.04,
+        flow_x: s.flow[0],
+    }
 }
 fn key(p: [i32; 2]) -> (i32, i32) {
     (p[0].div_euclid(4), p[1].div_euclid(4))
@@ -139,37 +157,38 @@ impl LeafWater {
         })
     }
     pub fn is_wet(&self, g: &Grain, world: &World, tick: u64) -> bool {
-        self.sample(world, [g.x, g.y], tick).is_some_and(|s| {
-            s.water >= 0.04
-                || (s.surface >= 0.0 && g.y + 1.0 >= s.surface - 0.6 && g.y < s.surface + 12.0)
-        })
+        self.sample(world, [g.x, g.y], tick)
+            .is_some_and(|s| contact(g.y, s).is_wet())
     }
     pub fn apply(&self, g: &mut Grain, world: &World, wind: f32, tick: u64, dt: f32) -> bool {
         if dt <= 0.0 {
             return self.is_wet(g, world, tick);
         }
-        let Some(s) = self.sample(world, [g.x, g.y], tick) else {
+        let Some(sample) = self.sample(world, [g.x, g.y], tick) else {
             return false;
         };
-        let touches = s.surface >= 0.0 && g.y + 1.0 >= s.surface - 0.6 && g.y < s.surface + 12.0;
-        if !touches && s.water < 0.04 {
-            g.ember = (g.ember - dt * 0.25).max(0.0);
-            return false;
-        }
-        g.ember = (g.ember + dt).min(10.0);
-        let hold = 2.0 + (g.seed % 101) as f32 / 100.0 * 2.5;
-        let soak = ((g.ember - hold) / 2.0).clamp(0.0, 1.0);
-        let drag = 1.0 - (-3.5 * dt).exp();
-        g.vx += (s.flow[0].clamp(-80.0, 80.0) * 0.45 + wind * 0.035 - g.vx) * drag;
-        if touches && soak == 0.0 {
-            let target =
-                s.surface - 0.9 + ((tick as f32 / 60.0) * 2.0 + (g.seed % 73) as f32).sin() * 0.08;
-            g.y += (target - g.y) * (1.0 - (-20.0 * dt).exp());
-            g.vy = 0.0;
-        } else {
-            let target = 1.0 + soak * 2.5 + (g.seed % 11) as f32 * 0.08;
-            g.vy = target;
-        }
-        true
+        use crate::engine::surface_float::{Forcing, State, Variations};
+        let mut state = State {
+            y: g.y,
+            vx: g.vx,
+            vy: g.vy,
+            wet_time: g.ember,
+        };
+        let wet = self.profile.step(
+            &mut state,
+            contact(g.y, sample),
+            Forcing {
+                wind,
+                time: tick as f32 / 60.0,
+                dt,
+            },
+            Variations {
+                hold_unit: (g.seed % 101) as f32 / 100.0,
+                bob_phase: (g.seed % 73) as f32,
+                sink_steps: (g.seed % 11) as f32,
+            },
+        );
+        (g.y, g.vx, g.vy, g.ember) = (state.y, state.vx, state.vy, state.wet_time);
+        wet
     }
 }
