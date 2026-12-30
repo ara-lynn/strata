@@ -55,5 +55,16 @@
         -24.0
       ]
     }
+  },
+  "motion_air": {
+    "min_speed": 150.0,
+    "full_speed": 520.0,
+    "strength": 3.0,
+    "radius_scale": 0.6,
+    "radius_padding": 9.0,
+    "wake_seconds": 0.075,
+    "max_length": 72.0,
+    "min_size": 4.0,
+    "reference_size": 12.0
   }
 }

@@ -674,3 +674,26 @@ fn gravity_gun_is_live_validated_and_optional_in_old_eight_weapon_packs() {
     assert_eq!(legacy.live.weapons[8].id, Weapon::GravityGun);
     assert_eq!(legacy.live.gravity_gun, Default::default());
 }
+#[test]
+fn motion_air_recipe_hot_reloads_without_changing_physics_or_atlases() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "effects.json", |v| {
+        v["motion_air"]["strength"] = 4.into()
+    });
+    watcher.request();
+    match wait(&watcher) {
+        Event::Ready(data) => {
+            assert_eq!(data.effects.data().motion_air.strength, 4.0);
+            assert_eq!(data.atlas, base.live.atlas);
+        }
+        _ => panic!("motion air must update live"),
+    }
+    assert!(base.live_compatible(&GamePack::load(Some(dir.path()), None).unwrap()));
+    edit(dir.path(), "effects.json", |v| {
+        v["motion_air"]["wake_seconds"] = 2.into()
+    });
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+}

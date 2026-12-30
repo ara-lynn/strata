@@ -74,6 +74,7 @@ pub struct Renderer {
     post_params: wgpu::Buffer,
     pub(crate) disable_motion_blur: bool,
     pub(crate) disable_shockwaves: bool,
+    pub(crate) disable_air_wakes: bool,
     pub(crate) debug_water_coverage: bool,
     pub(crate) disable_water_refraction: bool,
     pub ui: crate::editor_ui::UiRenderer,
@@ -674,7 +675,7 @@ impl Renderer {
         });
         let post_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shockwaves and protected HUD"),
-            size: 288,
+            size: (168 * 4) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -757,6 +758,7 @@ impl Renderer {
             post_params,
             disable_motion_blur: false,
             disable_shockwaves: false,
+            disable_air_wakes: false,
             debug_water_coverage: false,
             disable_water_refraction: false,
             virtual_view,
@@ -1133,7 +1135,8 @@ impl Renderer {
         self.queue
             .write_buffer(&self.house_uniform, 0, bytemuck::cast_slice(&houses));
         let fog = &sim.map_metadata.fog;
-        let mut post = [0.0f32; 72];
+        let mut post = [0.0f32; 168];
+        post[6] = sim.tick as f32 / 60.0;
         post[2] = f32::from(u8::from(!self.ui_visible && !self.editor_light));
         post[4] = aim[0] - camera[0];
         post[5] = aim[1] - camera[1];
@@ -1165,6 +1168,91 @@ impl Renderer {
                 if post[0] >= 8.0 {
                     break;
                 }
+            }
+        }
+        if !self.disable_air_wakes && !self.editor_light {
+            use strata_native::engine::refraction::{Batch, Source};
+            let profile = sim.effects.motion_air();
+            let mut wakes = Batch::default();
+            let camera = [camera[0].floor(), camera[1].floor()];
+            for b in &self.bodies {
+                if b.motion[3] <= 0.0 {
+                    continue;
+                }
+                wakes.offer(
+                    profile,
+                    Source {
+                        center: [b.pose[0], b.pose[1]],
+                        velocity: [b.motion[0], b.motion[1]],
+                        half_size: [b.shape[0] * 0.5, b.shape[1] * 0.5],
+                        rotation: [b.pose[2], b.pose[3]],
+                        phase: b.meta[0] * 1.73,
+                    },
+                    camera,
+                    [400.0, 300.0],
+                );
+            }
+            let actor_defs = &strata_native::game_data::initial().actors;
+            let player_def = &actor_defs[0];
+            let player_half = player_def.frame.map(|n| n as f32 * 0.5);
+            wakes.offer(
+                profile,
+                Source {
+                    center: [
+                        sim.player.x + player_half[0] - player_def.draw_offset[0],
+                        sim.player.y + player_half[1] - player_def.draw_offset[1],
+                    ],
+                    velocity: [sim.player.vx, sim.player.vy],
+                    half_size: player_half,
+                    rotation: [1.0, 0.0],
+                    phase: 0.0,
+                },
+                camera,
+                [400.0, 300.0],
+            );
+            for e in sim
+                .enemies
+                .entities
+                .iter()
+                .filter(|e| e.visible(camera, 100.0) && !e.shattered)
+            {
+                let def = &actor_defs[e.kind as usize + 1];
+                let half = def.frame.map(|n| n as f32 * 0.5);
+                wakes.offer(
+                    profile,
+                    Source {
+                        center: [
+                            e.position[0] + half[0] - def.draw_offset[0],
+                            e.position[1] + e.foot_adjust() as f32 + half[1] - def.draw_offset[1],
+                        ],
+                        velocity: e.velocity,
+                        half_size: half,
+                        rotation: [1.0, 0.0],
+                        phase: e.id as f32 * 2.17,
+                    },
+                    camera,
+                    [400.0, 300.0],
+                );
+            }
+            for shot in &sim.shots {
+                wakes.offer(
+                    profile,
+                    Source {
+                        center: [shot.x, shot.y],
+                        velocity: [shot.vx, shot.vy],
+                        half_size: [2.0, 2.0],
+                        rotation: [1.0, 0.0],
+                        phase: 0.0,
+                    },
+                    camera,
+                    [400.0, 300.0],
+                );
+            }
+            post[1] = wakes.count as f32;
+            for (i, w) in wakes.wakes[..wakes.count].iter().enumerate() {
+                let offset = 72 + i * 12;
+                post[offset..offset + 12]
+                    .copy_from_slice(bytemuck::cast_slice(std::slice::from_ref(w)));
             }
         }
         self.queue
@@ -1236,7 +1324,7 @@ impl Renderer {
                 .map(|(id, q)| [q[0], q[1], 1.0, id as f32])
                 .or_else(|| {
                     sim.physics
-                        .gravity_gun_info()
+                        .gravity_gun_grip()
                         .map(|(id, q)| [q[0], q[1], 2.0, id as f32])
                 })
                 .unwrap_or([0.0; 4]),

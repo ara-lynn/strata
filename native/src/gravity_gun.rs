@@ -7,7 +7,24 @@ use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct UnstickSettings {
+    pub rocking: crate::engine::tractor::RockingProfile,
+    pub occlusion_tolerance: f32,
+}
+fn legacy_unstick() -> UnstickSettings {
+    static DATA: std::sync::OnceLock<UnstickSettings> = std::sync::OnceLock::new();
+    *DATA.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../games/strata/compat/gravity-gun-unstick-v1.json"
+        ))
+        .expect("legacy extraction")
+    })
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default = "legacy_unstick")]
+    pub unstick: UnstickSettings,
     pub range: f32,
     pub hold_distance: f32,
     pub max_mass: f32,
@@ -54,11 +71,14 @@ impl Settings {
             && self.throw_speed <= 1000.0
             && self.break_distance >= self.range
             && self.break_distance <= 800.0
+            && self.unstick.rocking.valid()
+            && self.unstick.occlusion_tolerance.is_finite()
+            && (0.0..=4.0).contains(&self.unstick.occlusion_tolerance)
     }
 }
 #[derive(Default)]
 pub(crate) struct State {
-    drive: Option<(RigidBodyHandle, Vector)>,
+    drive: Option<(RigidBodyHandle, Vector, f32)>,
     down: bool,
     held: Option<Held>,
 }
@@ -69,13 +89,17 @@ struct Held {
     settings: Settings,
     radius: f32,
     last_target: Option<Vector>,
+    local_grip: Vector,
+    rocking: crate::engine::tractor::RockingState,
+    extracting: bool,
 }
 impl Physics {
     /// Apply once, after the usual force reset and before the rigid-body solve.
     pub fn apply_gravity_gun_force(&mut self) {
-        if let Some((h, force)) = self.gravity_gun.drive.take() {
+        if let Some((h, force, torque)) = self.gravity_gun.drive.take() {
             if let Some(b) = self.scene.bodies.get_mut(h) {
                 b.add_force(force, true);
+                b.add_torque(torque, true);
             }
         }
     }
@@ -91,6 +115,21 @@ impl Physics {
         }
         let q = b.center_of_mass() * PX;
         Some((g.id, [q.x, q.y]))
+    }
+    pub fn gravity_gun_grip(&self) -> Option<(u32, [f32; 2])> {
+        let (id, _) = self.gravity_gun_info()?;
+        let g = self.gravity_gun.held.as_ref()?;
+        let p = self
+            .scene
+            .bodies
+            .get(g.body)?
+            .position()
+            .transform_point(g.local_grip)
+            * PX;
+        Some((id, [p.x, p.y]))
+    }
+    pub fn gravity_gun_extracting(&self) -> bool {
+        self.gravity_gun.held.as_ref().is_some_and(|g| g.extracting)
     }
     pub fn held_prop_id(&self) -> Option<u32> {
         self.grab_info()
@@ -184,7 +223,7 @@ impl Physics {
                     }
                 }
             }
-            if let Some((_, i)) = hit {
+            if let Some((hit_t, i)) = hit {
                 let p = &self.props[i];
                 let b = &self.scene.bodies[p.handle];
                 if p.physics_enabled
@@ -193,6 +232,9 @@ impl Physics {
                     && p.size[0].max(p.size[1]) <= settings.max_size
                 {
                     let (id, body, radius) = (p.id, p.handle, p.size[0].hypot(p.size[1]) * 0.5);
+                    let local_grip = b.position().inverse_transform_point(
+                        (Vector::from(source) + dir * (hit_t * PX - 0.6)) / PX,
+                    );
                     let player_joint = self.scene.insert_impulse_joint(
                         self.player,
                         body,
@@ -205,6 +247,9 @@ impl Physics {
                         settings,
                         radius,
                         last_target: None,
+                        local_grip,
+                        rocking: Default::default(),
+                        extracting: false,
                     });
                     self.scene.bodies[body].wake_up(true);
                 }
@@ -215,8 +260,49 @@ impl Physics {
             let q = b.center_of_mass() * PX;
             let distance = (q - Vector::from(source)).length();
             // A newly interposed terrain wall severs the link, rather than pulling through it.
-            let blocked =
-                crate::raycast::trace(source, [q.x, q.y], |c| world.solid(c[0], c[1])).is_some();
+            let grip = b.position().transform_point(g.local_grip) * PX;
+            let mut blocked =
+                crate::raycast::trace(source, [grip.x, grip.y], |c| world.solid(c[0], c[1]))
+                    .is_some_and(|hit| {
+                        (grip - Vector::from(hit.point)).length()
+                            > g.settings.unstick.occlusion_tolerance
+                    });
+            if blocked && distance <= g.settings.break_distance {
+                // Rotation can bury the original grip while another face is exposed.
+                // Reattach only to an actual visible collider point of this same body.
+                let from = Vector::from(source);
+                let mut nearest = f32::INFINITY;
+                let mut replacement = None;
+                for &h in b.colliders() {
+                    let Some(c) = self.scene.colliders.get(h) else {
+                        continue;
+                    };
+                    if c.is_sensor() {
+                        continue;
+                    }
+                    let to = c.shape().project_point(c.position(), from / PX, true).point * PX;
+                    let d = (to - from).length();
+                    if d >= nearest {
+                        continue;
+                    }
+                    let exposed = to - (to - from) * (0.6 / d.max(0.6));
+                    let occluded = crate::raycast::trace(source, [exposed.x, exposed.y], |q| {
+                        world.solid(q[0], q[1])
+                    })
+                    .is_some_and(|hit| {
+                        (exposed - Vector::from(hit.point)).length()
+                            > g.settings.unstick.occlusion_tolerance
+                    });
+                    if !occluded {
+                        nearest = d;
+                        replacement = Some(b.position().inverse_transform_point(exposed / PX));
+                    }
+                }
+                if let Some(local) = replacement {
+                    g.local_grip = local;
+                    blocked = false;
+                }
+            }
             if distance > g.settings.break_distance || blocked {
                 self.cancel_gravity_gun();
                 return;
@@ -233,16 +319,30 @@ impl Physics {
             });
             g.last_target = Some(target);
             let v = b.linvel() * PX - target_velocity;
-            let a = crate::engine::tractor::acceleration(
+            let assistance = g.rocking.step(
+                &g.settings.unstick.rocking,
                 [error.x, error.y],
                 [v.x, v.y],
-                g.settings.stiffness,
-                g.settings.damping,
-                g.settings.max_acceleration,
+                dt,
             );
+            g.extracting = assistance.active;
+            let mut a = crate::engine::tractor::acceleration(
+                [error.x, error.y],
+                [v.x, v.y],
+                g.settings.stiffness * assistance.pull_scale,
+                g.settings.damping * assistance.pull_scale.sqrt(),
+                g.settings.max_acceleration * assistance.pull_scale,
+            );
+            a[0] += assistance.acceleration[0];
+            a[1] += assistance.acceleration[1];
             let mass = b.mass();
             let gravity = self.scene.gravity * b.gravity_scale();
-            self.gravity_gun.drive = Some((g.body, (Vector::from(a) / PX - gravity) * mass));
+            let inertia = mass * g.radius * g.radius / (3.0 * PX * PX);
+            self.gravity_gun.drive = Some((
+                g.body,
+                (Vector::from(a) / PX - gravity) * mass,
+                assistance.angular_acceleration * inertia,
+            ));
         }
     }
 }

@@ -53,6 +53,7 @@ fn max_delta(a: &[u8], b: &[u8], r: [usize; 4]) -> u8 {
     result
 }
 fn pair(gpu: &mut Renderer, s: &mut Simulation, motion: bool) -> Result<(Vec<u8>, Vec<u8>)> {
+    gpu.disable_air_wakes = true;
     gpu.disable_motion_blur = true;
     gpu.disable_shockwaves = true;
     let off = capture::read_frame(gpu, s, [320.0, 1230.0])?;
@@ -240,6 +241,63 @@ pub fn run() -> Result<()> {
         different(&on, &off, [8, 8, 90, 21]) == 0,
         "shockwave warped the HUD"
     );
+    gpu.reset_world(0);
+    let mut air = scene();
+    for y in 1060..1280 {
+        for x in 30..350 {
+            air.world
+                .set(x, y, if (x / 3 + y / 3) % 2 == 0 { 2 } else { 7 });
+        }
+    }
+    let id = air.physics.spawn(BodyKind::Crate, 180.0, 1150.0).unwrap();
+    let h = air
+        .physics
+        .props
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap()
+        .handle;
+    gpu.disable_motion_blur = true;
+    gpu.disable_shockwaves = true;
+    gpu.disable_air_wakes = true;
+    let off = capture::read_frame(&mut gpu, &mut air, [320.0, 1230.0])?;
+    gpu.disable_air_wakes = false;
+    let stationary = capture::read_frame(&mut gpu, &mut air, [320.0, 1230.0])?;
+    ensure!(off == stationary, "stationary object distorted air");
+    air.physics.scene.bodies[h].set_linvel(rapier2d::prelude::Vector::new(520.0 / PX, 0.0), false);
+    gpu.disable_air_wakes = true;
+    let off = capture::read_frame(&mut gpu, &mut air, [320.0, 1230.0])?;
+    gpu.disable_air_wakes = false;
+    let on = capture::read_frame(&mut gpu, &mut air, [320.0, 1230.0])?;
+    ensure!(
+        different(&on, &off, [120, 96, 220, 156]) >= 20,
+        "fast body produced no visible air refraction"
+    );
+    ensure!(
+        different(&on, &off, [174, 121, 186, 131]) == 0,
+        "air field warped the emitter's core"
+    );
+    ensure!(
+        different(&on, &off, [300, 80, 350, 180]) == 0,
+        "air field warped distant terrain"
+    );
+    ensure!(
+        different(&on, &off, [8, 8, 90, 21]) == 0,
+        "air field warped HUD"
+    );
+    capture::write_ppm("/tmp/strata-air-wake.ppm", 800, 600, &on)?;
+    capture::write_ppm("/tmp/strata-air-wake-off.ppm", 800, 600, &off)?;
+    air.physics.scene.bodies[h].set_linvel(rapier2d::prelude::Vector::ZERO, false);
+    let stopped = capture::read_frame(&mut gpu, &mut air, [320.0, 1230.0])?;
+    gpu.disable_air_wakes = true;
+    let stopped_off = capture::read_frame(&mut gpu, &mut air, [320.0, 1230.0])?;
+    ensure!(
+        stopped == stopped_off,
+        "stopped object retained an air field"
+    );
+    println!(
+        "PASS motion air: visible directional refraction · stationary exact · protected emitter/HUD · local extent · no stale field"
+    );
     if std::env::args().any(|a| a == "--motion-bench") {
         benchmark(&mut gpu)?;
     }
@@ -304,6 +362,7 @@ fn benchmark(gpu: &mut Renderer) -> Result<()> {
     let view = target.create_view(&Default::default());
     for disabled in [true, false, true, false] {
         gpu.disable_motion_blur = disabled;
+        gpu.disable_air_wakes = disabled;
         gpu.disable_shockwaves = disabled;
         let mut ms = Vec::new();
         for n in 0..90 {

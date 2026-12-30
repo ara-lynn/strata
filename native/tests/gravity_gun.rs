@@ -26,6 +26,7 @@ fn update(p: &mut Physics, w: &World, aim: [f32; 2], down: bool) {
 fn step(p: &mut Physics) {
     for (_, b) in p.scene.bodies.iter_mut() {
         b.reset_forces(false);
+        b.reset_torques(false);
     }
     p.apply_gravity_gun_force();
     p.scene.step();
@@ -362,4 +363,136 @@ fn held_item_tracks_a_moving_source_without_gravity_lag() {
             assert!((q[1] - source[1]).abs() < 3.0, "{q:?} {source:?}");
         }
     }
+}
+
+#[test]
+fn exposed_grip_can_pull_an_object_whose_centre_is_buried_in_soil() {
+    use strata_native::{physics::PhysicsStep, simulation::Player};
+    let (mut p, mut w) = scene();
+    for y in 100..140 {
+        for x in 160..220 {
+            w.set(x, y, 2);
+        }
+    }
+    let id = p.spawn(BodyKind::Crate, 180.0, 104.0).unwrap();
+    let h = p.props[0].handle;
+    let source = [100.0, 70.0];
+    let aim = [180.0, 97.0];
+    // The centre is behind terrain; the top four pixels are exposed.
+    assert!(
+        strata_native::raycast::trace(source, [180.0, 104.0], |c| w.solid(c[0], c[1])).is_some()
+    );
+    p.update_gravity_gun(source, aim, true, true, &w, DT);
+    assert_eq!(p.gravity_gun_info().map(|g| g.0), Some(id));
+    assert!(p.gravity_gun_grip().unwrap().1[1] < 100.0);
+    let mut player = Player {
+        x: 100.0,
+        y: 62.0,
+        vx: 0.0,
+        vy: 0.0,
+        grounded: false,
+    };
+    for tick in 1..=100 {
+        p.update_gravity_gun(source, aim, true, true, &w, DT);
+        p.step(
+            &w,
+            &mut player,
+            PhysicsStep {
+                camera: [0.0; 2],
+                direction: 0.0,
+                jump: false,
+                free_camera: true,
+                tick,
+                dt: DT,
+            },
+        );
+        assert!(p.gravity_gun_info().is_some(), "grip lost at {tick}");
+    }
+    assert!(p.scene.bodies[h].center_of_mass().y * PX < 92.0);
+}
+#[test]
+fn a_jammed_body_rocks_then_can_be_pulled_around_an_obstruction() {
+    let (mut p, w) = scene();
+    p.spawn(BodyKind::Crate, 215.0, 108.0).unwrap();
+    let h = p.props[0].handle;
+    update(&mut p, &w, [215.0, 108.0], true);
+    p.scene.insert(
+        RigidBodyBuilder::fixed().translation(Vector::new(175.0 / PX, 108.0 / PX)),
+        ColliderBuilder::cuboid(2.0 / PX, 12.0 / PX),
+    );
+    let mut shook = false;
+    let mut angle = 0.0_f32;
+    for _ in 0..130 {
+        update(&mut p, &w, [215.0, 108.0], true);
+        shook |= p.gravity_gun_extracting();
+        let before = p.scene.bodies[h].translation();
+        step(&mut p);
+        assert!(
+            (p.scene.bodies[h].translation() - before).length() * PX < 25.0,
+            "pull teleported the prop"
+        );
+        angle = angle.max(p.scene.bodies[h].rotation().angle().abs());
+    }
+    assert!(shook, "stalled pull did not engage extraction");
+    assert!(
+        angle > 0.02,
+        "no physical rocking: angle={angle}, torque={}, velocity={:?}",
+        p.scene.bodies[h].user_torque(),
+        p.scene.bodies[h].linvel() * PX
+    );
+    for _ in 0..150 {
+        update(&mut p, &w, [100.0, 0.0], true);
+        step(&mut p);
+    }
+    let q = p.scene.bodies[h].center_of_mass() * PX;
+    assert!(q.x < 170.0 && q.y < 90.0, "{q:?}");
+    update(&mut p, &w, [220.0, 108.0], false);
+    assert!(!p.gravity_gun_extracting());
+    assert!(p.scene.impulse_joints.is_empty());
+}
+#[test]
+fn rocking_is_delayed_bounded_and_stops_after_progress_or_pause() {
+    use strata_native::engine::tractor::RockingState;
+    let cfg = Settings::default().unstick.rocking;
+    let mut s = RockingState::default();
+    for _ in 0..10 {
+        assert!(!s.step(&cfg, [40.0, 0.0], [0.0; 2], DT).active);
+    }
+    let mut positive = false;
+    let mut negative = false;
+    for _ in 0..100 {
+        let a = s.step(&cfg, [40.0, 0.0], [0.0; 2], DT);
+        assert!(a.pull_scale <= cfg.pull_scale);
+        assert!(a.acceleration[1].abs() <= cfg.acceleration + 0.01);
+        assert!(a.angular_acceleration.abs() <= cfg.angular_acceleration + 0.01);
+        positive |= a.acceleration[1] > 100.0;
+        negative |= a.acceleration[1] < -100.0;
+    }
+    assert!(positive && negative);
+    assert!(!s.step(&cfg, [40.0, 0.0], [0.0; 2], 0.0).active);
+    for _ in 0..50 {
+        s.step(&cfg, [1.0, 0.0], [100.0, 0.0], DT);
+    }
+    assert!(!s.step(&cfg, [1.0, 0.0], [100.0, 0.0], DT).active);
+    let mut raw = serde_json::to_value(Settings::default()).unwrap();
+    raw["unstick"]["occlusion_tolerance"] = 5.into();
+    assert!(!serde_json::from_value::<Settings>(raw).unwrap().valid());
+}
+#[test]
+fn buried_grip_reattaches_to_an_exposed_face_when_the_body_rotates() {
+    let (mut p, mut w) = scene();
+    for y in 100..140 {
+        for x in 160..220 {
+            w.set(x, y, 2);
+        }
+    }
+    p.spawn(BodyKind::Crate, 180.0, 104.0).unwrap();
+    let h = p.props[0].handle;
+    p.update_gravity_gun([100.0, 70.0], [180.0, 97.0], true, true, &w, DT);
+    assert!(p.gravity_gun_info().is_some());
+    p.scene.bodies[h].set_rotation(Rotation::new(std::f32::consts::PI), true);
+    assert!(p.gravity_gun_grip().unwrap().1[1] > 100.0);
+    p.update_gravity_gun([100.0, 70.0], [180.0, 97.0], true, true, &w, DT);
+    assert!(p.gravity_gun_info().is_some());
+    assert!(p.gravity_gun_grip().unwrap().1[1] < 100.0);
 }

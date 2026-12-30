@@ -47,6 +47,8 @@ pub struct ImpactPreset {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectPresets {
+    #[serde(default = "legacy_motion_air")]
+    pub motion_air: crate::engine::refraction::Profile,
     pub version: u32,
     pub muzzle: MuzzlePreset,
     pub impact: ImpactPreset,
@@ -82,6 +84,7 @@ impl EffectPresets {
         let i = self.impact;
         let w = i.wave;
         let s = i.smoke;
+        ensure!(self.motion_air.valid(), "invalid motion air preset");
         ensure!(self.version == 1, "unsupported effect preset version");
         ensure!(
             bounded(self.muzzle.radius, 4096.0) && self.muzzle.flash.valid(),
@@ -122,5 +125,13 @@ pub fn legacy() -> CompiledEffects {
     *LEGACY.get_or_init(|| {
         EffectPresets::parse(include_str!("../../games/strata/compat/effects-v1.json"))
             .expect("bundled legacy effect presets")
+    })
+}
+
+fn legacy_motion_air() -> crate::engine::refraction::Profile {
+    static DATA: OnceLock<crate::engine::refraction::Profile> = OnceLock::new();
+    *DATA.get_or_init(|| {
+        serde_json::from_str(include_str!("../../games/strata/compat/motion-air-v1.json"))
+            .expect("legacy motion air")
     })
 }

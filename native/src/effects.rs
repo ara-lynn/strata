@@ -40,6 +40,9 @@ impl Default for Effects {
     }
 }
 impl Effects {
+    pub fn motion_air(&self) -> &crate::engine::refraction::Profile {
+        &self.presets.data().motion_air
+    }
     /// Future emissions use this validated snapshot; live effects retain their
     /// original lifetime, radiance, shape and smoke velocity.
     pub fn set_presets(&mut self, presets: crate::effect_data::CompiledEffects) {

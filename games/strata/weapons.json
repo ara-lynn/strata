@@ -90,6 +90,20 @@
     "damping": 26.0,
     "max_acceleration": 9000.0,
     "throw_speed": 520.0,
-    "break_distance": 240.0
+    "break_distance": 240.0,
+    "unstick": {
+      "rocking": {
+        "delay": 0.2,
+        "ramp_time": 0.18,
+        "min_error": 6.0,
+        "progress_speed": 16.0,
+        "frequency": 4.5,
+        "acceleration": 2200.0,
+        "pull_scale": 1.8,
+        "angular_acceleration": 55.0,
+        "release_scale": 0.02
+      },
+      "occlusion_tolerance": 2.0
+    }
   }
 }
