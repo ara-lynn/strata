@@ -147,7 +147,7 @@ fn transport(
     repeats: bool,
     seed: bool,
 ) -> Result<(Vec<u8>, f32)> {
-    transport_domain(gpu, active, heat, repeats, seed, false)
+    transport_domain(gpu, active, heat, repeats, seed, false, false)
 }
 fn transport_domain(
     gpu: &mut Renderer,
@@ -156,12 +156,24 @@ fn transport_domain(
     repeats: bool,
     seed: bool,
     domain: bool,
+    air: bool,
 ) -> Result<(Vec<u8>, f32)> {
     let mut s = scene();
     if domain {
         s.camera = [104.0, 64.0];
     }
     gpu.reset_world(0);
+    if air {
+        s.physics
+            .spawn(strata_native::physics::BodyKind::Crate, 200.0, 180.0)
+            .unwrap();
+        let h = s.physics.props[0].handle;
+        s.physics.scene.bodies[h]
+            .set_linvel(rapier2d::prelude::Vector::new(520.0 / 16.0, 0.0), true);
+        s.update_motion_wind();
+        // Only the transported medium is tested; omit the emitter's solid mask.
+        s.physics = Physics::new(20.0, 20.0);
+    }
     if active {
         s.physics.flows.replace(vec![FlowSource {
             id: 1,
@@ -188,10 +200,35 @@ fn transport_domain(
     }
     gpu.queue
         .write_buffer(&gpu.environment.gas.field, 0, bytemuck::cast_slice(&field));
+    let bench = std::env::args().any(|a| a == "--air-bench");
+    if bench && air {
+        let k = s.motion_wind.kernels[0];
+        s.motion_wind.info[0] = 8.0;
+        for n in 1..8 {
+            s.motion_wind.kernels[n] = k;
+            s.motion_wind.kernels[n].position[1] += (n as f32 - 4.0) * 5.0;
+        }
+    }
+    let mut timings = Vec::new();
     let dispatches = gpu.environment.flows.dispatches;
     for tick in 1..=30 {
         s.tick = tick;
+        if air {
+            for k in &mut s.motion_wind.kernels[..s.motion_wind.info[0] as usize] {
+                k.position[0] += 520.0 / 60.0;
+            }
+        }
+        let start = std::time::Instant::now();
         gpu.advance_environment(&mut s)?;
+        if bench {
+            gpu.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })?;
+            if tick > 5 {
+                timings.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
         if repeats {
             for _ in 0..3 {
                 gpu.advance_environment(&mut s)?;
@@ -216,11 +253,24 @@ fn transport_domain(
         mass += q[0];
         moment += q[0] * (i % 512) as f32;
     }
+    if bench {
+        timings.sort_by(f64::total_cmp);
+        println!(
+            "AIR TRANSPORT BENCH: air={} static_flow={} heat={heat} repeats={} n={} p50={:.3} p95={:.3} ms",
+            s.motion_wind.info[0],
+            active,
+            repeats,
+            timings.len(),
+            timings[timings.len() / 2],
+            timings[timings.len() * 95 / 100]
+        );
+    }
     Ok((data, moment / mass.max(0.0001)))
 }
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     let error = check_field(&mut gpu)?;
+    check_gas_render_origin(&mut gpu)?;
     let baseline = transport(&mut gpu, false, 0.0, false, true)?;
     let moved = transport(&mut gpu, true, 0.0, false, true)?;
     ensure!(
@@ -248,16 +298,88 @@ pub fn run() -> Result<()> {
         }),
         "flow created smoke/heat from empty space"
     );
-    let domain_base = transport_domain(&mut gpu, false, 0.0, false, true, true)?;
-    let domain_field = transport_domain(&mut gpu, true, 0.0, false, true, true)?;
+    let domain_base = transport_domain(&mut gpu, false, 0.0, false, true, true, false)?;
+    let domain_field = transport_domain(&mut gpu, true, 0.0, false, true, true, false)?;
     ensure!(
         domain_base.0 == domain_field.0,
         "gas read an aliased texel outside the shared flow window"
+    );
+    let air_smoke = transport_domain(&mut gpu, false, 0.0, false, true, false, true)?;
+    let air_repeat = transport_domain(&mut gpu, false, 0.0, true, true, false, true)?;
+    let air_hot = transport_domain(&mut gpu, false, 1.0, false, true, false, true)?;
+    let air_empty = transport_domain(&mut gpu, false, 0.0, false, false, false, true)?;
+    ensure!(
+        air_smoke.1 > baseline.1 + 3.0,
+        "object air did not move smoke: {} vs {}",
+        air_smoke.1,
+        baseline.1
+    );
+    ensure!(
+        air_hot.1 > hot_base.1 + 3.0,
+        "object air did not move flame: {} vs {}",
+        air_hot.1,
+        hot_base.1
+    );
+    ensure!(
+        air_smoke.0 == air_repeat.0,
+        "render frames advanced object air transport"
+    );
+    ensure!(
+        air_empty.0.as_chunks::<16>().0.iter().all(|b| {
+            let q = vector(b);
+            q[0] == 0.0 && q[1] == 0.0
+        }),
+        "object air emitted smoke or heat"
+    );
+    println!(
+        "GPU OBJECT AIR PASS: smoke shift {:.2}px; flame shift {:.2}px; fixed-tick parity; no emission; persistent-flow cache unchanged",
+        air_smoke.1 - baseline.1,
+        air_hot.1 - hot_base.1
     );
     println!(
         "GPU GAS FLOW PASS: analytical field max error {error:.6} · signed rebases and cached overlap · smoke shift {:.2}px · hot-gas shift {:.2}px · fixed-tick/presentation parity · shared-window alias guard · no emission from flow",
         moved.1 - baseline.1,
         hot_moved.1 - hot_base.1
+    );
+    Ok(())
+}
+
+fn check_gas_render_origin(g: &mut Renderer) -> Result<()> {
+    let mut s = scene();
+    s.camera = [128.0; 2];
+    g.reset_world(0);
+    g.advance_environment(&mut s)?;
+    let mut field = vec![[0.0f32; 4]; 512 * 512];
+    // Gas origin is (64,64); this patch belongs to world (200,180),
+    // screen (72,52), not the raw texture position (136,116).
+    for y in 108..124 {
+        for x in 128..144 {
+            field[y * 512 + x] = [0.7, 0.95, 0.0, 0.0];
+        }
+    }
+    g.queue
+        .write_buffer(&g.environment.gas.field, 0, bytemuck::cast_slice(&field));
+    let on = capture::read_frame(g, &mut s, [320.0, 240.0])?;
+    let mut e = g.device.create_command_encoder(&Default::default());
+    e.clear_buffer(&g.environment.gas.field, 0, None);
+    g.queue.submit([e.finish()]);
+    let off = capture::read_frame(g, &mut s, [320.0, 240.0])?;
+    let mut changed = 0;
+    for y in 42..62 {
+        for x in 62..82 {
+            let i = (y * 2 * 800 + x * 2) * 3;
+            if on[i..i + 3] != off[i..i + 3] {
+                changed += 1;
+            }
+        }
+    }
+    ensure!(
+        changed > 50,
+        "gas render origin/phase binding is stale: {changed} pixels at expected world position"
+    );
+    capture::write_ppm("/tmp/strata-object-air-fire.ppm", 800, 600, &on)?;
+    println!(
+        "GPU GAS RENDER ORIGIN PASS: {changed} pixels at expected world coordinates after camera rebase"
     );
     Ok(())
 }

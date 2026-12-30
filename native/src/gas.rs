@@ -3,6 +3,9 @@ use std::{num::NonZeroU64, sync::mpsc};
 
 use crate::water::GpuWater;
 pub const GAS_SIDE: u32 = 512;
+pub const PARAM_BYTES: u64 =
+    80 + std::mem::size_of::<strata_native::engine::air_wake::Wind>() as u64;
+pub const PHASE_STRIDE: u64 = PARAM_BYTES.next_multiple_of(256);
 const MAX_PROBES: usize =
     4001 + strata_native::spark_water::MAX_PROBES + strata_native::water_contacts::MAX_PROBES;
 const BYTES: u64 = GAS_SIDE as u64 * GAS_SIDE as u64 * 16;
@@ -105,6 +108,7 @@ pub struct GasForcing {
     pub wind: [f32; 4],
     pub origin: [i32; 2],
     pub radial: Option<[f32; 2]>,
+    pub air: strata_native::engine::air_wake::Wind,
 }
 impl From<([f32; 4], [i32; 2])> for GasForcing {
     fn from((wind, origin): ([f32; 4], [i32; 2])) -> Self {
@@ -112,6 +116,7 @@ impl From<([f32; 4], [i32; 2])> for GasForcing {
             wind,
             origin,
             radial: None,
+            air: Default::default(),
         }
     }
 }
@@ -187,7 +192,7 @@ impl GpuGas {
         );
         let params = make(
             "gas parameters",
-            512,
+            PHASE_STRIDE * 2,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
         let sources = make(
@@ -262,7 +267,7 @@ impl GpuGas {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(80),
+                        min_binding_size: NonZeroU64::new(PARAM_BYTES),
                     },
                     count: None,
                 },
@@ -277,7 +282,8 @@ impl GpuGas {
             label: Some("fire and smoke"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}",
+                    include_str!("engine/air-wake.wgsl"),
                     include_str!("engine/field-response.wgsl"),
                     include_str!("engine/flow-response.wgsl"),
                     include_str!("gas.wgsl")
@@ -354,8 +360,8 @@ impl GpuGas {
                             binding: 9,
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &params,
-                                offset: i * 256,
-                                size: NonZeroU64::new(80),
+                                offset: i * PHASE_STRIDE,
+                                size: NonZeroU64::new(PARAM_BYTES),
                             }),
                         },
                     ],
@@ -409,13 +415,14 @@ impl GpuGas {
             wind,
             origin: flow_origin,
             radial,
+            air,
         } = transport.into();
         self.next_origin = [
             (camera[0] as i32 - 56).div_euclid(64) * 64,
             (camera[1] as i32 - 56).div_euclid(64) * 64,
         ];
         self.tick = tick;
-        self.flow_history |= wind[2] > 0.0 || wind[3] > 0.0 || radial.is_some();
+        self.flow_history |= wind[2] > 0.0 || wind[3] > 0.0 || radial.is_some() || !air.is_empty();
         self.count = sources.len().min(256) as u32;
         self.table.fill(GasSource {
             position: [0.0; 4],
@@ -504,14 +511,16 @@ impl GpuGas {
         if !probes.is_empty() {
             queue.write_buffer(&self.probes, 0, bytemuck::cast_slice(probes));
         }
-        let mut bytes = [0u8; 512];
+        let mut bytes = [0u8; PHASE_STRIDE as usize * 2];
         for phase in 0..2 {
             let old = if phase == 0 {
                 self.origin
             } else {
                 self.next_origin
             };
-            let offset = phase * 256;
+            let offset = phase * PHASE_STRIDE as usize;
+            bytes[offset + 80..offset + PARAM_BYTES as usize]
+                .copy_from_slice(bytemuck::bytes_of(&air));
             bytes[offset..offset + 16].copy_from_slice(bytemuck::cast_slice(&[
                 old[0],
                 old[1],

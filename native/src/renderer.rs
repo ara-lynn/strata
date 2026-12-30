@@ -508,7 +508,7 @@ impl Renderer {
                     binding: 11,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &gas.params,
-                        offset: 256,
+                        offset: crate::gas::PHASE_STRIDE,
                         size: std::num::NonZeroU64::new(48),
                     }),
                 },

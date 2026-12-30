@@ -326,6 +326,9 @@ impl GpuEnvironment {
         );
         sim.water_contacts
             .set_gpu_possible(self.water.possible_contact_water());
+        let mut air = sim.motion_wind;
+        air.info[1] = response.smoke.linear_drag;
+        air.info[2] = response.flame.linear_drag;
         self.gas.prepare(
             queue,
             sim.camera,
@@ -343,6 +346,7 @@ impl GpuEnvironment {
                 &sim.water_contacts.probes,
             ],
             crate::gas::GasForcing {
+                air,
                 wind: if self.flows.active {
                     [
                         sim.wind,

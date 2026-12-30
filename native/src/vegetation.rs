@@ -355,6 +355,17 @@ impl Forest {
         camera: [f32; 2],
         tick: u64,
     ) {
+        self.interact_with_air(physics, player, camera, tick, &Default::default(), 0.0);
+    }
+    pub fn interact_with_air(
+        &mut self,
+        physics: &mut Physics,
+        player: Option<&crate::simulation::Player>,
+        camera: [f32; 2],
+        tick: u64,
+        air: &crate::engine::air_wake::Wind,
+        response: f32,
+    ) {
         let mut shed = Vec::new();
         for p in &mut physics.props {
             if !p.physics_enabled {
@@ -443,6 +454,51 @@ impl Forest {
                     root.shake = (root.shake + player.vx.abs() * 0.000015).min(0.018);
                 }
             }
+            let mut air_contact = false;
+            if !air.is_empty() && response > 0.0 {
+                // Bounded probes of the leaf skin; never scan the whole raster.
+                let mut best = 0.0;
+                let mut selected = None;
+                for fy in [0.15, 0.35, 0.55, 0.75] {
+                    for fx in [0.2, 0.5, 0.8] {
+                        let q = [(fx - 0.5) * p.size[0], (fy - 0.5) * p.size[1]];
+                        if r.at(q[0], q[1]) != 14 {
+                            continue;
+                        }
+                        let world = body
+                            .position()
+                            .transform_point(Vector::new(q[0] / PX, q[1] / PX))
+                            * PX;
+                        let f = air.sample([world.x, world.y]);
+                        let speed = f.velocity[0].hypot(f.velocity[1]) * f.coverage;
+                        if speed > best {
+                            best = speed;
+                            selected = Some((q, world, f));
+                        }
+                    }
+                }
+                if let Some((q, world, f)) = selected
+                    && best > 1.0
+                {
+                    air_contact = true;
+                    if contact.is_none() {
+                        p.foliage[0] = q[0];
+                        p.foliage[1] = q[1];
+                        p.foliage[2] = 32.0;
+                    }
+                    let local = body.rotation().inverse()
+                        * Vector::new(f.velocity[0], f.velocity[1])
+                        * (f.coverage * response);
+                    target[0] = (target[0] + local.x).clamp(-7.0, 7.0);
+                    target[1] = (target[1] + local.y).clamp(-5.0, 5.0);
+                    if tick.is_multiple_of(18) && best > 35.0 {
+                        shed.push((p.id, world.x, world.y));
+                    }
+                    if let Some(root) = self.roots.iter_mut().find(|root| root.id == p.id) {
+                        root.shake = (root.shake + best * 0.00002).min(0.018);
+                    }
+                }
+            }
             for _ in 0..2 {
                 for (axis, &goal) in target.iter().enumerate() {
                     p.foliage[6 + axis] +=
@@ -450,7 +506,7 @@ impl Forest {
                     p.foliage[4 + axis] += p.foliage[6 + axis] / 120.0;
                 }
             }
-            if contact.is_none() && p.foliage[4..].iter().all(|v| v.abs() < 0.005) {
+            if contact.is_none() && !air_contact && p.foliage[4..].iter().all(|v| v.abs() < 0.005) {
                 p.foliage = [0.0; 8];
             }
         }

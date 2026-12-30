@@ -407,6 +407,7 @@ pub fn run() -> Result<()> {
         "GPU blast produced invalid state"
     );
     println!("GPU GAME IMPULSE PASS: radial commands and final checkpoint remain finite");
+    object_air(&mut g)?;
     Ok(())
 }
 
@@ -521,6 +522,54 @@ fn static_contacts(g: &mut Renderer) -> Result<()> {
     }
     println!(
         "GPU GAME TRANSACTION PASS: changed support/destination reject deposition without material loss"
+    );
+    Ok(())
+}
+
+fn object_air(g: &mut Renderer) -> Result<()> {
+    let mut speeds = [0.0; 2];
+    for (mode, speed) in [0.0, 520.0].into_iter().enumerate() {
+        let mut s = setup();
+        g.reset_world(0);
+        s.physics
+            .spawn(strata_native::physics::BodyKind::Crate, 260.0, 200.0)
+            .unwrap();
+        let h = s.physics.props[0].handle;
+        s.physics.scene.bodies[h]
+            .set_linvel(rapier2d::prelude::Vector::new(speed / 16.0, 0.0), true);
+        g.advance_environment(&mut s)?;
+        s.grains.push(Grain {
+            x: 220.0,
+            y: 200.0,
+            vx: 0.0,
+            vy: -20.0,
+            mat: 3,
+            color: 0,
+            seed: 17,
+            ember: 0.0,
+            burning: 0.0,
+        });
+        steps(g, &mut s, 1, true)?;
+        let bytes = crate::capture::read_storage(
+            &g.device,
+            &g.queue,
+            &g.environment.grains.as_ref().unwrap().backend.states,
+            32,
+        )?;
+        let grain: strata_native::engine::gpu_particles::Particle =
+            bytemuck::pod_read_unaligned(&bytes);
+        ensure!(
+            grain.meta[1] != 0,
+            "wind test particle was not leased to GPU"
+        );
+        speeds[mode] = grain.motion[2];
+    }
+    ensure!(
+        speeds[1] > speeds[0] + 3.0,
+        "GPU grains ignore object air: {speeds:?}"
+    );
+    println!(
+        "GPU GAME OBJECT AIR PASS: loaded material response, real emitter, GPU grain velocity {speeds:?}"
     );
     Ok(())
 }

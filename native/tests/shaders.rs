@@ -40,7 +40,8 @@ fn presentation_shader_is_valid() {
 #[test]
 fn gas_shader_is_valid() {
     validate(format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
+        include_str!("../src/engine/air-wake.wgsl"),
         include_str!("../src/engine/field-response.wgsl"),
         include_str!("../src/engine/flow-response.wgsl"),
         include_str!("../src/gas.wgsl")
@@ -92,7 +93,8 @@ fn gpu_particle_physics_shader_is_valid() {
 
 fn granular_shader_source() -> String {
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        include_str!("../src/engine/air-wake.wgsl"),
         include_str!("../src/engine/gpu_particles.wgsl"),
         include_str!("../src/engine/gpu_particle_settling.wgsl"),
         include_str!("../src/engine/gpu_particle_exclusion.wgsl"),

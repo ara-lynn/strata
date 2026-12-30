@@ -54,6 +54,7 @@ pub struct Grain {
     pub mat: u8,
 }
 pub struct Simulation {
+    pub motion_wind: crate::engine::air_wake::Wind,
     pub gpu_grains: crate::gpu_grains::Flights,
     pub thermal: crate::thermal::Sources,
     pub spark_water: crate::spark_water::SparkWater,
@@ -106,6 +107,147 @@ pub struct Simulation {
     foot_distance: f32,
 }
 impl Simulation {
+    pub fn update_motion_wind(&mut self) {
+        use crate::engine::{air_wake::Wind, refraction::Source};
+        let mut air = Wind::default();
+        let p = self.effects.motion_wind();
+        if p.velocity_scale > 0.0 {
+            for prop in &self.physics.props {
+                let b = &self.physics.scene.bodies[prop.handle];
+                if !prop.physics_enabled || !b.is_enabled() || !b.is_dynamic() || b.is_sleeping() {
+                    continue;
+                }
+                let t = b.translation() * 16.0;
+                let v = b.linvel() * 16.0;
+                let a = b.rotation().angle();
+                air.offer(
+                    p,
+                    Source {
+                        center: [t.x, t.y],
+                        velocity: [v.x, v.y],
+                        half_size: prop.size.map(|v| v * 0.5),
+                        rotation: [a.cos(), a.sin()],
+                        phase: self.tick as f32 * 0.19 + prop.id as f32,
+                    },
+                    self.camera,
+                    VIEW,
+                );
+            }
+            if !self.free_camera {
+                air.offer(
+                    p,
+                    Source {
+                        center: [self.player.x, self.player.y + 9.5],
+                        velocity: [self.player.vx, self.player.vy],
+                        half_size: [4.0, 9.5],
+                        rotation: [1.0, 0.0],
+                        phase: self.tick as f32 * 0.19,
+                    },
+                    self.camera,
+                    VIEW,
+                );
+            }
+            let actor_defs = &crate::game_data::initial().actors;
+            for e in self
+                .enemies
+                .entities
+                .iter()
+                .filter(|e| e.visible(self.camera, 100.0) && !e.shattered)
+            {
+                let def = &actor_defs[e.kind as usize + 1];
+                let half = def.frame.map(|n| n as f32 * 0.5);
+                air.offer(
+                    p,
+                    Source {
+                        center: [
+                            e.position[0] + half[0] - def.draw_offset[0],
+                            e.position[1] + e.foot_adjust() as f32 + half[1] - def.draw_offset[1],
+                        ],
+                        velocity: e.velocity,
+                        half_size: half,
+                        rotation: [1.0, 0.0],
+                        phase: self.tick as f32 * 0.19 + e.id as f32 * 2.17,
+                    },
+                    self.camera,
+                    VIEW,
+                );
+            }
+            for s in &self.shots {
+                air.offer(
+                    p,
+                    Source {
+                        center: [s.x, s.y],
+                        velocity: [s.vx, s.vy],
+                        half_size: [2.0, 2.0],
+                        rotation: [1.0, 0.0],
+                        phase: self.tick as f32 * 0.19 + s.x * 0.01,
+                    },
+                    self.camera,
+                    VIEW,
+                );
+            }
+        }
+        self.motion_wind = air;
+    }
+
+    /// Exposed surface cells only: bounded work, exact ownership transfer.
+    pub fn entrain_motion_wind(&mut self, dt: f32) {
+        let p = self.effects.motion_wind();
+        if self.motion_wind.is_empty() || p.entrain_budget == 0 || dt <= 0.0 {
+            return;
+        }
+        let catalog = crate::catalog::get();
+        let profiles = catalog.material_profiles();
+        let count = self.motion_wind.info[0] as usize;
+        let mut released = 0;
+        for probe in 0..96u32 {
+            if released >= p.entrain_budget || self.grains.len() >= 24000 {
+                break;
+            }
+            let k = self.motion_wind.kernels[probe as usize % count];
+            let h = Noise(self.world.terrain.seed ^ self.tick as u32).hash(probe as i32, 177);
+            let a = (h & 65535) as f32 / 65535.0;
+            let b = (h >> 16) as f32 / 65535.0;
+            let along = -k.position[3] + a * (k.position[3] + k.shape[0]);
+            let side = (b * 2.0 - 1.0) / k.position[2].sqrt();
+            let x = (k.position[0] + along * k.velocity[0] - side * k.velocity[1]).floor() as i32;
+            let y = (k.position[1] + along * k.velocity[1] + side * k.velocity[0]).floor() as i32;
+            for yy in y - 2..=y + 2 {
+                let Some(mat) = self.world.get(x, yy) else {
+                    continue;
+                };
+                if !catalog.material(mat).loose || self.world.get(x, yy - 1) != Some(0) {
+                    continue;
+                }
+                let point = [x as f32 + 0.5, yy as f32 - 0.05];
+                let f = self.motion_wind.sample(point);
+                let delta = f.delta_velocity(
+                    [0.0; 2],
+                    profiles[mat as usize].flow_response.linear_drag * dt,
+                );
+                if delta[0].hypot(delta[1]) < p.entrain_acceleration * dt {
+                    continue;
+                }
+                if self.world.set(x, yy, 0) {
+                    self.grains.push(Grain {
+                        x: point[0],
+                        y: point[1],
+                        vx: 0.0,
+                        vy: -12.0,
+                        mat,
+                        color: 0,
+                        seed: h.max(1),
+                        ember: 0.0,
+                        burning: 0.0,
+                    });
+                    released += 1;
+                    self.invalidate_gpu_cell_support(x, yy);
+                }
+                break;
+            }
+        }
+    }
+
     pub(crate) fn invalidate_gpu_cell_support(&mut self, x: i32, y: i32) {
         let tx = x.div_euclid(32);
         let ty = y.div_euclid(32);
@@ -551,6 +693,7 @@ impl Simulation {
             physics.spawn(kind, x as f32, floor - size[1] * 0.5 - 1.0);
         }
         Self {
+            motion_wind: Default::default(),
             gpu_grains: Default::default(),
             thermal: Default::default(),
             spark_water: Default::default(),
@@ -1025,6 +1168,8 @@ impl Simulation {
             .step(&self.world, &mut self.water_contacts, self.tick, dt);
         self.bubbles
             .begin_tick(&self.world, self.camera, self.tick, dt);
+        self.update_motion_wind();
+        self.entrain_motion_wind(dt);
         self.vegetation.step_with_forces(
             &self.world,
             &self.player,
@@ -1036,7 +1181,7 @@ impl Simulation {
                 flows: &self.physics.flows,
             },
         );
-        self.forest.interact(
+        self.forest.interact_with_air(
             &mut self.physics,
             if self.free_camera {
                 None
@@ -1045,6 +1190,8 @@ impl Simulation {
             },
             self.camera,
             self.tick,
+            &self.motion_wind,
+            self.effects.motion_wind().canopy_response,
         );
         self.forest.update(
             &self.world,
@@ -1349,6 +1496,16 @@ impl Simulation {
                 let curl = (spark.x * 0.09 + spark.y * 0.07 + self.tick as f32 * 0.05).sin();
                 spark.vx += (self.wind + curl * 14.0 - spark.vx) * dt * 2.0;
                 spark.vy += (10.0 + curl * 8.0 - spark.vy) * dt * 1.3;
+                let f = self.motion_wind.sample([spark.x, spark.y]);
+                let delta = f.delta_velocity(
+                    [spark.vx, spark.vy],
+                    crate::catalog::get().material_profiles()[14]
+                        .flow_response
+                        .linear_drag
+                        * dt,
+                );
+                spark.vx += delta[0];
+                spark.vy += delta[1];
             } else if spark.kind == 49 {
                 if spark.life <= 0.0 {
                     continue;
@@ -1443,7 +1600,7 @@ impl Simulation {
         let fields = &self.physics.fields;
         let has_fields = !fields.is_empty();
         let flows = &self.physics.flows;
-        let flow_rates = if flows.is_empty() {
+        let flow_rates = if flows.is_empty() && self.motion_wind.is_empty() {
             None
         } else {
             Some(std::array::from_fn::<_, 256, _>(|i| {
@@ -1514,6 +1671,11 @@ impl Simulation {
             } else {
                 [0.0; 2]
             };
+            let motion_flow = self.motion_wind.sample([g.x, g.y]);
+            let motion_delta = motion_flow.delta_velocity(
+                [g.vx, g.vy],
+                profiles[g.mat as usize].flow_response.linear_drag * dt,
+            );
             let flow = if flow_rates.as_ref().is_some_and(|r| r[g.mat as usize] > 0.0) {
                 flows.sample([g.x, g.y], None)
             } else {
@@ -1523,7 +1685,11 @@ impl Simulation {
                 [g.vx, g.vy],
                 flow_rates.as_ref().map_or(0.0, |r| r[g.mat as usize]),
             );
-            let flow_active = flow_delta[0].abs() + flow_delta[1].abs() > 0.01;
+            let flow_active = flow_delta[0].abs()
+                + flow_delta[1].abs()
+                + motion_delta[0].abs()
+                + motion_delta[1].abs()
+                > 0.01;
             let field_active =
                 field_acceleration[0].abs() + field_acceleration[1].abs() > 0.01 || flow_active;
             let random = |salt: i32| Noise(g.seed).hash(salt, 71) as f32 / u32::MAX as f32;
@@ -1649,6 +1815,12 @@ impl Simulation {
                 g.vx += delta[0];
                 g.vy += delta[1];
             }
+            let delta = motion_flow.delta_velocity(
+                [g.vx, g.vy],
+                profiles[g.mat as usize].flow_response.linear_drag * dt,
+            );
+            g.vx += delta[0];
+            g.vy += delta[1];
             if g.mat == 14 {
                 self.leaf_water
                     .apply(g, &self.world, self.wind, self.tick, dt);

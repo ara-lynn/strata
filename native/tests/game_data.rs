@@ -697,3 +697,27 @@ fn motion_air_recipe_hot_reloads_without_changing_physics_or_atlases() {
     watcher.request();
     assert!(matches!(wait(&watcher), Event::Failed(_)));
 }
+
+#[test]
+fn physical_motion_wind_hot_reloads_as_validated_effect_recipe() {
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "effects.json", |v| {
+        v["motion_wind"]["max_velocity"] = 180.into()
+    });
+    watcher.request();
+    match wait(&watcher) {
+        Event::Ready(data) => {
+            assert_eq!(data.effects.data().motion_wind.max_velocity, 180.0);
+            assert_eq!(data.atlas, base.live.atlas);
+        }
+        _ => panic!("physical air recipe must update live"),
+    }
+    assert!(base.live_compatible(&GamePack::load(Some(dir.path()), None).unwrap()));
+    edit(dir.path(), "effects.json", |v| {
+        v["motion_wind"]["velocity_scale"] = 10.into()
+    });
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+}

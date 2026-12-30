@@ -21,12 +21,15 @@ struct Commands {
     air: [f32; 4],
     impulses: [[f32; 4]; 256],
     boxes: [Translation; LIMIT],
+    wake: strata_native::engine::air_wake::Wind,
+    wake_drag: [[f32; 4]; 64],
 }
 pub struct GpuGrains {
     pub backend: GpuParticles,
     pub cells: GpuCellRelease,
     queue: Queue,
     blast_responses: &'static [f32; 256],
+    wake_drag: [[f32; 4]; 64],
     events: Buffer,
     commands: Buffer,
     pool_bind: BindGroup,
@@ -288,7 +291,8 @@ impl GpuGrains {
             "GPU raster exclusion and granular flight",
             &pool_layout,
             format!(
-                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                include_str!("engine/air-wake.wgsl"),
                 include_str!("engine/gpu_particles.wgsl"),
                 include_str!("engine/gpu_particle_settling.wgsl"),
                 include_str!("engine/gpu_particle_exclusion.wgsl"),
@@ -426,6 +430,13 @@ impl GpuGrains {
             cells,
             queue: queue.clone(),
             blast_responses,
+            wake_drag: std::array::from_fn(|row| {
+                std::array::from_fn(|axis| {
+                    strata_native::catalog::get().material_profiles()[row * 4 + axis]
+                        .flow_response
+                        .linear_drag
+                })
+            }),
             events,
             commands,
             pool_bind,
@@ -566,6 +577,8 @@ impl GpuGrains {
             air: [sim.wind, 0.0, 0.0, box_count as f32],
             impulses: [[0.0; 4]; 256],
             boxes,
+            wake: sim.motion_wind,
+            wake_drag: self.wake_drag,
         };
         for (s, b) in commands
             .impulses

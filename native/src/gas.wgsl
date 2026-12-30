@@ -1,4 +1,4 @@
-struct Params {origins:vec4<i32>, time:vec4<f32>, wind:vec4<f32>,flow:vec4<i32>,radial:vec4<f32>};
+struct Params {origins:vec4<i32>, time:vec4<f32>, wind:vec4<f32>,flow:vec4<i32>,radial:vec4<f32>,air:AirWind};
 struct Source {position:vec4<f32>,flow:vec4<f32>};
 @group(0) @binding(0) var<storage,read> previous:array<vec4<f32>>;
 @group(0) @binding(1) var<storage,read_write> next:array<vec4<f32>>;
@@ -43,6 +43,14 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
         let field=textureLoad(local_flow,world&vec2<i32>(511),0);
         let rate=mix(p.wind.z,p.wind.w,smoothstep(0.05,0.5,current.y));
         flow_delta=flow_delta_velocity(velocity,field.xyz,rate*dt,240.0);velocity+=flow_delta;
+    }
+    if dt>0.0 && p.air.info.x>0.0 {
+        var sum=vec3<f32>(0);
+        for(var n=0u;n<u32(p.air.info.x);n++){sum+=air_weighted_kernel(p.air.kernels[n],vec2<f32>(world)+vec2<f32>(0.5));}
+        let air=air_normalize(sum);
+        let rate=mix(p.air.info.y,p.air.info.z,smoothstep(0.05,0.5,current.y));
+        let delta=flow_delta_velocity(velocity,air,rate*dt,240.0);
+        flow_delta+=delta;velocity+=delta;
     }
     var origin=old-velocity*dt;
     for(var n=1;n<=4;n++){let point=vec2<i32>(vec2<f32>(world)-velocity*dt*f32(n)/4.0);if blocked(point){origin=old;break;}}

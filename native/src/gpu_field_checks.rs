@@ -227,6 +227,7 @@ fn transport(
                     &[],
                     [&[]; 9],
                     GasForcing {
+                        air: Default::default(),
                         wind: [0.0; 4],
                         origin,
                         radial: (strength != 0.0).then_some([response, response]),

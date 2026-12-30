@@ -1,6 +1,6 @@
 // Extends gpu_particles.wgsl. Tickets and response coefficients are caller data.
 struct Events {count:atomic<u32>,a:u32,b:u32,c:u32,values:array<Particle>};
-struct Commands {counts:vec4<u32>,air:vec4<f32>,impulses:array<vec4<f32>,256>,boxes:array<Translation,32>};
+struct Commands {counts:vec4<u32>,air:vec4<f32>,impulses:array<vec4<f32>,256>,boxes:array<Translation,32>,wake:AirWind,wake_drag:array<vec4<f32>,64>};
 @group(0) @binding(4) var<storage,read_write> events:Events;
 @group(0) @binding(5) var<uniform> commands:Commands;
 @compute @workgroup_size(64)
@@ -18,6 +18,15 @@ fn pool_step(@builtin(global_invocation_id) id:vec3<u32>){
  if commands.counts.x==0u&&max(abs(a.motion.z),abs(a.motion.w))<=10000.0 {
   // Integrator damps horizontal velocity; add the matching constant-air term.
   a.motion.z+=commands.air.x*(exp(materials[a.identity.x].contact.x/60.0)-1.0);
+  if commands.wake.info.x>0.0 {
+   var sum=vec3<f32>(0);
+   for(var n=0u;n<u32(commands.wake.info.x);n++){sum+=air_weighted_kernel(commands.wake.kernels[n],a.motion.xy);}
+   let f=air_normalize(sum);
+   let rate=commands.wake_drag[a.identity.x/4u][a.identity.x%4u]/60.0;
+   let t=rate*f.z;let blend=t/(1.0+t);
+   let delta=(f.xy-a.motion.zw)*blend;
+   a.motion.z+=delta.x;a.motion.w+=delta.y;
+  }
   let boundary=translating_contact(a);
   if boundary.handled!=0u {
    a=boundary.particle;frame[id.x].reserved=2u;

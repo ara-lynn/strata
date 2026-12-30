@@ -40,6 +40,9 @@ impl Default for Effects {
     }
 }
 impl Effects {
+    pub fn motion_wind(&self) -> crate::engine::air_wake::Profile {
+        self.presets.data().motion_wind
+    }
     pub fn motion_air(&self) -> &crate::engine::refraction::Profile {
         &self.presets.data().motion_air
     }

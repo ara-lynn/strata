@@ -1,0 +1,13 @@
+{
+  "min_speed": 120.0,
+  "velocity_scale": 0.65,
+  "max_velocity": 220.0,
+  "radius_padding": 14.0,
+  "radius_scale": 0.8,
+  "wake_seconds": 0.12,
+  "max_length": 96.0,
+  "min_size": 4.0,
+  "canopy_response": 0.035,
+  "entrain_acceleration": 900.0,
+  "entrain_budget": 8
+}

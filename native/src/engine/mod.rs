@@ -12,6 +12,7 @@ pub mod drive;
 
 pub mod liquid_contact;
 
+pub mod air_wake;
 pub mod chain;
 pub mod chain_rest;
 pub(crate) mod field_index;
