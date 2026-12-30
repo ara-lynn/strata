@@ -26,6 +26,7 @@ struct Params {
     enemy_info: [f32; 4],
     enemies: [RenderParticle; 128],
     far_tags: [[i32; 4]; 64],
+    enemy_velocity: [[f32; 4]; 128],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1170,6 +1171,7 @@ impl Renderer {
             .write_buffer(&self.post_params, 0, bytemuck::cast_slice(&post));
         let mut enemy_upload = [RenderParticle::zeroed(); 128];
         let mut enemy_count = 0;
+        let mut enemy_velocity = [[0.0; 4]; 128];
         for (index, enemy) in sim
             .enemies
             .entities
@@ -1192,6 +1194,7 @@ impl Renderer {
                     enemy.opacity(),
                 ],
             };
+            enemy_velocity[index] = [enemy.velocity[0], enemy.velocity[1], 0.0, 0.0];
             enemy_count = index + 1;
         }
 
@@ -1203,6 +1206,7 @@ impl Renderer {
                 0.0,
             ],
             enemies: enemy_upload,
+            enemy_velocity,
             fx: [
                 f32::from(u8::from(!self.disable_motion_blur && !self.editor_light)),
                 self.bodies
@@ -1289,13 +1293,26 @@ impl Renderer {
         self.visible.clear();
         self.visible
             .extend(sim.vegetation.pixels(camera, &sim.world));
-        sim.weather.write_pixels(camera, &mut self.visible);
-        sim.snow.pixels(&sim.physics, camera, &mut self.visible);
+
+        self.particle_upload.clear();
+        self.particle_upload.extend(
+            self.visible
+                .drain(..)
+                .map(|data| RenderParticle::new(data, [0.0; 2])),
+        );
+        sim.weather.write_motion_pixels(camera, |data, velocity| {
+            self.particle_upload
+                .push(RenderParticle::new(data, velocity))
+        });
+        sim.snow
+            .motion_pixels(&sim.physics, camera, |data, velocity| {
+                self.particle_upload
+                    .push(RenderParticle::new(data, velocity))
+            });
         sim.snow
             .player_pixels(&sim.player, camera, &mut self.visible);
         self.visible
             .extend(sim.grass.render_pixels(&sim.world, &sim.physics, camera));
-        self.particle_upload.clear();
         self.particle_upload.extend(
             self.visible
                 .drain(..)

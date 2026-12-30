@@ -68,6 +68,7 @@ struct Held {
     player_joint: ImpulseJointHandle,
     settings: Settings,
     radius: f32,
+    last_target: Option<Vector>,
 }
 impl Physics {
     /// Apply once, after the usual force reset and before the rigid-body solve.
@@ -203,12 +204,13 @@ impl Physics {
                         player_joint,
                         settings,
                         radius,
+                        last_target: None,
                     });
                     self.scene.bodies[body].wake_up(true);
                 }
             }
         }
-        if let Some(g) = self.gravity_gun.held.as_ref() {
+        if let Some(g) = self.gravity_gun.held.as_mut() {
             let b = &self.scene.bodies[g.body];
             let q = b.center_of_mass() * PX;
             let distance = (q - Vector::from(source)).length();
@@ -224,7 +226,13 @@ impl Physics {
             let target = crate::raycast::trace(source, [end.x, end.y], |c| world.solid(c[0], c[1]))
                 .map_or(end, |h| Vector::from(h.point) - dir * (g.radius + 1.0));
             let error = target - q;
-            let v = b.linvel() * PX;
+            let target_velocity = g.last_target.map_or(Vector::ZERO, |last| {
+                let v = (target - last) / dt;
+                v * ((g.settings.max_acceleration / g.settings.damping) / v.length().max(0.001))
+                    .min(1.0)
+            });
+            g.last_target = Some(target);
+            let v = b.linvel() * PX - target_velocity;
             let a = crate::engine::tractor::acceleration(
                 [error.x, error.y],
                 [v.x, v.y],

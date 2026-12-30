@@ -319,13 +319,16 @@ impl Weather {
         out
     }
     pub fn write_pixels(&self, camera: [f32; 2], out: &mut Vec<[f32; 4]>) {
+        self.write_motion_pixels(camera, |data, _| out.push(data));
+    }
+    pub fn write_motion_pixels(&self, camera: [f32; 2], mut emit: impl FnMut([f32; 4], [f32; 2])) {
         for s in &self.surface.splashes {
             if s.position[0] >= camera[0]
                 && s.position[0] < camera[0] + 400.0
                 && s.position[1] >= camera[1]
                 && s.position[1] < camera[1] + 300.0
             {
-                out.push([s.position[0], s.position[1], 57.0, s.life]);
+                emit([s.position[0], s.position[1], 57.0, s.life], s.velocity);
             }
         }
         for d in &self.drops {
@@ -337,7 +340,7 @@ impl Weather {
                     && y >= camera[1]
                     && y < camera[1] + 300.0
                 {
-                    out.push([x, y, 56.0, 0.0]);
+                    emit([x, y, 56.0, 0.0], [d.vx, d.vy]);
                 }
             }
         }

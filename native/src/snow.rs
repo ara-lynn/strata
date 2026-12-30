@@ -1013,6 +1013,14 @@ impl Snow {
         self.flakes = flakes;
     }
     pub fn pixels(&self, physics: &Physics, camera: [f32; 2], out: &mut Vec<[f32; 4]>) {
+        self.motion_pixels(physics, camera, |data, _| out.push(data));
+    }
+    pub fn motion_pixels(
+        &self,
+        physics: &Physics,
+        camera: [f32; 2],
+        mut emit: impl FnMut([f32; 4], [f32; 2]),
+    ) {
         let visible = |p: [f32; 2]| {
             p[0] >= camera[0]
                 && p[0] < camera[0] + 400.0
@@ -1021,9 +1029,9 @@ impl Snow {
         };
         for f in &self.flakes {
             if visible([f.x, f.y]) {
-                out.push([f.x, f.y, SNOW as f32, 0.0]);
+                emit([f.x, f.y, SNOW as f32, 0.0], [f.vx, f.vy]);
                 if f.seed % 3 == 0 {
-                    out.push([f.x + 1.0, f.y, SNOW as f32, 0.0]);
+                    emit([f.x + 1.0, f.y, SNOW as f32, 0.0], [f.vx, f.vy]);
                 }
             }
         }
@@ -1035,7 +1043,7 @@ impl Snow {
                 if let Some(points) = c.pixels(physics) {
                     for p in points.into_iter().take(c.units as usize) {
                         if visible(p) {
-                            out.push([p[0], p[1], SNOW as f32, c.id as f32]);
+                            emit([p[0], p[1], SNOW as f32, c.id as f32], [0.0; 2]);
                         }
                     }
                 }

@@ -13,6 +13,7 @@ struct Params {
     enemy_info:vec4<f32>,
     enemies:array<Grain,128>,
     far_tags:array<vec4<i32>,64>,
+    enemy_velocity:array<vec4<f32>,128>,
 };
 @group(0) @binding(12) var<storage,read> actor_atlas:array<u32>;
 struct PointLight {position:vec4<f32>,color:vec4<f32>,glow:vec4<f32>};
@@ -604,6 +605,7 @@ if !tile_reference{break;}}}
     // before foreground bodies, building facades and atmospheric fire.
     for(var n=0u;n<u32(p.enemy_info.x);n++) {
         let e=p.enemies[n];let kind=min(7u,u32(e.data.z));
+        color=sprite_trail(world,e.data.xy,p.enemy_velocity[n].xy,kind+1u,u32(e.data.w)&31u,(u32(e.data.w)&32u)!=0u,e.motion.w,color);
         let sprite_layout=catalog_actor_geometry[kind+1u];let size=vec2<i32>(sprite_layout.xy);
         var q=vec2<i32>(world-floor(e.data.xy))+vec2<i32>(catalog_actor_body[kind+1u].zw);
         if any(q<vec2<i32>(0))||any(q>=size){continue;}
@@ -618,6 +620,7 @@ if !tile_reference{break;}}}
         color=mix(color,tint*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),alpha);
         emission*=1.0-alpha;blocked=blocked||alpha>0.5;
     }
+    color=sprite_trail(world,p.player.xy,p.motion.xy,0u,u32(p.actor.x),p.actor.w<0.0,1.0,color);
     let guide=catalog_actor_geometry[0];
     let actor_pixel=vec2<i32>(world-floor(p.player.xy)+catalog_actor_body[0].zw);
     if all(actor_pixel>=vec2<i32>(0))&&all(actor_pixel<vec2<i32>(guide.xy)){
@@ -725,8 +728,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
         if aquatic_visibility<=0.0 {return ParticleOut(vec4<f32>(-4,-4,0,1),vec3<f32>(0),vec2<f32>(0),255u,vec4<f32>(0,0,0,-1),vec2<f32>(0),vec2<f32>(0),0.0,vec2<f32>(1),0.0);}
     }
     let is_insect=grains[ii].data.z>=58.0&&grains[ii].data.z<=61.0;let is_leaf=u32(grains[ii].data.z)==14u;let is_bubble=grains[ii].data.z>=53.0&&grains[ii].data.z<=55.0;
-    let velocity=grains[ii].motion.xy;let speed=length(velocity);var trail=vec2<f32>(0);
-    if p.fx.x>0.5&&speed>90.0 {trail=velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);}
+    let trail=motion_vector(grains[ii].motion.xy);
     var size=select(select(vec2<f32>(1),vec2<f32>(3),is_leaf||is_insect),vec2<f32>(clamp(grains[ii].motion.z,1.0,3.0)),is_bubble);
     if is_insect&&u32(grains[ii].data.z)%2u==0u {size=vec2<f32>(2);}
     if algae {size=vec2<f32>(ALGAE_WIDTH,ALGAE_MIN_HEIGHT+floor(hash(plant_root+vec2<i32>(37,17))*ALGAE_HEIGHT_COUNT));}
@@ -788,6 +790,43 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
 }
 // Actor-plane particles are hidden by actual opaque texels, not by the
 // rectangular bounds of a foreground canopy. Reuse the existing screen bins.
+fn motion_vector(velocity:vec2<f32>)->vec2<f32> {
+    let speed=length(velocity);
+    if p.fx.x<0.5||speed<=90.0{return vec2<f32>(0);}
+    return velocity*min(0.028,14.0/max(0.001,speed))*smoothstep(90.0,260.0,speed);
+}
+fn sprite_texel(world:vec2<f32>,origin:vec2<f32>,kind:u32,frame:u32,mirror:bool)->u32 {
+    let geometry=catalog_actor_geometry[kind];let size=vec2<i32>(geometry.xy);
+    var q=vec2<i32>(world-floor(origin))+vec2<i32>(catalog_actor_body[kind].zw);
+    if any(q<vec2<i32>(0))||any(q>=size)||frame>=geometry.z{return 0u;}
+    if kind==0u {
+        let row=select(0u,1u,mirror);
+        return actor_atlas[(u32(q.y)+row*geometry.y)*u32(p.actor.y)+frame*geometry.x+u32(q.x)];
+    }
+    if mirror{q.x=size.x-1-q.x;}
+    return actor_atlas[geometry.w+frame*u32(size.x*size.y)+u32(q.y*size.x+q.x)];
+}
+fn sprite_trail(world:vec2<f32>,origin:vec2<f32>,velocity:vec2<f32>,kind:u32,frame:u32,mirror:bool,opacity:f32,base:vec3<f32>)->vec3<f32> {
+    let trail=motion_vector(velocity);
+    if dot(trail,trail)<0.001||opacity<=0.0{return base;}
+    let size=vec2<f32>(catalog_actor_geometry[kind].xy);
+    let local=world-floor(origin)+catalog_actor_body[kind].zw;
+    if any(local<min(vec2<f32>(0),-trail)-vec2<f32>(1))||any(local>size+max(vec2<f32>(0),-trail)+vec2<f32>(1)){return base;}
+    if terrain_material(vec2<i32>(world))!=0u{return base;}
+    var sum=vec3<f32>(0);var weight=0.0;
+    for(var n=1;n<=5;n++) {
+        let t=f32(n)/5.0;
+        let rgba=sprite_texel(world,origin-trail*t,kind,frame,mirror);
+        let alpha=f32(rgba>>24u)/255.0;
+        if alpha>0.0 {
+            let w=(1.0-t*0.7)*alpha/5.0;
+            sum+=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0*w;
+            weight+=w;
+        }
+    }
+    if weight<=0.0{return base;}
+    return mix(base,sum/weight*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15)),weight*0.5*opacity);
+}
 fn body_trail(b:Rigid,world:vec2<f32>,ip:vec2<i32>,base:vec3<f32>)->vec3<f32>{
     let speed=length(b.motion.xy)+abs(b.motion.z)*length(b.shape.xy)*0.5;
     if b.motion.w<=0.0||speed<=90.0||terrain_material(ip)!=0u||rigid_visible(b,world+vec2<f32>(0.5)){return base;}

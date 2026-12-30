@@ -52,7 +52,12 @@ fn aimed_object_is_attracted_held_and_thrown_only_on_release() {
     update(&mut p, &w, [230.0, 108.0], false);
     assert!(p.gravity_gun_info().is_none());
     assert_eq!(p.scene.impulse_joints.len(), joints);
-    assert!((p.scene.bodies[h].linvel().x * PX - Settings::default().throw_speed).abs() < 0.01);
+    assert!(
+        (p.scene.bodies[h].linvel().x * PX
+            - strata_native::game_data::live().gravity_gun.throw_speed)
+            .abs()
+            < 0.01
+    );
     let v = p.scene.bodies[h].linvel();
     update(&mut p, &w, [0.0, 108.0], false);
     assert_eq!(p.scene.bodies[h].linvel(), v);
@@ -226,4 +231,135 @@ fn simulation_input_drives_the_tool_without_spawning_projectiles() {
     assert!(s.physics.gravity_gun_info().is_none());
     let b = &s.physics.scene.bodies[s.physics.props.iter().find(|p| p.id == id).unwrap().handle];
     assert!(b.linvel().x * PX > 300.0);
+}
+
+#[test]
+fn integrated_hold_and_cancel_restore_normal_free_fall() {
+    use strata_native::{physics::PhysicsStep, simulation::Player};
+    let (mut p, w) = scene();
+    let id = p.spawn(BodyKind::Crate, 210.0, 108.0).unwrap();
+    let h = p.props[0].handle;
+    let mut player = Player {
+        x: 100.0,
+        y: 100.0,
+        vx: 0.0,
+        vy: 0.0,
+        grounded: false,
+    };
+    p.scene.bodies[p.player].set_enabled(true);
+    // Keep the character fixed while the full Physics::step handles the prop.
+    p.scene.bodies[p.player].set_body_type(RigidBodyType::Fixed, true);
+    for tick in 1..=240 {
+        update(&mut p, &w, [210.0, 108.0], true);
+        p.step(
+            &w,
+            &mut player,
+            PhysicsStep {
+                camera: [0.0; 2],
+                direction: 0.0,
+                jump: false,
+                free_camera: false,
+                tick,
+                dt: DT,
+            },
+        );
+    }
+    let pos = p.gravity_gun_info().unwrap().1;
+    eprintln!(
+        "integrated hold {pos:?}, velocity {:?}, force {:?}",
+        p.scene.bodies[h].linvel() * PX,
+        p.scene.bodies[h].user_force()
+    );
+    assert!((pos[1] - 108.0).abs() < 2.0);
+    p.update_gravity_gun([100.0, 108.0], [210.0, 108.0], false, false, &w, DT);
+    for tick in 241..=252 {
+        p.step(
+            &w,
+            &mut player,
+            PhysicsStep {
+                camera: [0.0; 2],
+                direction: 0.0,
+                jump: false,
+                free_camera: false,
+                tick,
+                dt: DT,
+            },
+        );
+    }
+    eprintln!("drop vy {}", p.scene.bodies[h].linvel().y * PX);
+    assert!(
+        p.scene.bodies[h].linvel().y * PX > 220.0,
+        "gravity was not restored"
+    );
+    assert_eq!(p.scene.bodies[h].gravity_scale(), 1.0);
+    assert_eq!(p.scene.bodies[h].user_force(), Vector::ZERO);
+    assert!(p.props.iter().any(|p| p.id == id));
+    let q = p.scene.bodies[h].center_of_mass() * PX;
+    p.update_gravity_gun([100.0, 108.0], [q.x, q.y], true, true, &w, DT);
+    for tick in 253..=373 {
+        update(&mut p, &w, [210.0, 108.0], true);
+        p.step(
+            &w,
+            &mut player,
+            PhysicsStep {
+                camera: [0.0; 2],
+                direction: 0.0,
+                jump: false,
+                free_camera: false,
+                tick,
+                dt: DT,
+            },
+        );
+    }
+    let before = p.scene.bodies[h].center_of_mass() * PX;
+    update(&mut p, &w, [210.0, 108.0], false);
+    for tick in 374..=385 {
+        p.step(
+            &w,
+            &mut player,
+            PhysicsStep {
+                camera: [0.0; 2],
+                direction: 0.0,
+                jump: false,
+                free_camera: false,
+                tick,
+                dt: DT,
+            },
+        );
+    }
+    let after = p.scene.bodies[h].center_of_mass() * PX;
+    assert!(
+        after.x - before.x > 150.0,
+        "throw too slow: {}",
+        after.x - before.x
+    );
+    assert!(p.scene.bodies[h].linvel().x * PX > 800.0);
+    assert!(p.scene.bodies[h].linvel().y * PX > 220.0);
+    assert_eq!(p.scene.bodies[h].user_force(), Vector::ZERO);
+}
+#[test]
+fn held_item_tracks_a_moving_source_without_gravity_lag() {
+    let (mut p, w) = scene();
+    p.spawn(BodyKind::Crate, 210.0, 170.0).unwrap();
+    for _ in 0..180 {
+        p.update_gravity_gun([100.0, 170.0], [210.0, 170.0], true, true, &w, DT);
+        step(&mut p);
+    }
+    let radius = 16.0_f32.hypot(16.0) * 0.5;
+    for tick in 1..=90 {
+        let source = [
+            100.0 + tick as f32 * 76.0 * DT,
+            170.0 - tick as f32 * 60.0 * DT,
+        ];
+        p.update_gravity_gun(source, [source[0] + 110.0, source[1]], true, true, &w, DT);
+        step(&mut p);
+        if tick > 60 {
+            let q = p.gravity_gun_info().unwrap().1;
+            assert!(
+                (q[0] - source[0] - 36.0 - radius).abs() < 3.0,
+                "{q:?} {source:?}"
+            );
+            assert!((q[1] - source[1]).abs() < 3.0, "{q:?} {source:?}");
+        }
+    }
 }

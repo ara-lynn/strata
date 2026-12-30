@@ -152,6 +152,35 @@ pub fn run() -> Result<()> {
     ensure!(on == off, "stationary particle changed");
     println!("PASS motion particles: diagonal directional stretch · stationary exact");
     gpu.reset_world(0);
+    let mut actor = scene();
+    actor.teleport(180.0, 1150.0);
+    let (on, off) = pair(&mut gpu, &mut actor, true)?;
+    ensure!(on == off, "stationary player changed");
+    actor.player.vx = 650.0;
+    let (on, off) = pair(&mut gpu, &mut actor, true)?;
+    ensure!(
+        different(&on, &off, [158, 120, 176, 154]) > 0,
+        "player has no motion blur"
+    );
+    actor.player.vx = 0.0;
+    let enemy = actor.enemies.spawn([245.0, 1150.0]).unwrap();
+    let e = actor
+        .enemies
+        .entities
+        .iter_mut()
+        .find(|e| e.id == enemy)
+        .unwrap();
+    e.velocity = [-650.0, 0.0];
+    let (on, off) = pair(&mut gpu, &mut actor, true)?;
+    ensure!(
+        different(&on, &off, [252, 120, 275, 156]) > 0,
+        "enemy has no motion blur"
+    );
+    actor.enemies.entities[0].velocity = [0.0; 2];
+    let (on, off) = pair(&mut gpu, &mut actor, true)?;
+    ensure!(on == off, "stationary actors changed");
+    println!("PASS motion actors: player and enemy velocity trails · stationary exact");
+    gpu.reset_world(0);
     let mut s = scene();
     for y in 1070..1250 {
         for x in 100..300 {
