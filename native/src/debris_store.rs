@@ -134,7 +134,7 @@ impl Physics {
     /// Return slots by baking resting rock into chunk cells. Under pressure only,
     /// older moving fragments may become loose gravel; intact rocks are excluded.
     pub fn compact_rocks(&mut self, world: &mut World, reserve: usize, pressure: bool) -> usize {
-        let held = self.grab_info().map(|g| g.0);
+        let held = self.held_prop_id();
         let mut freed = 0;
         let mut i = 0;
         while i < self.props.len() && freed < 8 {

@@ -120,6 +120,8 @@ pub struct WeaponDef {
 #[serde(deny_unknown_fields)]
 struct Weapons {
     #[serde(default)]
+    gravity_gun: crate::gravity_gun::Settings,
+    #[serde(default)]
     blast_impulse: crate::weapon_data::BlastImpulseProfile,
     version: u32,
     weapons: Vec<WeaponDef>,
@@ -231,6 +233,7 @@ pub struct WorldDef {
 }
 #[derive(PartialEq)]
 pub struct LiveData {
+    pub gravity_gun: crate::gravity_gun::Settings,
     pub blast_impulse: crate::weapon_data::CompiledBlastImpulse,
     pub effects: crate::effect_data::CompiledEffects,
     pub atlases: Vec<Vec<u32>>,
@@ -443,6 +446,24 @@ impl GamePack {
         }
         let mut weapons: Weapons =
             serde_json::from_slice(&read(root, &manifest.weapons, &mut watch_paths)?)?;
+        // Old eight-weapon packs gain the new optional tool from bundled game data.
+        if weapons.weapons.len() == 8
+            && !weapons
+                .weapons
+                .iter()
+                .any(|w| w.id == crate::weapons::Weapon::GravityGun)
+        {
+            let defaults: Weapons =
+                serde_json::from_slice(include_bytes!("../../games/strata/weapons.json"))?;
+            weapons.weapons.push(
+                defaults
+                    .weapons
+                    .into_iter()
+                    .find(|w| w.id == crate::weapons::Weapon::GravityGun)
+                    .unwrap(),
+            );
+        }
+        ensure!(weapons.gravity_gun.valid(), "invalid gravity gun settings");
         ensure!(
             weapons.version == 1 && weapons.weapons.len() == crate::weapons::Weapon::ALL.len(),
             "invalid weapon library"
@@ -549,6 +570,7 @@ impl GamePack {
             watch_paths,
             frozen,
             live: Arc::new(LiveData {
+                gravity_gun: weapons.gravity_gun,
                 blast_impulse,
                 effects,
                 atlases,

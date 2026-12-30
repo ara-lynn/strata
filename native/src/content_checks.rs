@@ -24,6 +24,7 @@ pub fn run() -> Result<()> {
     let mut weapons = old.weapons.clone();
     weapons[0].cooldown = 0.42;
     let next = Arc::new(LiveData {
+        gravity_gun: old.gravity_gun,
         blast_impulse: strata_native::weapon_data::BlastImpulseProfile {
             reference_radius: 16.0,
             scale_range: [1.0, 3.0],

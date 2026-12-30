@@ -1,0 +1,8 @@
+{
+  "min_speed": 80.0,
+  "damage_per_energy": 0.025,
+  "max_damage": 120.0,
+  "push_scale": 0.8,
+  "max_push": 230.0,
+  "cooldown_ticks": 18
+}

@@ -8,9 +8,10 @@ pub enum Weapon {
     Pickaxe,
     Dynamite,
     Freezer,
+    GravityGun,
 }
 impl Weapon {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Launcher,
         Self::Grenade,
         Self::MachineGun,
@@ -19,6 +20,7 @@ impl Weapon {
         Self::Pickaxe,
         Self::Dynamite,
         Self::Freezer,
+        Self::GravityGun,
     ];
     pub fn name(self) -> String {
         crate::game_data::live().weapons[self as usize].name.clone()

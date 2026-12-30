@@ -106,6 +106,7 @@ fn loaded_curve_reaches_grains_bodies_and_queued_gpu_impulses() {
         .compile()
         .unwrap();
         game_data::install_live(std::sync::Arc::new(LiveData {
+            gravity_gun: old.gravity_gun,
             blast_impulse: replacement,
             effects: old.effects,
             atlases: old.atlases.clone(),

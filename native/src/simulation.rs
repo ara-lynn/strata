@@ -170,6 +170,7 @@ impl Simulation {
         self.cooldown = weapon.cooldown();
         self.tool_animation = 0.2;
         match weapon {
+            Weapon::GravityGun => {}
             Weapon::Freezer => self.thermal.emit(muzzle, dir),
             Weapon::Flamethrower => {
                 self.fire.jet(
@@ -1062,6 +1063,18 @@ impl Simulation {
             .swim(self.fire.player_water, input.jump, input.down);
         self.physics
             .update_drag([self.player.x, self.player.y], input.grab, &self.world, dt);
+        self.physics.update_gravity_gun(
+            [self.player.x, self.player.y + 8.0],
+            aim,
+            self.weapon == Weapon::GravityGun
+                && !self.free_camera
+                && !input.flame
+                && !input.grab
+                && self.physics.grab_info().is_none(),
+            input.fire,
+            &self.world,
+            dt,
+        );
         self.enemies
             .populate(&self.world, &self.physics, self.camera);
         self.snow.sync_physics(&mut self.physics);
@@ -1138,6 +1151,7 @@ impl Simulation {
         self.cooldown = (self.cooldown - dt).max(0.0);
         if self.physics.grab_info().is_none()
             && !input.grab
+            && (self.weapon != Weapon::GravityGun || input.flame)
             && (input.fire || input.flame)
             && self.cooldown == 0.0
         {

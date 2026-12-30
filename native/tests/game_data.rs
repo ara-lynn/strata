@@ -641,3 +641,36 @@ fn leaf_water_recipe_is_frozen_validated_and_not_partially_hot_applied() {
     watcher.request();
     assert!(matches!(wait(&watcher), Event::Failed(_)));
 }
+
+#[test]
+fn gravity_gun_is_live_validated_and_optional_in_old_eight_weapon_packs() {
+    use strata_native::weapons::Weapon;
+    let dir = fixture();
+    let base = GamePack::load(Some(dir.path()), None).unwrap();
+    let watcher = Watcher::for_pack(&base);
+    edit(dir.path(), "weapons.json", |v| {
+        v["gravity_gun"]["throw_speed"] = 420.into();
+    });
+    watcher.request();
+    match wait(&watcher) {
+        Event::Ready(data) => assert_eq!(data.gravity_gun.throw_speed, 420.0),
+        _ => panic!("live gun recipe"),
+    }
+    assert!(base.live_compatible(&GamePack::load(Some(dir.path()), None).unwrap()));
+    edit(dir.path(), "weapons.json", |v| {
+        v["gravity_gun"]["range"] = (-1).into();
+    });
+    watcher.request();
+    assert!(matches!(wait(&watcher), Event::Failed(_)));
+    edit(dir.path(), "weapons.json", |v| {
+        v.as_object_mut().unwrap().remove("gravity_gun");
+        v["weapons"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|w| w["id"] != "GravityGun");
+    });
+    let legacy = GamePack::load(Some(dir.path()), None).unwrap();
+    assert_eq!(legacy.live.weapons.len(), Weapon::ALL.len());
+    assert_eq!(legacy.live.weapons[8].id, Weapon::GravityGun);
+    assert_eq!(legacy.live.gravity_gun, Default::default());
+}

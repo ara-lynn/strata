@@ -519,6 +519,7 @@ impl ApplicationHandler for App {
                         KeyCode::F5 if down => self.sim.weapon = Weapon::Shovel,
                         KeyCode::F6 if down => self.sim.weapon = Weapon::Pickaxe,
                         KeyCode::F7 if down => self.sim.weapon = Weapon::Dynamite,
+                        KeyCode::KeyT if down => self.sim.weapon = Weapon::GravityGun,
                         KeyCode::F8 if down => self.sim.weapon = Weapon::Freezer,
                         KeyCode::F9 if down && !event.repeat => {
                             self.status = match strata_native::thermal::visit_lake(&mut self.sim) {

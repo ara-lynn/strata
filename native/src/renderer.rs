@@ -1229,7 +1229,13 @@ impl Renderer {
             grab: sim
                 .physics
                 .grab_info()
-                .map_or([0.0; 4], |(id, q)| [q[0], q[1], 1.0, id as f32]),
+                .map(|(id, q)| [q[0], q[1], 1.0, id as f32])
+                .or_else(|| {
+                    sim.physics
+                        .gravity_gun_info()
+                        .map(|(id, q)| [q[0], q[1], 2.0, id as f32])
+                })
+                .unwrap_or([0.0; 4]),
             camera: [camera[0], camera[1], 400.0, 300.0],
             actor: [
                 self.actor_animation.frame(&sim.player, sim.tool_animation) as f32,

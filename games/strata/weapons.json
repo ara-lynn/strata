@@ -64,6 +64,14 @@
       "blast_radius": 0,
       "projectile_speed": 190,
       "projectile_lifetime": 0.75
+    },
+    {
+      "id": "GravityGun",
+      "name": "Гравипушка",
+      "cooldown": 0.05,
+      "blast_radius": 0,
+      "projectile_speed": 0,
+      "projectile_lifetime": 0
     }
   ],
   "blast_impulse": {
@@ -72,5 +80,16 @@
       1.0,
       2.0
     ]
+  },
+  "gravity_gun": {
+    "range": 180.0,
+    "hold_distance": 36.0,
+    "max_mass": 1500.0,
+    "max_size": 192.0,
+    "stiffness": 55.0,
+    "damping": 15.0,
+    "max_acceleration": 3800.0,
+    "throw_speed": 360.0,
+    "break_distance": 240.0
   }
 }

@@ -261,6 +261,7 @@ pub struct Physics {
     pub debris_store: crate::debris_store::DebrisStore,
     leaf_event: u32,
     wood_support_checks: std::collections::VecDeque<u32>,
+    pub(crate) gravity_gun: crate::gravity_gun::State,
     pub(crate) drag: crate::drag::DragState,
 }
 pub struct PhysicsStep {
@@ -374,6 +375,9 @@ impl Physics {
             }
             return false;
         };
+        if self.gravity_gun_info().is_some_and(|g| g.0 == id) {
+            self.cancel_gravity_gun();
+        }
         if self.grab_info().is_some_and(|g| g.0 == id) {
             self.release_drag();
         }
@@ -586,7 +590,7 @@ impl Physics {
         self.stream_bodies_inner(Some(world), camera);
     }
     fn stream_bodies_inner(&mut self, world: Option<&World>, camera: [f32; 2]) {
-        let held = self.grab_info().map(|g| g.0);
+        let held = self.held_prop_id();
         let ids: Vec<_> = self
             .props
             .iter()
@@ -943,6 +947,9 @@ impl Physics {
         }
     }
     pub fn configure_behavior(&mut self, id: u32, physics_enabled: bool, destructible: bool) {
+        if self.gravity_gun_info().is_some_and(|g| g.0 == id) {
+            self.cancel_gravity_gun();
+        }
         if self.grab_info().is_some_and(|g| g.0 == id) {
             self.release_drag();
         }
@@ -2481,6 +2488,7 @@ impl Physics {
             debris_store: Default::default(),
             leaf_event: 0,
             wood_support_checks: Default::default(),
+            gravity_gun: Default::default(),
             drag: Default::default(),
         }
     }
@@ -2624,6 +2632,7 @@ impl Physics {
         self.scene.bodies[self.player].set_linvel(Vector::new(x / PX, y / PX), true);
     }
     pub fn teleport_player(&mut self, x: f32, y: f32) {
+        self.cancel_gravity_gun();
         self.player_water_motion = None;
         self.player_field_drive = Default::default();
         let b = &mut self.scene.bodies[self.player];
@@ -3338,6 +3347,7 @@ impl Physics {
         self.apply_fields();
         self.apply_flows(dt);
         let passage = crate::catalog::get().tree_passage;
+        self.apply_gravity_gun_force();
         self.scene.step_with_events(
             &crate::engine::one_way::OneWayContacts {
                 actors: Group::GROUP_2,

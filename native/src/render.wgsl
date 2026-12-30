@@ -626,9 +626,22 @@ if !tile_reference{break;}}}
       if rgba!=0u{emission=vec3<f32>(0);blocked=true;let body=vec3<f32>(f32((rgba>>16u)&255u),f32((rgba>>8u)&255u),f32(rgba&255u))/255.0;color=body*clamp(lamp(world,false),vec3<f32>(0.4),vec3<f32>(1.15));}
     }
     let hand=p.player.xy+vec2<f32>(0,9);let direction=select(vec2<f32>(sign(p.actor.w),0),normalize(p.aim.xy-hand+vec2<f32>(0.001)),abs(p.actor.w)>1.5);let swing=select(0.0,sin(p.hud.z/0.2*3.14159)*1.2,p.hud.y==4.0||p.hud.y==5.0);let axis=vec2<f32>(direction.x*cos(swing)-direction.y*sin(swing),direction.x*sin(swing)+direction.y*cos(swing));let weapon_delta=world-hand;let along=dot(weapon_delta,axis);let across=dot(weapon_delta,vec2<f32>(-axis.y,axis.x));
-    if p.grab.z<0.5&&along>2.0&&along<13.0&&abs(across)<1.1{color=select(vec3<f32>(0.42,0.46,0.47),vec3<f32>(0.5,0.32,0.14),p.hud.y==4.0||p.hud.y==5.0)*max(vec3<f32>(0.5),lamp(world,false));}
+    if (p.grab.z<0.5||p.grab.z>1.5)&&along>2.0&&along<13.0&&abs(across)<1.1{color=select(vec3<f32>(0.42,0.46,0.47),vec3<f32>(0.5,0.32,0.14),p.hud.y==4.0||p.hud.y==5.0)*max(vec3<f32>(0.5),lamp(world,false));}
     if p.hud.y==7.0&&p.grab.z<0.5&&along>8.0&&along<13.0&&abs(across)<1.2{color=vec3<f32>(0.34,0.80,0.95)*max(vec3<f32>(0.5),lamp(world,false));}
     if p.grab.z<0.5&&(p.hud.y==4.0||p.hud.y==5.0)&&along>11.0&&along<15.0&&abs(across)<select(3.0,5.0,p.hud.y==5.0){color=vec3<f32>(0.62,0.67,0.69)*max(vec3<f32>(0.5),lamp(world,false));}
+    if p.hud.y==8.0 {
+        if along>8.0&&along<16.0&&abs(across)>1.2&&abs(across)<2.8 {
+            color=vec3<f32>(1.0,0.52,0.12);emission=vec3<f32>(0.75,0.24,0.025);emit_radius=2.0;
+        }
+        if p.grab.z>1.5 {
+            let start=hand+direction*14.0;let delta=p.grab.xy-start;
+            let t=clamp(dot(world-start,delta)/max(0.001,dot(delta,delta)),0.0,1.0);
+            let dist=length(world-start-delta*t);
+            if dist<0.85&&t>0.0&&t<1.0 {
+                color=vec3<f32>(1.0,0.66,0.22);emission=vec3<f32>(1.2,0.42,0.04);emit_radius=2.0;
+            }
+        }
+    }
     // Opaque texels: the final matching object is the only visible contributor.
     // Traverse front to back and skip lighting for everything behind it.
     if p.fx.x>0.5&&p.fx.y>0.0 {for(var j=0u;j<tile_count;j++){let b=rigids[body_pixels[tile_start+j]];if b.texture_origin.w>0.5{color=body_trail(b,world,ip,color);}}}

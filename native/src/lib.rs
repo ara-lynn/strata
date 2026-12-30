@@ -148,3 +148,7 @@ pub mod particle_blast_data;
 pub mod particle_flutter_data;
 
 pub mod leaf_water_data;
+
+pub mod gravity_gun;
+
+pub mod prop_impacts;

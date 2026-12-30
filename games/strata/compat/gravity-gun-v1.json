@@ -1,0 +1,11 @@
+{
+  "range": 180.0,
+  "hold_distance": 36.0,
+  "max_mass": 1500.0,
+  "max_size": 192.0,
+  "stiffness": 55.0,
+  "damping": 15.0,
+  "max_acceleration": 3800.0,
+  "throw_speed": 360.0,
+  "break_distance": 240.0
+}

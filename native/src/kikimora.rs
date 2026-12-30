@@ -248,10 +248,10 @@ impl Enemy {
     }
 }
 #[derive(Clone)]
-struct Active {
-    id: u32,
-    body: RigidBodyHandle,
-    corpse: bool,
+pub(crate) struct Active {
+    pub(crate) id: u32,
+    pub(crate) body: RigidBodyHandle,
+    pub(crate) corpse: bool,
     field_step: Option<(f32, f32)>,
 }
 #[derive(Clone, Copy)]
@@ -276,7 +276,9 @@ pub struct Kikimoras {
     pub magpie_generated: BTreeSet<i32>,
     next_id: u32,
     #[serde(skip)]
-    active: Vec<Active>,
+    pub(crate) active: Vec<Active>,
+    #[serde(skip)]
+    pub(crate) prop_impacts: crate::prop_impacts::State,
     #[serde(skip)]
     exposure: std::collections::HashMap<u32, Exposure>,
     #[serde(skip)]
@@ -288,6 +290,7 @@ pub struct Kikimoras {
 }
 impl Kikimoras {
     pub fn clear_runtime(&mut self) {
+        self.prop_impacts = Default::default();
         self.active.clear();
         self.exposure.clear();
         self.probes.clear();
@@ -1228,6 +1231,7 @@ impl Kikimoras {
                 body.apply_impulse(Vector::from(delta) * (body.mass() / PX), true);
             }
         }
+        self.prepare_prop_impacts(physics);
     }
     pub fn emit_effects(
         &mut self,
@@ -1469,7 +1473,7 @@ impl Kikimoras {
                 ]);
             }
         }
-        let _ = tick;
+        self.resolve_prop_impacts(physics, tick);
         damage
     }
 }

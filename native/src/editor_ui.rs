@@ -1199,10 +1199,18 @@ pub fn build(
     );
     if !editor.enabled {
         for (i, weapon) in strata_native::weapons::Weapon::ALL.into_iter().enumerate() {
-            let width = 112.0;
-            let x = (w - 7.0 * (width + 6.0)) * 0.5 + i as f32 * (width + 6.0);
+            let count = strata_native::weapons::Weapon::ALL.len();
+            let columns = ((w - 24.0) / 118.0).floor().max(1.0) as usize;
+            let columns = columns.min(count);
+            let width = ((w - 24.0) / columns as f32 - 6.0).min(112.0);
+            let rows = count.div_ceil(columns);
+            let row = i / columns;
+            let in_row = (count - row * columns).min(columns);
+            let x = (w - in_row as f32 * (width + 6.0) + 6.0) * 0.5
+                + (i % columns) as f32 * (width + 6.0);
+            let y = h - 70.0 - (rows - 1 - row) as f32 * 38.0;
             f.button(
-                Rect::new(x, h - 70.0, width, 32.0),
+                Rect::new(x, y, width, 32.0),
                 &weapon.name(),
                 Action::Weapon(i),
                 sim.weapon == weapon,
