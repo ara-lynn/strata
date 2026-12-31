@@ -13,10 +13,17 @@ use std::collections::HashMap;
 pub enum MapTool {
     Environment,
     Brush,
+    Noise,
     Rectangle,
     Sample,
     Select,
     Place,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BrushShape {
+    Circle,
+    Square,
+    Noise,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TerrainLayer {
@@ -343,7 +350,9 @@ pub struct Editor {
     pub tool: MapTool,
     pub material: u8,
     pub radius: u32,
-    pub square: bool,
+    pub shape: BrushShape,
+    pub noise: crate::engine::brush_noise::NoiseBrush,
+    noise_weights: HashMap<(i32, i32), f32>,
     pub background: bool,
     pub linked_background: bool,
     pub spec: ObjectSpec,
@@ -391,7 +400,9 @@ impl Default for Editor {
             library_page: 0,
             material: 2,
             radius: 10,
-            square: false,
+            shape: BrushShape::Circle,
+            noise: Default::default(),
+            noise_weights: HashMap::new(),
             background: false,
             linked_background: true,
             preview: spec.raster([0, 0]),
@@ -425,6 +436,9 @@ impl Default for Editor {
     }
 }
 impl Editor {
+    pub fn noisy_brush(&self) -> bool {
+        self.tool == MapTool::Brush && self.shape == BrushShape::Noise
+    }
     pub fn unlit_view(&self) -> bool {
         self.enabled && self.paused
     }
@@ -742,6 +756,7 @@ impl Editor {
         self.undo.clear();
         self.redo.clear();
         self.stroke.clear();
+        self.noise_weights.clear();
         self.environment_stroke.clear();
         self.selected = None;
         self.dragging = false;
@@ -906,6 +921,9 @@ impl Editor {
                 after.water = 0.0;
             }
         }
+        self.record_cell(s, x, y, before, after);
+    }
+    fn record_cell(&mut self, s: &mut Simulation, x: i32, y: i32, before: Cell, after: Cell) {
         if before == after {
             return;
         }
@@ -920,12 +938,88 @@ impl Editor {
                 after,
             });
     }
+    fn original_cell(&self, s: &Simulation, p: [i32; 2]) -> Option<Cell> {
+        self.stroke
+            .get(&(p[0], p[1]))
+            .map(|e| e.before.clone())
+            .or_else(|| cell(s, p[0], p[1]))
+    }
+    fn noise_cell(&mut self, s: &mut Simulation, p: [i32; 2], weight: f32) {
+        if self
+            .noise_weights
+            .get(&(p[0], p[1]))
+            .is_some_and(|w| *w >= weight)
+        {
+            return;
+        }
+        self.noise_weights.insert((p[0], p[1]), weight);
+        let delta = self.noise.offset(p, weight);
+        let source = [p[0] + delta[0], p[1] + delta[1]];
+        let Some(original) = self.original_cell(s, source) else {
+            return;
+        };
+        let Some(before) = cell(s, p[0], p[1]) else {
+            return;
+        };
+        let mut after = before.clone();
+        match self.terrain_layer() {
+            TerrainLayer::GroundAndBackground => after = original,
+            TerrainLayer::GroundOnly => {
+                after.mat = original.mat;
+                after.color = original.color;
+                after.water = original.water;
+                if after.mat != before.mat {
+                    after.anchor = if after.back != 0
+                        && after.mat != 0
+                        && crate::catalog::get().material_profile(after.mat).phase
+                            == crate::engine::material::Phase::Solid
+                    {
+                        after.mat
+                    } else {
+                        0
+                    };
+                }
+            }
+            TerrainLayer::BackgroundOnly => {
+                after.back = original.back;
+                if after.back != before.back {
+                    after.anchor = if after.back != 0
+                        && after.mat != 0
+                        && crate::catalog::get().material_profile(after.mat).phase
+                            == crate::engine::material::Phase::Solid
+                    {
+                        after.mat
+                    } else {
+                        0
+                    };
+                }
+            }
+        }
+        self.record_cell(s, p[0], p[1], before, after);
+    }
     fn dab(&mut self, s: &mut Simulation, point: [i32; 2]) {
         let radius = self.radius as i32;
         for y in point[1] - radius..=point[1] + radius {
             for x in point[0] - radius..=point[0] + radius {
-                if self.square || (x - point[0]).pow(2) + (y - point[1]).pow(2) <= radius * radius {
-                    self.paint_cell(s, x, y);
+                if self.shape == BrushShape::Square
+                    || (x - point[0]).pow(2) + (y - point[1]).pow(2) <= radius * radius
+                {
+                    if self.tool == MapTool::Brush && !self.noisy_brush() {
+                        self.paint_cell(s, x, y);
+                        continue;
+                    }
+                    let weight = crate::engine::brush_noise::NoiseBrush::weight(
+                        [x - point[0], y - point[1]],
+                        self.radius,
+                        self.shape == BrushShape::Square,
+                    );
+                    match self.tool {
+                        MapTool::Noise if weight > 0.0 => self.noise_cell(s, [x, y], weight),
+                        MapTool::Noise => {}
+                        MapTool::Brush
+                            if self.noisy_brush() && !self.noise.paints([x, y], weight) => {}
+                        _ => self.paint_cell(s, x, y),
+                    }
                 }
             }
         }
@@ -1110,7 +1204,7 @@ impl Editor {
         if !self.paused || self.waiting {
             return;
         }
-        if self.tool == MapTool::Environment {
+        if matches!(self.tool, MapTool::Environment | MapTool::Noise) || self.noisy_brush() {
             if !Self::valid_position(point) {
                 return;
             }
@@ -1417,6 +1511,22 @@ impl Editor {
     }
     /// Cancel only a live move; it must not consume the previous Undo entry.
     pub fn cancel_move(&mut self, s: &mut Simulation) -> bool {
+        if self.dragging && (self.tool == MapTool::Noise || self.noisy_brush()) {
+            if self.stroke.values().any(|e| cell(s, e.x, e.y).is_none()) {
+                self.message =
+                    "Для отмены вернитесь к изменённому участку: часть чанков выгружена".into();
+                return false;
+            }
+            let edits = self.stroke.drain().map(|(_, e)| e).collect::<Vec<_>>();
+            for edit in edits {
+                self.write(s, edit.x, edit.y, &edit.before);
+            }
+            self.noise_weights.clear();
+            self.dragging = false;
+            self.last = None;
+            self.stroke_start = None;
+            return true;
+        }
         if self.dragging && self.tool == MapTool::Environment {
             for (key, (before, _)) in self.environment_stroke.drain() {
                 s.map_metadata.environment.set(key, before);
@@ -1531,9 +1641,18 @@ impl Editor {
                     root.y = old.y + delta[1] as f32;
                 }
             }
-        } else if self.tool == MapTool::Brush {
+        } else if matches!(self.tool, MapTool::Brush | MapTool::Noise) {
+            if !Self::valid_position(point) {
+                return;
+            }
             let from = self.last.unwrap_or(p);
-            let steps = (p[0] - from[0]).abs().max((p[1] - from[1]).abs()).max(1);
+            let spacing = if self.tool == MapTool::Brush && !self.noisy_brush() {
+                1
+            } else {
+                (self.radius as i32 / 4).max(1)
+            };
+            let steps =
+                ((p[0] - from[0]).abs().max((p[1] - from[1]).abs()) / spacing).clamp(1, 16384);
             for i in 1..=steps {
                 self.dab(
                     s,
@@ -1631,6 +1750,7 @@ impl Editor {
             self.message = format!("Изменено {} клеток", edits.len());
             self.push(Edit::Cells(edits));
         }
+        self.noise_weights.clear();
         self.dragging = false;
         self.pose_dirty = false;
         self.last = None;

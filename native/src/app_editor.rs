@@ -186,12 +186,22 @@ impl App {
                 }
                 if matches!(
                     self.editor.tool,
-                    MapTool::Select | MapTool::Place | MapTool::Sample | MapTool::Environment
+                    MapTool::Select
+                        | MapTool::Place
+                        | MapTool::Sample
+                        | MapTool::Environment
+                        | MapTool::Noise
                 ) {
                     self.editor.tool = MapTool::Brush;
                 }
             }
-            Action::Square(square) => self.editor.square = square,
+            Action::BrushShape(shape) => {
+                self.editor.end(&mut self.sim);
+                self.editor.shape = shape;
+                if shape == strata_native::editor::BrushShape::Noise {
+                    self.editor.tool = MapTool::Brush;
+                }
+            }
             Action::Background(back) => self.editor.background = back,
             Action::Grid => self.editor.grid = !self.editor.grid,
             Action::Snap => self.editor.snap = !self.editor.snap,
@@ -614,7 +624,8 @@ impl App {
         if key == KeyCode::Escape
             && down
             && self.editor.dragging
-            && self.editor.tool == MapTool::Environment
+            && (matches!(self.editor.tool, MapTool::Environment | MapTool::Noise)
+                || self.editor.noisy_brush())
         {
             self.editor.cancel_move(&mut self.sim);
             return true;
@@ -771,6 +782,16 @@ impl App {
             }
             KeyCode::KeyE if down && !repeat && terrain_tools => {
                 self.ui_action(Action::Material(0), None)
+            }
+            KeyCode::KeyN if down && !repeat && terrain_tools => {
+                if self.modifiers.shift_key() {
+                    self.ui_action(
+                        Action::BrushShape(strata_native::editor::BrushShape::Noise),
+                        None,
+                    );
+                } else {
+                    self.ui_action(Action::Tool(MapTool::Noise), None);
+                }
             }
             KeyCode::KeyR if down && !repeat && terrain_tools => {
                 self.ui_action(Action::Tool(MapTool::Rectangle), None)

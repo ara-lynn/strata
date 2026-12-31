@@ -83,3 +83,5 @@ pub mod profile_brush;
 pub mod environment;
 
 pub mod scalar_grid;
+
+pub mod brush_noise;

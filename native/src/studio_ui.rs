@@ -7,7 +7,7 @@ use crate::{
 use egui::{Color32, Panel, Ui};
 use std::path::PathBuf;
 use strata_native::{
-    editor::{Asset, MapTool},
+    editor::{Asset, BrushShape, MapTool},
     editor_assets::{self, MaterialVariant, ObjectAsset},
     kikimora::Kind,
 };
@@ -757,7 +757,7 @@ impl Studio {
                                     && editable
                                     && matches!(
                                         app.editor.tool,
-                                        MapTool::Brush | MapTool::Environment
+                                        MapTool::Brush | MapTool::Noise | MapTool::Environment
                                     )
                                 {
                                     let color = if app.editor.material == 0 {
@@ -767,7 +767,21 @@ impl Studio {
                                     };
                                     let world =
                                         layout.world([p.x, p.y], app.sim.camera).map(f32::floor);
-                                    if app.editor.square && app.editor.tool != MapTool::Environment
+                                    if app.editor.tool == MapTool::Noise || app.editor.noisy_brush() {
+                                        let r = app.editor.radius as i32;
+                                        let step = ((r * 2) / 16).max(1) as usize;
+                                        for dy in (-r..=r).step_by(step) {
+                                            for dx in (-r..=r).step_by(step) {
+                                                let q = [world[0] as i32 + dx, world[1] as i32 + dy];
+                                                let weight = strata_native::engine::brush_noise::NoiseBrush::weight([dx,dy], app.editor.radius, app.editor.shape == BrushShape::Square);
+                                                if weight > 0.0 && app.editor.noise.paints(q, weight) {
+                                                    let a = layout.point(q.map(|v| v as f32), app.sim.camera);
+                                                    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(a[0],a[1]), egui::vec2(layout.scale,layout.scale)),0,color.gamma_multiply(0.45));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if app.editor.shape == BrushShape::Square && app.editor.tool != MapTool::Environment
                                     {
                                         let r = app.editor.radius as f32;
                                         let lo = layout
@@ -952,6 +966,7 @@ impl Studio {
             Mode::Terrain => {
                 for (tool, label) in [
                     (MapTool::Brush, "Кисть · B"),
+                    (MapTool::Noise, "Шум границ · N"),
                     (MapTool::Rectangle, "Область · R"),
                     (MapTool::Sample, "Пипетка · I"),
                     (MapTool::Environment, "Окружение · O"),
@@ -966,6 +981,10 @@ impl Studio {
                 ui.separator();
                 if app.editor.tool == MapTool::Environment {
                     crate::studio_environment::tools(ui, app);
+                    return;
+                }
+                if app.editor.tool == MapTool::Noise {
+                    ui.label("Перемешивает существующие материалы и пустоту у границ. Выбор материала не нужен.");
                     return;
                 }
                 ui.strong(format!(
@@ -1280,7 +1299,43 @@ impl Studio {
                 }
                 ui.label("Радиус кисти");
                 ui.add(egui::Slider::new(&mut app.editor.radius, 1..=48).suffix(" px"));
-                ui.checkbox(&mut app.editor.square, "Квадратная кисть");
+                ui.label("Форма кисти");
+                let mut shape = app.editor.shape;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut shape, BrushShape::Circle, "Круглая");
+                    ui.selectable_value(&mut shape, BrushShape::Square, "Квадратная");
+                    ui.selectable_value(&mut shape, BrushShape::Noise, "Шумовая");
+                });
+                if shape != app.editor.shape {
+                    actions.push(Action::BrushShape(shape));
+                }
+                if app.editor.tool == MapTool::Noise || app.editor.noisy_brush() {
+                    ui.add(
+                        egui::Slider::new(&mut app.editor.noise.scale, 2.0..=32.0)
+                            .text("Масштаб шума")
+                            .suffix(" px"),
+                    );
+                    if app.editor.tool == MapTool::Noise {
+                        ui.add(
+                            egui::Slider::new(&mut app.editor.noise.strength, 0.0..=12.0)
+                                .text("Сила ряби")
+                                .suffix(" px"),
+                        );
+                        ui.small(
+                            "Искажает только выбранные слои. Центр кисти действует сильнее краёв.",
+                        );
+                    } else {
+                        ui.add(
+                            egui::Slider::new(&mut app.editor.noise.density, 0.05..=1.0)
+                                .text("Заполнение"),
+                        );
+                    }
+                    if ui.button("Другой узор").clicked() {
+                        app.editor.end(&mut app.sim);
+                        app.editor.noise.seed = app.editor.noise.seed.wrapping_add(0x9e3779b9);
+                    }
+                    ui.small("Esc — отменить текущий жест. Cmd/Ctrl+Z — отменить завершённый.");
+                }
                 ui.separator();
                 ui.strong("Что изменяет инструмент");
                 let mut layer = app.editor.terrain_layer();
@@ -1311,7 +1366,9 @@ impl Studio {
                             .material_profile(app.editor.material)
                             .phase
                             == strata_native::engine::material::Phase::Liquid);
-                if liquid {
+                if app.editor.tool == MapTool::Noise {
+                    ui.label("Рябь смещает границы существующего грунта и пустоты, не рисуя выбранный материал.");
+                } else if liquid {
                     ui.label(
                         "Жидкость заменит грунт в области рисования. Задний фон останется прежним.",
                     );
@@ -1325,6 +1382,7 @@ impl Studio {
                 });
                 }
                 if layer == strata_native::editor::TerrainLayer::BackgroundOnly
+                    && app.editor.tool != MapTool::Noise
                     && !erasing
                     && !liquid
                     && strata_native::catalog::get()

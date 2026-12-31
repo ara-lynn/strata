@@ -72,7 +72,13 @@ pub fn run() -> Result<()> {
         let mut studio = app.studio.take().unwrap();
         studio.change_mode(Mode::Scene, &mut app);
         app.studio = Some(studio);
-        for key in [KeyCode::KeyB, KeyCode::KeyE, KeyCode::KeyR, KeyCode::KeyI] {
+        for key in [
+            KeyCode::KeyB,
+            KeyCode::KeyE,
+            KeyCode::KeyR,
+            KeyCode::KeyI,
+            KeyCode::KeyN,
+        ] {
             app.editor_key(key, true, false, None);
             ensure!(
                 app.editor.tool == MapTool::Place,
@@ -87,6 +93,31 @@ pub fn run() -> Result<()> {
         let mut studio = app.studio.take().unwrap();
         studio.change_mode(Mode::Terrain, &mut app);
         app.studio = Some(studio);
+        app.editor_key(KeyCode::KeyN, true, false, None);
+        ensure!(
+            app.editor.tool == MapTool::Noise,
+            "noise boundary shortcut failed"
+        );
+        app.studio_present();
+        let frame = capture::read_frame(app.renderer.as_mut().unwrap(), &mut app.sim, [0.0; 2])?;
+        capture::write_ppm("/tmp/strata-noise-brush-ui.ppm", 1600, 1000, &frame)?;
+        app.modifiers = winit::keyboard::ModifiersState::SHIFT;
+        app.editor_key(KeyCode::KeyN, true, false, None);
+        app.modifiers = winit::keyboard::ModifiersState::empty();
+        ensure!(app.editor.noisy_brush(), "noise paint shortcut failed");
+        app.studio_present();
+        let frame = capture::read_frame(app.renderer.as_mut().unwrap(), &mut app.sim, [0.0; 2])?;
+        capture::write_ppm("/tmp/strata-noise-paint-ui.ppm", 1600, 1000, &frame)?;
+        app.editor_key(KeyCode::KeyE, true, false, None);
+        ensure!(
+            app.editor.noisy_brush() && app.editor.material == 0,
+            "void must retain noise brush shape"
+        );
+        app.editor_key(KeyCode::KeyB, true, false, None);
+        app.ui_action(
+            crate::editor_ui::Action::BrushShape(strata_native::editor::BrushShape::Circle),
+            None,
+        );
         app.sim.camera = [0.0, 1000.0];
         app.sim.world.bootstrap(132, 1140);
         app.editor.material = 16;

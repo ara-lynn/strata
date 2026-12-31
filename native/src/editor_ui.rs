@@ -4,7 +4,7 @@ use ab_glyph::{Font, FontArc, PxScale, ScaleFont, point};
 use bytemuck::{Pod, Zeroable};
 use std::collections::HashMap;
 use strata_native::{
-    editor::{Asset, Editor, MapTool},
+    editor::{Asset, BrushShape, Editor, MapTool},
     fracture::Raster,
     physics::PX,
     simulation::Simulation,
@@ -63,7 +63,7 @@ pub enum Action {
     Tab(u8),
     Material(u8),
     Radius,
-    Square(bool),
+    BrushShape(BrushShape),
     Background(bool),
     Grid,
     Snap,
@@ -441,7 +441,7 @@ pub fn build(
             }
         }
         if vx.contains(mouse) && editor.paused && !editor.waiting {
-            if editor.tool == MapTool::Brush {
+            if matches!(editor.tool, MapTool::Brush | MapTool::Noise) {
                 let r = editor.radius as f32 * layout.scale;
                 f.outline(
                     Rect::new(mouse[0] - r, mouse[1] - r, r * 2.0, r * 2.0),
@@ -450,7 +450,11 @@ pub fn build(
                     } else {
                         ACCENT
                     },
-                    if editor.square { 0.0 } else { r },
+                    if editor.shape == BrushShape::Square {
+                        0.0
+                    } else {
+                        r
+                    },
                 );
             } else if editor.tool == MapTool::Rectangle && editor.dragging {
                 if let Some(p) = editor.stroke_start {
@@ -530,7 +534,8 @@ pub fn build(
         f.text(16.0, 78.0, 12, "ИНСТРУМЕНТЫ", MUTED);
         for (i, (tool, label)) in [
             (MapTool::Brush, "Кисть  B"),
-            (MapTool::Rectangle, "Область  R"),
+            (MapTool::Noise, "Шум  N"),
+            (MapTool::Rectangle, "Обл. R"),
             (MapTool::Select, "Выбор  V"),
         ]
         .into_iter()
@@ -538,9 +543,9 @@ pub fn build(
         {
             f.button(
                 Rect::new(
-                    14.0 + (i % 2) as f32 * 101.0,
-                    103.0 + (i / 2) as f32 * 37.0,
-                    94.0,
+                    14.0 + (i % 3) as f32 * 67.0,
+                    103.0 + (i / 3) as f32 * 37.0,
+                    62.0,
                     31.0,
                 ),
                 label,
@@ -996,7 +1001,11 @@ pub fn build(
                     radius * 2.0,
                 ),
                 material.editor_color,
-                if editor.square { 0.0 } else { radius },
+                if editor.shape == BrushShape::Square {
+                    0.0
+                } else {
+                    radius
+                },
             );
             f.slider(
                 Rect::new(x, 306.0, pw, 40.0),
@@ -1005,22 +1014,24 @@ pub fn build(
                 [1.0, 48.0],
                 Action::Radius,
             );
-            f.button(
-                Rect::new(x, 365.0, (pw - 6.0) * 0.5, 32.0),
-                "Круг",
-                Action::Square(false),
-                !editor.square,
-                true,
-                mouse,
-            );
-            f.button(
-                Rect::new(x + (pw + 6.0) * 0.5, 365.0, (pw - 6.0) * 0.5, 32.0),
-                "Квадрат",
-                Action::Square(true),
-                editor.square,
-                true,
-                mouse,
-            );
+            for (i, (shape, label)) in [
+                (BrushShape::Circle, "Круг"),
+                (BrushShape::Square, "Квадрат"),
+                (BrushShape::Noise, "Шум"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let w = (pw - 12.0) / 3.0;
+                f.button(
+                    Rect::new(x + i as f32 * (w + 6.0), 365.0, w, 32.0),
+                    label,
+                    Action::BrushShape(shape),
+                    editor.shape == shape,
+                    true,
+                    mouse,
+                );
+            }
             f.text(x, 425.0, 12, "СЛОЙ КАРТЫ", MUTED);
             f.button(
                 Rect::new(x, 450.0, pw, 33.0),
