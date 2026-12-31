@@ -1,20 +1,30 @@
 //! STRATA adapter: material IDs address the engine's dense damping cache.
-//! Physical profiles are frozen at startup; no global lookup in a particle loop.
-use crate::engine::particle_motion::{DampingProfile, RateCache};
+//! Profiles use immutable leases; rates refresh between updates, never inside a particle loop.
+use crate::engine::particle_motion::RateCache;
 pub struct ParticleRates {
-    profiles: &'static [DampingProfile; 256],
+    catalog: crate::catalog::CatalogRead,
     cache: RateCache<256>,
+    revision: u64,
 }
 impl ParticleRates {
     pub fn new(dt: f32) -> Self {
-        let profiles = crate::catalog::get().particle_motion_table();
+        let catalog = crate::catalog::get();
+        let cache = RateCache::new(catalog.particle_motion_table(), dt);
         Self {
-            profiles,
-            cache: RateCache::new(profiles, dt),
+            catalog,
+            cache,
+            revision: crate::catalog::revision(),
         }
     }
     pub fn update_dt(&mut self, dt: f32) -> bool {
-        self.cache.update_dt(self.profiles, dt)
+        if self.revision != crate::catalog::revision() {
+            self.catalog = crate::catalog::get();
+            self.cache = RateCache::new(self.catalog.particle_motion_table(), dt);
+            self.revision = crate::catalog::revision();
+            return true;
+        }
+        self.cache
+            .update_dt(self.catalog.particle_motion_table(), dt)
     }
     #[inline]
     pub fn air(&self, mat: u8, particle_drag: f32) -> f32 {

@@ -15,15 +15,14 @@ pub const METAL: u8 = 20;
 pub fn is_liquid(m: u8) -> bool {
     matches!(m, LAVA | ACID)
         || (m >= 64
-            && crate::catalog::get().material_profile(m).phase
-                == crate::engine::material::Phase::Liquid
-            && !crate::catalog::get().is_water(m))
+            && crate::catalog::phase(m) == crate::engine::material::Phase::Liquid
+            && crate::catalog::behavior(m) != 255)
 }
 pub fn solid_material(m: u8) -> bool {
     if m < 64 {
         return m != 0 && m != LAVA && m != ACID;
     }
-    crate::catalog::get().material_profile(m).phase == crate::engine::material::Phase::Solid
+    crate::catalog::phase(m) == crate::engine::material::Phase::Solid
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -478,7 +477,8 @@ impl ReactiveLiquids {
             let mut forced_side = 0;
             let mut forced = false;
             if forcing_enabled {
-                let profile = crate::catalog::get().material_profile(m);
+                let catalog_lease = crate::catalog::get();
+                let profile = catalog_lease.material_profile(m);
                 let rate = profile.flow_response.linear_drag;
                 let acceleration =
                     if field_enabled && physics.fields.may_affect(profile.field_response) {

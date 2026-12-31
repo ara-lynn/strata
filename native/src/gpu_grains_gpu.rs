@@ -28,7 +28,7 @@ pub struct GpuGrains {
     pub backend: GpuParticles,
     pub cells: GpuCellRelease,
     queue: Queue,
-    blast_responses: &'static [f32; 256],
+    blast_responses: [f32; 256],
     wake_drag: [[f32; 4]; 64],
     events: Buffer,
     commands: Buffer,
@@ -148,10 +148,11 @@ impl GpuGrains {
         water: &crate::water::GpuWater,
         tick: u64,
     ) -> Result<Self> {
-        let blast_responses = strata_native::catalog::get().particle_blast_responses();
+        let blast_responses = *strata_native::catalog::get().particle_blast_responses();
         let backend = GpuParticles::new(device, [512, 384], CAPACITY)?;
         let table = std::array::from_fn(|i| {
-            let m = strata_native::catalog::get().material(i as u8);
+            let catalog_lease = strata_native::catalog::get();
+            let m = catalog_lease.material(i as u8);
             let drag = strata_native::catalog::get().particle_motion_table()[i].air_drag;
             let response = blast_responses[i];
             MotionMaterial {
@@ -167,7 +168,8 @@ impl GpuGrains {
         let mut backend = backend;
         backend.configure_pool(queue, [0, 0], 0, &table)?;
         let cell_policies = std::array::from_fn(|i| {
-            let m = strata_native::catalog::get().material(i as u8);
+            let catalog_lease = strata_native::catalog::get();
+            let m = catalog_lease.material(i as u8);
             CellPolicy {
                 enabled: u32::from(
                     strata_native::gpu_cells::supported(i as u8) && m.slump_depth <= 16,
@@ -198,7 +200,8 @@ impl GpuGrains {
         });
         let rates = strata_native::particle_rates::ParticleRates::new(1.0 / 60.0);
         let policies: [SettlingMaterial; 256] = std::array::from_fn(|i| {
-            let m = strata_native::catalog::get().material(i as u8);
+            let catalog_lease = strata_native::catalog::get();
+            let m = catalog_lease.material(i as u8);
             SettlingMaterial {
                 retention: rates.floor(i as u8),
                 depth: u32::from(m.slump_depth),

@@ -161,7 +161,8 @@ impl Weather {
                 d.id = self.surface.serial;
             }
         }
-        let profile = crate::catalog::get().material_profile(255);
+        let catalog_lease = crate::catalog::get();
+        let profile = catalog_lease.material_profile(255);
         let center = [camera[0] + 200.0, camera[1] + 150.0];
         let radial = forces.is_some_and(|f| {
             f.fields

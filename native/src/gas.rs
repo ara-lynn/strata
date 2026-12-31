@@ -434,7 +434,7 @@ impl GpuGas {
         self.flow_history |= wind[2] > 0.0 || wind[3] > 0.0 || radial.is_some() || !air.is_empty();
         self.typed |= sources
             .iter()
-            .any(|s| strata_native::catalog::get().plasma_material(s.flow[2] as u8));
+            .any(|s| strata_native::catalog::plasma_material(s.flow[2] as u8));
         self.next_packed =
             self.packed || self.typed && (tick > self.last_tick || self.next_origin != self.origin);
         self.count = sources.len().min(256) as u32;

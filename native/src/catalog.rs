@@ -1,11 +1,14 @@
-//! Startup-only content loading. Simulation uses dense immutable tables; no JSON in a tick.
+//! Validated content revisions. Simulation uses dense immutable leases; no JSON in a tick.
 use crate::{editor::Asset, physics::BodyKind};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicU16, AtomicU64, Ordering},
+    },
 };
 
 pub const MATERIALS_JSON: &str = include_str!("../../games/strata/catalog/materials.json");
@@ -694,15 +697,9 @@ impl Catalog {
                     .expect("validated asset")
             })
     }
-    /// Shader constants are compiled once, preserving constant-folding in hot pixel code.
+    /// Base constants stay compiled; authored IDs address the live GPU uniform table.
     pub fn shader_constants(&self) -> String {
-        let count = self
-            .materials
-            .iter()
-            .filter(|d| d.id != 255)
-            .map(|d| d.id as usize + 1)
-            .max()
-            .unwrap_or(22);
+        let count = 22;
         let def = |id: u8| {
             if self.contains(id) {
                 self.definition(id)
@@ -781,11 +778,11 @@ impl Catalog {
         let g = water_glow.gpu();
         out.push_str(&format!("const catalog_water_glow=vec4<f32>({:?},{:?},{:?},{:?});\nconst catalog_water_glow_radius:f32={:?};\n",g[0],g[1],g[2],g[3],water_glow.radius));
         out = out.replace(",22>", &format!(",{count}>"));
-        out.push_str(&format!("const catalog_count:u32={count}u;\nconst catalog_base:array<u32,{count}> = array<u32,{count}>("));
+        out.push_str(&format!("const catalog_count:u32=256u;\nconst catalog_base:array<u32,{count}> = array<u32,{count}>("));
         for id in 0..count {
             out.push_str(&format!("{}u,", self.bases[id]));
         }
-        out.push_str(");\nfn catalog_kind(m:u32)->u32 {if m<catalog_count {return catalog_base[m];}return m;}\nfn catalog_known(m:u32)->bool {return m<22u||(m>=64u&&m<catalog_count&&catalog_base[m]!=0u); }\n");
+        out.push_str(");\nfn catalog_kind(m:u32)->u32 {if m<22u {return catalog_base[m];}if m<255u {return u32(material_catalog.entries[m].properties.w);}return m;}\nfn catalog_known(m:u32)->bool {return m<22u||(m>=64u&&m<255u&&catalog_kind(m)!=0u); }\n");
         out.push_str(&format!(
             "const catalog_density:array<f32,{count}> = array<f32,{count}>("
         ));
@@ -797,11 +794,138 @@ impl Catalog {
             "const catalog_water_density:f32={:?};\n",
             self.definition(255).density.max(0.001)
         ));
+        out.push_str("struct LiveMaterial {visual:vec4<f32>,properties:vec4<f32>,glow:vec4<f32>,cut:vec4<f32>,cluster:vec4<f32>};\nstruct LiveCatalog {entries:array<LiveMaterial,256>};\n@group(1) @binding(0) var<uniform> material_catalog:LiveCatalog;\n");
+        for (name, ty, field) in [
+            ("visual", "vec4<f32>", "visual"),
+            ("shadow", "f32", "properties.x"),
+            ("sun_shadow", "f32", "properties.y"),
+            ("glow", "vec4<f32>", "glow"),
+            ("cut_texture", "vec4<f32>", "cut"),
+            ("cut_cluster", "f32", "cluster.x"),
+            ("density", "f32", "properties.z"),
+        ] {
+            out.push_str(&format!("fn catalog_{name}_at(m:u32)->{ty} {{if m<22u {{return catalog_{name}[m];}}return material_catalog.entries[min(m,255u)].{field};}}\n"));
+        }
         out
     }
 }
-pub fn get() -> &'static Catalog {
+/// A lease keeps a catalogue revision alive while a system uses its dense tables.
+/// Before the first edit the original zero-allocation static fast path is retained.
+pub enum CatalogRead {
+    Initial(&'static Catalog),
+    Updated(Arc<Catalog>),
+}
+impl std::ops::Deref for CatalogRead {
+    type Target = Catalog;
+    fn deref(&self) -> &Catalog {
+        match self {
+            Self::Initial(c) => c,
+            Self::Updated(c) => c,
+        }
+    }
+}
+static REVISION: AtomicU64 = AtomicU64::new(0);
+static UPDATED: OnceLock<RwLock<Option<Arc<Catalog>>>> = OnceLock::new();
+thread_local! { static CACHE: std::cell::RefCell<Option<(u64, Arc<Catalog>)>> = const { std::cell::RefCell::new(None) }; }
+pub fn initial() -> &'static Catalog {
     CATALOG.get_or_init(|| Catalog::parse(MATERIALS_JSON, OBJECTS_JSON).expect("embedded catalog"))
+}
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Acquire)
+}
+pub fn get() -> CatalogRead {
+    let revision = revision();
+    if revision == 0 {
+        return CatalogRead::Initial(CATALOG.get_or_init(|| {
+            Catalog::parse(MATERIALS_JSON, OBJECTS_JSON).expect("embedded catalog")
+        }));
+    }
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_none_or(|(r, _)| *r != revision) {
+            let value = UPDATED
+                .get()
+                .unwrap()
+                .read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .clone();
+            *cache = Some((revision, value));
+        }
+        CatalogRead::Updated(cache.as_ref().unwrap().1.clone())
+    })
+}
+pub fn reload_library(root: &Path) -> Result<()> {
+    let next = Catalog::load(&root.join("catalog"))?;
+    let old = get();
+    for d in &old.materials {
+        ensure!(
+            next.contains(d.id)
+                && next.definition(d.id).key == d.key
+                && next.material_profile(d.id).phase == old.material_profile(d.id).phase
+                && next.behavior(d.id) == old.behavior(d.id),
+            "cannot remove or remap a live material"
+        );
+        if d.base.is_none() {
+            ensure!(
+                serde_json::to_value(d)? == serde_json::to_value(next.definition(d.id))?,
+                "saving a variant cannot replace its base material"
+            );
+        }
+    }
+    install(next);
+    Ok(())
+}
+// Small stable classifications are read per terrain pixel. Keep these lookups
+// independent of snapshot leases/refcounts; named properties still use a lease.
+static CLASSIFICATIONS: OnceLock<[AtomicU16; 256]> = OnceLock::new();
+fn classifications() -> &'static [AtomicU16; 256] {
+    CLASSIFICATIONS.get_or_init(|| {
+        let c = initial();
+        std::array::from_fn(|i| {
+            AtomicU16::new(u16::from(c.bases[i]) | ((c.profiles[i].phase as u16) << 8))
+        })
+    })
+}
+#[inline]
+pub fn behavior(id: u8) -> u8 {
+    if id < 64 {
+        id
+    } else {
+        classifications()[id as usize].load(Ordering::Relaxed) as u8
+    }
+}
+#[inline]
+pub fn phase(id: u8) -> crate::engine::material::Phase {
+    use crate::engine::material::Phase;
+    if id < 64 {
+        return match id {
+            0 => Phase::Gas,
+            18 | 19 => Phase::Liquid,
+            _ => Phase::Solid,
+        };
+    }
+    match classifications()[id as usize].load(Ordering::Relaxed) >> 8 {
+        1 => Phase::Liquid,
+        2 => Phase::Gas,
+        3 => Phase::Plasma,
+        _ => Phase::Solid,
+    }
+}
+#[inline]
+pub fn plasma_material(id: u8) -> bool {
+    id >= 96 && phase(id) == crate::engine::material::Phase::Plasma
+}
+pub fn install(updated: Catalog) {
+    for (i, value) in classifications().iter().enumerate() {
+        value.store(
+            u16::from(updated.bases[i]) | ((updated.profiles[i].phase as u16) << 8),
+            Ordering::Relaxed,
+        );
+    }
+    *UPDATED.get_or_init(|| RwLock::new(None)).write().unwrap() = Some(Arc::new(updated));
+    REVISION.fetch_add(1, Ordering::Release);
 }
 /// Explicit startup initialization; failed parsing never replaces a working catalog.
 pub fn initialize(dir: Option<&Path>) -> Result<()> {

@@ -103,7 +103,7 @@ impl Kind {
         self.definition().corpse_half
     }
     pub fn settings(self) -> &'static Settings {
-        let c = crate::catalog::get();
+        let c = crate::catalog::initial();
         match self {
             Self::Leshy => &c.leshy,
             Self::Fox => &c.fox,

@@ -179,7 +179,8 @@ pub fn downhill(
     touched: bool,
     parity: i32,
 ) -> Option<i32> {
-    let material = crate::catalog::get().material(mat);
+    let catalog_lease = crate::catalog::get();
+    let material = catalog_lease.material(mat);
     if !material.loose {
         return None;
     }

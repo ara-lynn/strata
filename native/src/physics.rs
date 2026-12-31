@@ -894,7 +894,8 @@ impl Physics {
             prop.field_composition = Default::default();
             for &mat in &r.cells {
                 if mat != 0 {
-                    let m = crate::catalog::get().material(mat);
+                    let catalog_lease = crate::catalog::get();
+                    let m = catalog_lease.material(mat);
                     prop.field_composition.add_profile(
                         f64::from(m.density),
                         crate::catalog::get().material_profile(mat),
@@ -1164,7 +1165,8 @@ impl Physics {
                     budget -= 1;
                     let leaf_color = r.colors.get(i).copied().unwrap_or(0);
                     let covered = r.cells[i] == 15;
-                    let old = crate::catalog::get().material(r.cells[i]);
+                    let catalog_lease = crate::catalog::get();
+                    let old = catalog_lease.material(r.cells[i]);
                     if let Some(rig) = &mut p.skeleton {
                         rig.material_changed(
                             r.width,
@@ -1179,7 +1181,8 @@ impl Physics {
                     );
                     r.cells[i] = if r.cells[i] == 15 { 8 } else { 0 };
                     if r.cells[i] != 0 {
-                        let new = crate::catalog::get().material(r.cells[i]);
+                        let catalog_lease = crate::catalog::get();
+                        let new = catalog_lease.material(r.cells[i]);
                         p.field_composition.add_profile(
                             f64::from(new.density),
                             crate::catalog::get().material_profile(r.cells[i]),
@@ -1493,7 +1496,8 @@ impl Physics {
                             if let Some(rig) = &mut p.skeleton {
                                 rig.material_changed(r.width, i, 14, 0);
                             }
-                            let m = crate::catalog::get().material(14);
+                            let catalog_lease = crate::catalog::get();
+                            let m = catalog_lease.material(14);
                             p.field_composition.add_profile(
                                 -f64::from(m.density),
                                 crate::catalog::get().material_profile(14),
@@ -2262,8 +2266,10 @@ impl Physics {
             previous = current;
         }
         let mut field_composition = crate::engine::material::ResponseMass::default();
-        let materials = crate::catalog::get().material_table();
-        let profiles = crate::catalog::get().material_profiles();
+        let catalog_lease = crate::catalog::get();
+        let materials = catalog_lease.material_table();
+        let catalog_lease = crate::catalog::get();
+        let profiles = catalog_lease.material_profiles();
         for (x, y, w, h, mat, actor) in rects {
             let m = materials[mat as usize];
             field_composition.add_profile(
@@ -2596,7 +2602,8 @@ impl Physics {
         self.scene.bodies[handle].recompute_mass_properties_from_colliders(&self.scene.colliders);
         let id = self.next_id;
         self.next_id += 1;
-        let m = crate::catalog::get().material_profile(material_id);
+        let catalog_lease = crate::catalog::get();
+        let m = catalog_lease.material_profile(material_id);
         let reference_mass = raster_mass.map_or_else(
             || size[0] * size[1] * crate::catalog::get().material(material_id).density,
             |m| m * PX * PX,

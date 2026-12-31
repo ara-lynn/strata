@@ -16,6 +16,10 @@ pub fn run() -> Result<()> {
         .find(|d| d.base == Some(255))
         .map(|d| d.id)
         .context("a library water material is required")?;
+    let gpu = pollster::block_on(crate::renderer::Renderer::new(None))?;
+    exercise(id, gpu)
+}
+fn exercise(id: u8, mut gpu: crate::renderer::Renderer) -> Result<()> {
     let mut sim = Simulation::new(137);
     sim.world.chunks.clear();
     sim.world.water_thermal.clear();
@@ -60,7 +64,6 @@ pub fn run() -> Result<()> {
             .sum::<u64>()
     };
     let initial = volume(&sim.world);
-    let mut gpu = pollster::block_on(crate::renderer::Renderer::new(None))?;
     for _ in 0..80 {
         sim.tick += 1;
         gpu.prepare_with_environment(&mut sim, [185.0, 160.0], 0.0)?;
@@ -158,6 +161,63 @@ pub fn run() -> Result<()> {
     }
     println!(
         "LIBRARY MATERIAL GPU PASS: water ID {id} and default water coexist · exact volume · GPU transport · chunk seams · checkpoint/picking · independent emission"
+    );
+    Ok(())
+}
+
+/// Introduce materials only after the GPU pipelines already exist.
+pub fn hot() -> Result<()> {
+    use strata_native::editor_assets::{MaterialVariant, read_json};
+    let temp = tempfile::tempdir()?;
+    std::fs::create_dir_all(temp.path().join("catalog"))?;
+    let game = strata_native::game_data::initial();
+    std::fs::write(temp.path().join("catalog/materials.json"), &game.materials)?;
+    std::fs::write(temp.path().join("catalog/objects.json"), &game.objects)?;
+    if let Some(root) = &game.root {
+        for path in strata_native::editor_assets::files(root, "materials") {
+            let destination = temp.path().join("library/materials");
+            std::fs::create_dir_all(&destination)?;
+            std::fs::copy(&path, destination.join(path.file_name().unwrap()))?;
+        }
+    }
+    let before = catalog::get();
+    let source = before.shader_constants();
+    let base = serde_json::to_value(before.definition(255))?;
+    let gpu = pollster::block_on(crate::renderer::Renderer::new(None))?;
+    for (name, id, flame, color) in [
+        ("live_water", 255, false, [180, 30, 210]),
+        ("live_fire_blue", 8, true, [30, 100, 255]),
+        ("live_fire_green", 8, true, [30, 240, 60]),
+    ] {
+        let mut definition = before.definition(id).clone();
+        definition.name = name.into();
+        definition.color = color;
+        definition.glow.intensity = 1.5;
+        definition.glow.color = color;
+        MaterialVariant {
+            version: 1,
+            id: name.into(),
+            runtime_id: None,
+            flame,
+            definition,
+        }
+        .save(temp.path())?;
+    }
+    let water: MaterialVariant = read_json(&temp.path().join("library/materials/live_water.json"))?;
+    let id = water.runtime_id.unwrap();
+    ensure!(!before.contains(id), "material existed before its save");
+    catalog::reload_library(temp.path())?;
+    ensure!(
+        catalog::get().shader_constants() == source,
+        "hot reload changed compiled shader source"
+    );
+    ensure!(
+        serde_json::to_value(catalog::get().definition(255))? == base,
+        "hot reload changed ordinary water"
+    );
+    exercise(id, gpu)?;
+    println!(
+        "HOT MATERIAL GPU PASS: new water/fire IDs introduced after pipeline creation · no renderer restart · original water unchanged"
     );
     Ok(())
 }

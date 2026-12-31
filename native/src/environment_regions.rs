@@ -13,8 +13,5 @@ pub fn coordinates(key: u32) -> [i32; 2] {
     [(key % COLUMNS) as i32 * CELL, (key / COLUMNS) as i32 * CELL]
 }
 pub fn terrain(material: u8) -> bool {
-    matches!(
-        crate::catalog::get().behavior(material),
-        1 | 2 | 5 | 6 | 10 | 12
-    )
+    matches!(crate::catalog::behavior(material), 1 | 2 | 5 | 6 | 10 | 12)
 }

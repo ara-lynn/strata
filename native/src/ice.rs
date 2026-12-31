@@ -143,7 +143,8 @@ impl IceSystem {
     /// Runs only after a GPU checkpoint made the selected carriers CPU-owned.
     pub fn detach(&mut self, sim: &mut Simulation) -> usize {
         let settings = &crate::game_data::initial().world.thermal;
-        let library = crate::catalog::get().material_library();
+        let catalog_lease = crate::catalog::get();
+        let library = catalog_lease.material_library();
         let material = library
             .material(
                 crate::catalog::get()
@@ -261,7 +262,8 @@ impl IceSystem {
             return;
         }
         let settings = &crate::game_data::initial().world.thermal;
-        let library = crate::catalog::get().material_library();
+        let catalog_lease = crate::catalog::get();
+        let library = catalog_lease.material_library();
         let m = library
             .material(
                 crate::catalog::get()
@@ -396,7 +398,8 @@ impl IceSystem {
     }
     fn melt_bodies(&mut self, sim: &mut Simulation) {
         let settings = &crate::game_data::initial().world.thermal;
-        let library = crate::catalog::get().material_library();
+        let catalog_lease = crate::catalog::get();
+        let library = catalog_lease.material_library();
         let material = library
             .material(
                 crate::catalog::get()

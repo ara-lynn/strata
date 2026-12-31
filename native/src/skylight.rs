@@ -2,6 +2,7 @@
 use strata_native::simulation::Simulation;
 type SkyKey = ([i32; 2], u32, Vec<(strata_native::world::Key, [u64; 16])>);
 pub struct GpuSky {
+    materials: crate::material_gpu::GpuCatalog,
     pub field: wgpu::Texture,
     pub params: wgpu::Buffer,
     profile: wgpu::Buffer,
@@ -121,9 +122,10 @@ impl GpuSky {
                 .into(),
             ),
         });
+        let materials = crate::material_gpu::GpuCatalog::new(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("skylight pipeline"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&materials.layout)],
             immediate_size: 0,
         });
         let pipelines = ["columns", "horizontal", "vertical"]
@@ -181,6 +183,7 @@ impl GpuSky {
             })
             .collect();
         Self {
+            materials,
             field,
             params,
             profile,
@@ -195,6 +198,9 @@ impl GpuSky {
         self.key = None;
     }
     pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation) {
+        if self.materials.refresh(queue) {
+            self.key = None;
+        }
         let origin = [
             (sim.camera[0] as i32).div_euclid(16) * 16 - 96,
             (sim.camera[1] as i32).div_euclid(16) * 16 - 48,
@@ -241,6 +247,7 @@ impl GpuSky {
             });
             p.set_pipeline(&self.pipelines[i]);
             p.set_bind_group(0, &self.bind[i], &[]);
+            p.set_bind_group(1, &self.materials.bind, &[]);
             if i == 0 {
                 p.dispatch_workgroups(8, 1, 1);
             } else {

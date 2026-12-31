@@ -17,7 +17,8 @@ pub(super) fn add(
     vy: f32,
     seed: u32,
 ) -> Result<()> {
-    let m = strata_native::catalog::get().material(mat);
+    let catalog_lease = strata_native::catalog::get();
+    let m = catalog_lease.material(mat);
     ensure!(
         s.gpu_grains
             .enroll(Grain {

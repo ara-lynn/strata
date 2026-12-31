@@ -4,6 +4,7 @@ type Key = ([i32; 2], u32, Vec<(strata_native::world::Key, [u64; 16])>);
 const PASSES: [i32; 8] = [0, 32, 16, 8, 4, 2, 1, 1];
 const STRIDE: u64 = 2304;
 pub struct GpuSurface {
+    materials: crate::material_gpu::GpuCatalog,
     pub environment: crate::environment_view::EnvironmentView,
     pub field: wgpu::Texture,
     pub params: wgpu::Buffer,
@@ -89,9 +90,10 @@ impl GpuSurface {
                 },
             ],
         });
+        let materials = crate::material_gpu::GpuCatalog::new(device);
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&materials.layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -156,6 +158,7 @@ impl GpuSurface {
             .collect();
         // Eight passes finish in scratch. Expose that texture to the render pass.
         Self {
+            materials,
             environment: crate::environment_view::EnvironmentView::new(),
             field: scratch,
             params,
@@ -182,6 +185,9 @@ impl GpuSurface {
         }
     }
     pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation, editing: bool) {
+        if self.materials.refresh(queue) {
+            self.key = None;
+        }
         let environment_changed = self.environment.prepare(sim, editing);
         let origin = [
             (sim.camera[0] as i32).div_euclid(16) * 16 - 48,
@@ -252,6 +258,7 @@ impl GpuSurface {
             });
             p.set_pipeline(&self.pipelines[usize::from(i > 0)]);
             p.set_bind_group(0, &self.bind[i], &[]);
+            p.set_bind_group(1, &self.materials.bind, &[]);
             p.dispatch_workgroups(64, 64, 1);
         }
         self.pending = false;

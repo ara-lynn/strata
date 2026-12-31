@@ -173,7 +173,8 @@ impl Raster {
         self.cells.iter().filter(|&&m| m != 0 && m != 14).count()
     }
     pub fn mass(&self) -> f32 {
-        let materials = crate::catalog::get().material_table();
+        let catalog_lease = crate::catalog::get();
+        let materials = catalog_lease.material_table();
         self.cells
             .iter()
             .filter(|&&m| m != 0)

@@ -244,7 +244,8 @@ impl GpuEnvironment {
         }
         self.water.acknowledge_thermal(queue, &sim.world);
         let response = &strata_native::game_data::initial().world.gas_flow;
-        let water_profile = strata_native::catalog::get().material_profile(255);
+        let catalog_lease = strata_native::catalog::get();
+        let water_profile = catalog_lease.material_profile(255);
         let water_drag = water_profile.flow_response.linear_drag;
         // Cover the complete water rectangle and visible scene with the shared atlas.
         let origin = sim.camera.map(|v| (v as i32 - 16).div_euclid(64) * 64);

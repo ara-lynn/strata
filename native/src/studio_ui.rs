@@ -92,6 +92,7 @@ pub struct Studio {
     pub(super) scene_rows: Vec<(crate::studio_scene::Target, &'static str, i8)>,
     save_object_requested: bool,
     save_material_requested: bool,
+    material_reload: bool,
     place_object_requested: bool,
 }
 impl Studio {
@@ -183,6 +184,7 @@ impl Studio {
             scene_rows: Vec::new(),
             save_object_requested: false,
             save_material_requested: false,
+            material_reload: false,
             place_object_requested: false,
         };
         state.reload();
@@ -246,6 +248,13 @@ impl Studio {
             .and_then(|root| self.material.save(root));
         match result {
             Ok(()) => {
+                if let Err(error) =
+                    strata_native::catalog::reload_library(self.root.as_ref().unwrap())
+                {
+                    self.message = format!("Материал записан, но не активирован: {error:#}");
+                    return false;
+                }
+                self.material_reload = true;
                 self.material_dirty = false;
                 if let Some(root) = &self.root {
                     if let Ok(saved) = editor_assets::read_json::<MaterialVariant>(
@@ -261,9 +270,7 @@ impl Studio {
                 } else {
                     self.materials.push(self.material.clone());
                 }
-                self.message =
-                    "Материал сохранён. Новый ID доступен после перезапуска редактора и игры"
-                        .into();
+                self.message = "Материал сохранён и доступен в палитре ландшафта".into();
                 true
             }
             Err(e) => {
@@ -752,12 +759,11 @@ impl Studio {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
                                     let world = layout.world([p.x, p.y], app.sim.camera);
                                     let name = app.editor.sampled_material(&app.sim, world).map_or(
-                                        "Нет материала",
+                                        "Нет материала".to_owned(),
                                         |id| {
                                             strata_native::catalog::get()
                                                 .definition(id)
-                                                .name
-                                                .as_str()
+                                                .name.clone()
                                         },
                                     );
                                     painter.text(
@@ -930,6 +936,16 @@ impl Studio {
         if std::mem::take(&mut self.save_material_requested) {
             self.save_material();
         }
+        if std::mem::take(&mut self.material_reload) {
+            for c in app.sim.world.chunks.values_mut() {
+                c.dirty = true;
+                for revision in &mut c.collision_revision {
+                    *revision = revision.wrapping_add(1);
+                }
+            }
+            app.sim.world.phase_revision = app.sim.world.phase_revision.wrapping_add(1);
+            app.preview_pending = true;
+        }
         if std::mem::take(&mut self.save_object_requested) {
             let saved = self.save_object();
             if std::mem::take(&mut self.place_object_requested) && saved {
@@ -1009,7 +1025,8 @@ impl Studio {
                         .name
                 ));
                 for &id in &strata_native::catalog::get().palette {
-                    let d = strata_native::catalog::get().definition(id);
+                    let catalog_lease = strata_native::catalog::get();
+                    let d = catalog_lease.definition(id);
                     let color = if id == 255 {
                         d.water_color.unwrap_or([31, 107, 145])
                     } else {
@@ -1041,9 +1058,9 @@ impl Studio {
                     .collect::<Vec<_>>();
                 if !pending.is_empty() {
                     ui.separator();
-                    ui.label("Новые материалы · после перезапуска");
+                    ui.label("Материалы с ошибкой активации");
                     for v in pending {
-                        ui.add_enabled(false,egui::Button::new(&v.definition.name)).on_hover_text("Сохраните карту и перезапустите редактор: для нового ID компилируются числовые таблицы и GPU-шейдеры.");
+                        ui.add_enabled(false,egui::Button::new(&v.definition.name)).on_hover_text("Откройте ресурс в режиме материалов и сохраните повторно. Подробности ошибки показаны в статусе.");
                     }
                 }
             }
@@ -1168,7 +1185,8 @@ impl Studio {
 
                 for &id in &strata_native::catalog::get().palette {
                     if id != 0 && strata_native::catalog::get().definition(id).base.is_none() {
-                        let d = strata_native::catalog::get().definition(id);
+                        let catalog_lease = strata_native::catalog::get();
+                        let d = catalog_lease.definition(id);
                         if ui
                             .selectable_label(
                                 !self.material.flame && self.material.definition.id == id,
@@ -1706,23 +1724,7 @@ impl Studio {
                 }
                 self.material_dirty |= changed;
                 ui.separator();
-                ui.small(format!("Основа поведения: {}\nСохранение создаёт самостоятельный материал. Для новых свойств требуется перезапуск. Применение к основе отдельно изменит исходный материал во всём проекте.",if m.flame {"огонь / плазма"}else{m.definition.key.as_str()}));
-                if ui.button("Применить к базовому материалу").clicked()
-                {
-                    let result = self
-                        .root
-                        .as_ref()
-                        .ok_or_else(|| anyhow::anyhow!("Нет проекта"))
-                        .and_then(|r| self.material.apply(r));
-                    match result {
-                        Ok(()) => {
-                            self.message =
-                                "Каталог обновлён. Сохраните карту и перезапустите игру / редактор"
-                                    .into()
-                        }
-                        Err(e) => self.message = format!("Материал не применён: {e:#}"),
-                    }
-                }
+                ui.small(format!("Основа поведения: {}\nСохранение сразу обновляет самостоятельный материал в палитре ландшафта.",if m.flame {"огонь / плазма"}else{m.definition.key.as_str()}));
             }
             Mode::Drawing => {
                 let mut changed = false;
@@ -2027,7 +2029,7 @@ impl Studio {
                 Color32::WHITE,
             );
         }
-        ui.label("Варианты хранятся независимо. Применение заменяет настройки выбранного базового типа в проекте.");
+        ui.label("Сохранение сразу обновляет материал в ландшафте; исходный тип не изменяется.");
     }
 }
 pub(super) fn actor_name(kind: Kind) -> &'static str {

@@ -333,7 +333,8 @@ impl Skeleton {
             let skin = &self.skin[(i / r.width / 4) * self.dims[0] + (i % r.width / 4)];
             self.bones[skin.ids[0]].mass += mass * skin.weight;
             self.bones[skin.ids[1]].mass += mass * (1.0 - skin.weight);
-            let profile = crate::catalog::get().material_profile(mat);
+            let catalog_lease = crate::catalog::get();
+            let profile = catalog_lease.material_profile(mat);
             let drag = profile.flow_response.linear_drag;
             self.magnetic_pixels += usize::from(profile.field_response.magnetic > 0.0);
             for (bone, weight) in [(skin.ids[0], skin.weight), (skin.ids[1], 1.0 - skin.weight)] {
@@ -542,8 +543,10 @@ impl Skeleton {
         };
         let old_mass = mass(from);
         let new_mass = mass(to);
-        let old_profile = crate::catalog::get().material_profile(from);
-        let new_profile = crate::catalog::get().material_profile(to);
+        let catalog_lease = crate::catalog::get();
+        let old_profile = catalog_lease.material_profile(from);
+        let catalog_lease = crate::catalog::get();
+        let new_profile = catalog_lease.material_profile(to);
         let delta_mass = new_mass - old_mass;
         let delta_drag = new_mass * new_profile.flow_response.linear_drag
             - old_mass * old_profile.flow_response.linear_drag;

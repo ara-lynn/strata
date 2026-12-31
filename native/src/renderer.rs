@@ -43,6 +43,7 @@ impl RenderParticle {
     }
 }
 pub struct Renderer {
+    materials: crate::material_gpu::GpuCatalog,
     emissive_terrain: std::collections::HashSet<strata_native::world::Key>,
     authored_emission: bool,
     pub device: wgpu::Device,
@@ -555,9 +556,10 @@ impl Renderer {
                 },
             ],
         });
+        let materials = crate::material_gpu::GpuCatalog::new(&device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&materials.layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -724,6 +726,7 @@ impl Renderer {
         );
         let ui = crate::editor_ui::UiRenderer::new(&device, &queue, config.format);
         Ok(Self {
+            materials,
             particle_upload: Vec::with_capacity(65536),
             gpu_grain_offset: 0,
             ui,
@@ -894,6 +897,12 @@ impl Renderer {
         self.bodies = bodies;
     }
     pub fn synchronize_environment(&mut self, sim: &mut Simulation) -> Result<()> {
+        if self.materials.refresh(&self.queue) {
+            self.authored_emission = strata_native::catalog::get()
+                .materials
+                .iter()
+                .any(|d| d.base.is_some() && d.glow.intensity > 0.0);
+        }
         self.terrain_upload_bytes = 0;
         sim.map_metadata.far_plan.ensure(&sim.world.terrain);
         sim.grass.refresh(&sim.world, sim.camera, sim.tick);
@@ -1713,6 +1722,7 @@ impl Renderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.set_pipeline(&self.pipeline);
             pass.draw(0..3, 0..1);
             let gpu_count = self

@@ -55,6 +55,7 @@ pub struct WaterForcing {
     pub radial: Option<f32>,
 }
 pub struct GpuWater {
+    materials: crate::material_gpu::GpuCatalog,
     thermal_pipeline: wgpu::ComputePipeline,
     thermal_curve: [f32; 4],
     thermal_contact_pipeline: wgpu::ComputePipeline,
@@ -389,6 +390,7 @@ impl GpuWater {
         });
         pass.set_pipeline(&self.wave_pipeline);
         pass.set_bind_group(0, &self.bind[0], &[]);
+        pass.set_bind_group(1, &self.materials.bind, &[]);
         pass.dispatch_workgroups(
             ((self.rect[2] - self.rect[0]) as u32).div_ceil(8),
             ((self.rect[3] - self.rect[1]) as u32).div_ceil(8),
@@ -523,9 +525,10 @@ impl GpuWater {
                 storage(9, true),
             ],
         });
+        let materials = crate::material_gpu::GpuCatalog::new(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&materials.layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -641,6 +644,7 @@ impl GpuWater {
         let (tx, rx) = mpsc::channel();
         let (hydro_tx, hydro_rx) = mpsc::channel();
         Self {
+            materials,
             thermal_pipeline,
             thermal_contact_pipeline,
             thermal_refs: Vec::new(),
@@ -996,6 +1000,7 @@ impl GpuWater {
         bodies: &[BodyInstance],
         forcing: WaterForcing,
     ) {
+        self.materials.refresh(queue);
         let player = forcing.player;
         self.flow_enabled = forcing.flow_drag > 0.0 || forcing.radial.is_some();
         if self.tags_dirty {
@@ -1156,6 +1161,7 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.thermal_ack_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.dispatch_workgroups((self.thermal_ack_upload.len() as u32).div_ceil(64), 1, 1);
             self.thermal_ack_upload.clear();
         }
@@ -1188,9 +1194,11 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.splash_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.dispatch_workgroups((SPLASH_COUNT as u32).div_ceil(64), 1, 1);
             pass.set_pipeline(&self.impact_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.dispatch_workgroups((self.body_info.len() as u32 + 1).div_ceil(64), 1, 1);
         }
         {
@@ -1200,6 +1208,7 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.stamp_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
         }
         if self.pour_count != 0 {
@@ -1209,6 +1218,7 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.pour_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
         }
         if solve_steps != 0 && !self.reference_region_water_steps {
@@ -1222,6 +1232,7 @@ impl GpuWater {
                 });
                 pass.set_pipeline(&self.flow_pipeline);
                 pass.set_bind_group(0, &self.bind[0], &[]);
+                pass.set_bind_group(1, &self.materials.bind, &[]);
                 pass.dispatch_workgroups(gx, gy, 1);
                 self.flow_steps += 1;
             }
@@ -1234,6 +1245,7 @@ impl GpuWater {
             for _ in 0..4 {
                 for (phase, bind) in self.bind.iter().take(8).enumerate() {
                     pass.set_bind_group(0, bind, &[]);
+                    pass.set_bind_group(1, &self.materials.bind, &[]);
                     let compact = !self.reference_full_exchange;
                     let width = (self.rect[2] - self.rect[0]) as u32
                         / if compact && SCHEDULE[phase][0] == 1 {
@@ -1261,11 +1273,13 @@ impl GpuWater {
                 };
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind[0], &[]);
+                pass.set_bind_group(1, &self.materials.bind, &[]);
                 pass.dispatch_workgroups(groups, 1, 1);
             }
             pass.set_pipeline(&self.level_pipeline);
             for bind in &self.bind[2..] {
                 pass.set_bind_group(0, bind, &[]);
+                pass.set_bind_group(1, &self.materials.bind, &[]);
                 pass.dispatch_workgroups(
                     ((self.rect[2] - self.rect[0]) as u32 / 2).div_ceil(64),
                     1,
@@ -1282,6 +1296,7 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.wave_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
             drop(pass);
             // No consumer observes the final wave snapshot before the next tick.
@@ -1297,6 +1312,7 @@ impl GpuWater {
             pass.set_pipeline(&self.thermal_contact_pipeline);
             for (phase, bind) in self.bind.iter().take(4).enumerate() {
                 pass.set_bind_group(0, bind, &[]);
+                pass.set_bind_group(1, &self.materials.bind, &[]);
                 pass.dispatch_workgroups(
                     if phase >= 2 { gx.div_ceil(2) } else { gx },
                     if phase < 2 { gy.div_ceil(2) } else { gy },
@@ -1305,6 +1321,7 @@ impl GpuWater {
             }
             pass.set_pipeline(&self.thermal_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
             self.thermal_ready = true;
         }
@@ -1322,6 +1339,7 @@ impl GpuWater {
             });
             pass.set_pipeline(&self.hydro_pipeline);
             pass.set_bind_group(0, &self.bind[0], &[]);
+            pass.set_bind_group(1, &self.materials.bind, &[]);
             pass.dispatch_workgroups(self.body_info.len() as u32, 1, 1);
             self.hydro_ready = true;
             self.last_hydro_tick = self.desired_tick;
@@ -1396,6 +1414,7 @@ impl GpuWater {
             &self.hydro_pipeline
         });
         pass.set_bind_group(0, &self.bind[0], &[]);
+        pass.set_bind_group(1, &self.materials.bind, &[]);
         if !self.body_info.is_empty() {
             pass.dispatch_workgroups(
                 if serial {
@@ -1418,6 +1437,7 @@ impl GpuWater {
         });
         pass.set_pipeline(&self.flow_pipeline);
         pass.set_bind_group(0, &self.bind[0], &[]);
+        pass.set_bind_group(1, &self.materials.bind, &[]);
         pass.dispatch_workgroups(
             ((self.rect[2] - self.rect[0]) as u32).div_ceil(8),
             ((self.rect[3] - self.rect[1]) as u32).div_ceil(8),

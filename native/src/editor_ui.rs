@@ -988,7 +988,8 @@ pub fn build(
             }
         } else {
             f.text(x, 78.0, 18, "Свойства кисти", TEXT);
-            let material = strata_native::catalog::get().definition(editor.material);
+            let catalog_lease = strata_native::catalog::get();
+            let material = catalog_lease.definition(editor.material);
             let label = material.name.as_str();
             f.text(x, 115.0, 14, label, ACCENT);
             f.rect(Rect::new(x, 150.0, pw, 132.0), 0x171e26, 8.0);

@@ -44,7 +44,7 @@ pub enum Asset {
 }
 impl Asset {
     pub fn label(self) -> &'static str {
-        &crate::catalog::get().preset(self, None).name
+        &crate::catalog::initial().preset(self, None).name
     }
 
     pub fn plant(self) -> bool {
@@ -74,7 +74,8 @@ pub struct ObjectSpec {
 }
 impl Default for ObjectSpec {
     fn default() -> Self {
-        let preset = crate::catalog::get().preset(Asset::Boulder, None);
+        let catalog_lease = crate::catalog::get();
+        let preset = catalog_lease.preset(Asset::Boulder, None);
         Self {
             custom_raster: false,
             glow: preset.glow,

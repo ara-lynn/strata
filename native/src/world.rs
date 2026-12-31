@@ -70,12 +70,12 @@ impl World {
         if !crate::catalog::get()
             .materials
             .iter()
-            .any(|d| crate::catalog::get().plasma_material(d.id))
+            .any(|d| crate::catalog::plasma_material(d.id))
         {
             return;
         }
         for (i, &m) in chunk.cells.iter().enumerate() {
-            if crate::catalog::get().plasma_material(m) {
+            if crate::catalog::plasma_material(m) {
                 self.material_emitters.push_back((
                     key.0 * 128 + (i % 128) as i32,
                     key.1 * 128 + (i / 128) as i32,
@@ -373,10 +373,9 @@ impl World {
                 || crate::reactive_liquids::solid_material(mat)
                     != crate::reactive_liquids::solid_material(c.cells[i]);
             c.may_have_lava |= mat == crate::reactive_liquids::LAVA
-                || mat >= 96
-                    && crate::catalog::get().behavior(mat) == crate::reactive_liquids::LAVA;
+                || mat >= 96 && crate::catalog::behavior(mat) == crate::reactive_liquids::LAVA;
             c.cells[i] = mat;
-            if crate::catalog::get().plasma_material(mat) {
+            if crate::catalog::plasma_material(mat) {
                 self.material_emitters.push_back((x, y, mat));
             }
             if let Some(colors) = self.colors.get_mut(&key) {

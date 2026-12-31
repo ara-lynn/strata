@@ -28,7 +28,8 @@ pub fn supported(mat: u8) -> bool {
         && supported_profile(mat)
         && POLICIES.get_or_init(|| {
             std::array::from_fn(|i| {
-                let m = crate::catalog::get().material(i as u8);
+                let catalog_lease = crate::catalog::get();
+                let m = catalog_lease.material(i as u8);
                 m.loose && m.slump_depth <= 16
             })
         })[usize::from(mat)]

@@ -86,7 +86,8 @@ fn rect(s: &mut Simulation, x: i32, y: i32, w: i32, h: i32) -> u32 {
         .physics
         .spawn_raster(Raster::from_full_voxels(&voxels).unwrap())
         .unwrap();
-    let lib = strata_native::catalog::get().material_library();
+    let catalog_lease = strata_native::catalog::get();
+    let lib = catalog_lease.material_library();
     let m = lib
         .material(strata_native::catalog::get().material_index(13).unwrap())
         .unwrap();

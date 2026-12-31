@@ -36,6 +36,13 @@ fn forest() -> Simulation {
     s
 }
 pub fn run() -> Result<()> {
+    if std::env::args().any(|a| a == "--hot-catalogue") {
+        let root = strata_native::game_data::initial()
+            .root
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("an external game pack is required"))?;
+        strata_native::catalog::reload_library(root)?;
+    }
     let _content_watcher = strata_native::content_reload::Watcher::start();
     let profile = std::env::args().any(|a| a == "--profile-frames");
     let mut gpu = pollster::block_on(Renderer::new(None))?;
@@ -192,7 +199,8 @@ pub fn run() -> Result<()> {
 
 /// Paired measurement of the hot mass reduction, without shader or I/O costs.
 pub fn catalog_bench() -> Result<()> {
-    let table = strata_native::catalog::get().material_table();
+    let catalog_lease = strata_native::catalog::get();
+    let table = catalog_lease.material_table();
     let cells: Vec<u8> = (0..262144u32)
         .map(|i| ((i.wrapping_mul(374761393) ^ (i >> 7)) % 18) as u8)
         .collect();

@@ -832,7 +832,8 @@ impl Simulation {
             self.gpu_grains.blasts.push(impulse);
             self.gpu_grains.history.push((self.tick, impulse));
         }
-        let blast_responses = crate::catalog::get().particle_blast_responses();
+        let catalog_lease = crate::catalog::get();
+        let blast_responses = catalog_lease.particle_blast_responses();
         for g in &mut self.grains {
             let dx = g.x - x;
             let dy = g.y - y;
@@ -874,7 +875,8 @@ impl Simulation {
         }));
         let mut rock = Vec::new();
         let noise = Noise(self.world.terrain.seed);
-        let material_table = crate::catalog::get().material_table();
+        let catalog_lease = crate::catalog::get();
+        let material_table = catalog_lease.material_table();
         for yy in (y - radius).floor() as i32..=(y + radius).ceil() as i32 {
             for xx in (x - radius).floor() as i32..=(x + radius).ceil() as i32 {
                 let dx = xx as f32 - x;
@@ -935,7 +937,8 @@ impl Simulation {
         );
         self.release_detached();
         let mut residue = crate::blast_residue::Filter::default();
-        let params = crate::catalog::get().material_table();
+        let catalog_lease = crate::catalog::get();
+        let params = catalog_lease.material_table();
         let ratio = |mat: u8| params[mat as usize].blast_residue;
         residue.tail(&mut self.grains, first_grain, |g| g.mat, ratio);
         residue.tail(
@@ -1643,10 +1646,11 @@ impl Simulation {
         );
         self.particle_rates.update_dt(dt);
         let rates = &self.particle_rates;
-        let material_table = crate::catalog::get().material_table();
-        let flutter_profiles = crate::catalog::get().particle_flutter_table();
+        let catalog_lease = crate::catalog::get();
+        let material_table = catalog_lease.material_table();
+        let flutter_profiles = catalog_lease.particle_flutter_table();
         let flutter_time = self.tick as f32 / 60.0;
-        let profiles = crate::catalog::get().material_profiles();
+        let profiles = catalog_lease.material_profiles();
         let fields = &self.physics.fields;
         let has_fields = !fields.is_empty();
         let flows = &self.physics.flows;

@@ -60,6 +60,7 @@ mod library_material_checks;
 mod light_pass_checks;
 #[cfg(target_os = "macos")]
 mod macos_quit;
+mod material_gpu;
 mod material_model_checks;
 mod motion_checks;
 mod outcrop_checks;
@@ -1456,6 +1457,9 @@ fn main() -> Result<()> {
             .nth(i + 1)
             .ok_or_else(|| anyhow::anyhow!("--generate-island requires a new map path"))?;
         return island_checks::run(Some(std::path::Path::new(&path)));
+    }
+    if std::env::args().any(|a| a == "--hot-material-test") {
+        return library_material_checks::hot();
     }
     if std::env::args().any(|a| a == "--library-material-test") {
         return library_material_checks::run();

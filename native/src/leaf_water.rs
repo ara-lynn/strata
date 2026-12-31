@@ -18,7 +18,7 @@ pub struct LeafWater {
 impl Default for LeafWater {
     fn default() -> Self {
         Self {
-            profile: crate::catalog::get().leaf_water.data(),
+            profile: crate::catalog::initial().leaf_water.data(),
             probes: Vec::new(),
             cache: HashMap::new(),
             seen: HashSet::new(),

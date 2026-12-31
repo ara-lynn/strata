@@ -79,7 +79,7 @@ impl Settings {
 pub fn curve() -> anyhow::Result<[f32; 4]> {
     let catalog = crate::catalog::get();
     let settings = &crate::game_data::initial().world.thermal;
-    compiled_curve(catalog, settings)
+    compiled_curve(&catalog, settings)
 }
 pub fn compiled_curve(
     catalog: &crate::catalog::Catalog,

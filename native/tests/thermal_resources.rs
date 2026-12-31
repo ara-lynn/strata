@@ -9,16 +9,16 @@ use strata_native::{
 #[test]
 fn game_heat_profile_resolves_both_phases_from_the_material_catalog() {
     let settings = Settings::default();
-    let curve = thermal::compiled_curve(catalog::get(), &settings).unwrap();
+    let curve = thermal::compiled_curve(&catalog::get(), &settings).unwrap();
     for (a, b) in curve.into_iter().zip([273.15, 2.1, 4.18, 334.0]) {
         assert!((a - b).abs() < 0.0001);
     }
     let mut invalid = settings.clone();
     invalid.solid = 3;
-    assert!(thermal::compiled_curve(catalog::get(), &invalid).is_err());
+    assert!(thermal::compiled_curve(&catalog::get(), &invalid).is_err());
     invalid = settings.clone();
     invalid.freeze_temperature_k = 300.0;
-    assert!(thermal::compiled_curve(catalog::get(), &invalid).is_err());
+    assert!(thermal::compiled_curve(&catalog::get(), &invalid).is_err());
     invalid = settings.clone();
     invalid.body_contact_conductance = -1.0;
     assert!(invalid.validate().is_err());
