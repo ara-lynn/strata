@@ -93,7 +93,8 @@ pub struct Studio {
 impl Studio {
     pub fn new(window: Option<&winit::window::Window>, root: Option<PathBuf>) -> Self {
         let context = egui::Context::default();
-        context.set_visuals(egui::Visuals::dark());
+        context.set_theme(egui::ThemePreference::Light);
+        context.set_visuals(egui::Visuals::light());
         context.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(1).unwrap());
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
@@ -109,8 +110,12 @@ impl Studio {
         context.all_styles_mut(|s| {
             s.spacing.item_spacing = egui::vec2(8.0, 7.0);
             s.spacing.button_padding = egui::vec2(10.0, 6.0);
-            s.visuals.selection.bg_fill = Color32::from_rgb(31, 111, 101);
-            s.visuals.panel_fill = Color32::from_rgb(25, 31, 40);
+            s.visuals.selection.bg_fill = Color32::from_rgb(194, 229, 223);
+            s.visuals.selection.stroke.color = Color32::from_rgb(25, 88, 79);
+            s.visuals.panel_fill = Color32::from_rgb(241, 243, 246);
+            s.visuals.window_fill = Color32::from_rgb(250, 251, 252);
+            s.visuals.extreme_bg_color = Color32::WHITE;
+            s.visuals.hyperlink_color = Color32::from_rgb(24, 102, 91);
         });
         let input = window.map(|w| {
             egui_winit::State::new(
@@ -517,14 +522,23 @@ impl Studio {
                             }
                         });
                 });
+            // Only asset modes have an opaque central panel. Scene UI keeps a
+            // transparent viewport hole so its background never covers the game.
+            let central_frame = if matches!(self.mode, Mode::Drawing | Mode::Material) {
+                egui::Frame::NONE.fill(root.visuals().panel_fill)
+            } else {
+                egui::Frame::NONE
+            };
             egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
+                .frame(central_frame)
                 .show(root, |ui| {
                     if self.mode == Mode::Drawing {
                         ui.add_enabled_ui(editable, |ui| self.canvas(ui));
                     } else if self.mode == Mode::Material {
                         self.material_preview(ui);
                     } else {
+                        let header_background = ui.painter().add(egui::Shape::Noop);
+                        let header_top = ui.cursor().top();
                         ui.horizontal_wrapped(|ui| {
                             if ui
                                 .add_enabled(
@@ -570,6 +584,17 @@ impl Studio {
                             }
                         });
                         self.area = ui.available_rect_before_wrap();
+                        ui.painter().set(
+                            header_background,
+                            egui::Shape::rect_filled(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(ui.max_rect().left(), header_top),
+                                    egui::pos2(ui.max_rect().right(), self.area.top()),
+                                ),
+                                0,
+                                ui.visuals().panel_fill,
+                            ),
+                        );
                         self.scene_hovered = self.area.contains(
                             ui.input(|i| i.pointer.hover_pos())
                                 .unwrap_or(egui::pos2(-1.0, -1.0)),
@@ -1265,7 +1290,7 @@ impl Studio {
                         != strata_native::engine::material::Phase::Solid
                 {
                     ui.colored_label(
-                        Color32::from_rgb(240, 190, 100),
+                        ui.visuals().warn_fg_color,
                         "Для рисования фона выберите твёрдый материал.",
                     );
                 }
