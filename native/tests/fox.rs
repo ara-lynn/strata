@@ -175,7 +175,7 @@ fn fox_save_catalog_and_old_region_population_are_compatible() {
             .damage,
         0.0
     );
-    let mut w = World::new(137);
+    let mut w = World::with_terrain(strata_native::terrain::Terrain::with_version(137, 6).unwrap());
     let y = w.terrain.surface(80);
     w.bootstrap(80, y - 10);
     let mut k = Kikimoras::default();

@@ -1,3 +1,4 @@
+mod common;
 use strata_native::{
     editor::{Asset, Editor, EntityId},
     kikimora::Kind,
@@ -8,7 +9,7 @@ fn near(a: f32, b: f32) {
     assert!((a - b).abs() < 0.002, "{a} != {b}");
 }
 fn fixture() -> (Simulation, Editor, u32, u32, u32) {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     let mut e = Editor::default();
     e.choose_asset(Asset::Crate);
     e.place(&mut s, [170, 1100]);

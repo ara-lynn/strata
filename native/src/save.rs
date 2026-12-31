@@ -4,7 +4,7 @@ use crate::{
     fracture::{Raster, ReleasedPixel},
     physics::{MAX_STORED_BODIES, Physics, SavedProp},
     simulation::{Grain, Simulation},
-    terrain::{AREA, CHUNK, Chunk, GENERATOR_VERSION, HEIGHT, WIDTH},
+    terrain::{AREA, CHUNK, Chunk, HEIGHT, WIDTH},
     vegetation::Root,
     weapons::{Charge, Shot, Weapon},
     world::World,
@@ -151,6 +151,8 @@ pub struct Snapshot {
     weather: crate::weather::Weather,
     #[serde(default)]
     snow: crate::snow::Snow,
+    #[serde(default)]
+    island_profile: crate::island::Profile,
     generator: u32,
     seed: u32,
     tick: u64,
@@ -270,7 +272,12 @@ impl Snapshot {
             vegetation: s.vegetation.clone(),
             weather: s.weather.clone(),
             snow: s.snow.clone(),
-            generator: GENERATOR_VERSION,
+            island_profile: if s.world.terrain.generation_version() >= 7 {
+                crate::game_data::initial().world.island
+            } else {
+                Default::default()
+            },
+            generator: s.world.terrain.generation_version(),
             seed: s.world.terrain.seed,
             tick: s.tick,
             player: [s.player.x, s.player.y, s.player.vx, s.player.vy],
@@ -350,6 +357,10 @@ impl Snapshot {
                 || self.landscape_profile == crate::game_data::initial().world.landscape,
             "world landscape profile differs from save; use its original game package or create a new map"
         );
+        ensure!(
+            self.generator < 7 || self.island_profile == crate::game_data::initial().world.island,
+            "world island profile differs from save"
+        );
         if let Some(mass) = self.thermal_mass_per_cell {
             ensure!(
                 mass == crate::game_data::initial()
@@ -386,8 +397,15 @@ impl Snapshot {
                 && self.chunks.len() <= 5120,
             "save exceeds world limits"
         );
-        let mut s = Simulation::new(self.seed);
-        s.world = World::new(self.seed);
+        // Existing v6+ maps keep their generation recipe. Regeneration is explicit.
+        let target_terrain = if self.generator >= 6 {
+            previous_terrain.clone()
+        } else {
+            crate::terrain::Terrain::new(self.seed)
+        };
+        let target_version = target_terrain.generation_version();
+        let mut s = Simulation::from_terrain(target_terrain.clone());
+        s.world = World::with_terrain(target_terrain);
         for c in self.chunks {
             ensure!(
                 c.key.0 >= 0 && c.key.0 < WIDTH / CHUNK && c.key.1 >= 0 && c.key.1 < HEIGHT / CHUNK,
@@ -439,7 +457,7 @@ impl Snapshot {
                 water_on_gpu: false,
                 collision_revision: [1; 16],
             };
-            if self.generator != GENERATOR_VERSION {
+            if self.generator != target_version {
                 let old = previous_terrain.generate(c.key.0, c.key.1);
                 let new = s.world.terrain.generate(c.key.0, c.key.1);
                 for i in 0..AREA {
@@ -471,7 +489,7 @@ impl Snapshot {
             chunk.may_have_lava = chunk.cells.contains(&crate::reactive_liquids::LAVA);
             s.world.restore_chunk(c.key, chunk, self.camera)?;
         }
-        if self.generator != GENERATOR_VERSION {
+        if self.generator != target_version {
             let old = &previous_terrain;
             for root in &mut self.roots {
                 let x = root.x as i32;
@@ -558,6 +576,12 @@ impl Snapshot {
         }
         s.insects = self.insects;
         s.enemies = self.enemies;
+        ensure!(
+            self.map_metadata
+                .environment
+                .valid(crate::environment_regions::COLUMNS * crate::environment_regions::ROWS),
+            "invalid environment regions"
+        );
         s.map_metadata = self.map_metadata;
         s.buildings = self.buildings;
         s.scenery = self.scenery;
@@ -599,7 +623,7 @@ impl Snapshot {
         s.fire.ash_units = self.ash;
         s.fire.ash_fraction = self.ash_fraction;
         s.water_pours = self.pours;
-        if initialize_contacts && self.generator == GENERATOR_VERSION {
+        if initialize_contacts && self.generator == target_version {
             s.snow.sync_physics(&mut s.physics);
             s.physics.initialize_restored_contacts(&s.world, s.camera);
         }

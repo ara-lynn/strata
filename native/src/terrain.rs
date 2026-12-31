@@ -5,7 +5,7 @@ pub const AREA: usize = (CHUNK * CHUNK) as usize;
 pub const WIDTH: i32 = 16384;
 pub const HEIGHT: i32 = 5120;
 pub const SKY: i32 = 1024;
-pub const GENERATOR_VERSION: u32 = 6;
+pub const GENERATOR_VERSION: u32 = 7;
 
 #[derive(Clone)]
 pub struct Chunk {
@@ -38,6 +38,7 @@ pub struct Terrain {
     surface_profile: &'static crate::game_data::SurfaceDef,
     landscape_profile: &'static crate::landscape::Profile,
     surface_heights: std::sync::Arc<[i32]>,
+    pub island: Option<std::sync::Arc<crate::island::Island>>,
     pub labyrinth: std::sync::Arc<crate::landscape::Network>,
     pub hydrology: std::sync::Arc<crate::water_bodies::Hydrology>,
 }
@@ -64,7 +65,18 @@ impl Terrain {
             surface_heights: std::sync::Arc::from([]),
             hydrology: Default::default(),
             labyrinth: Default::default(),
+            island: None,
         };
+        if version >= 7 && crate::game_data::initial().world.island.enabled {
+            let island =
+                crate::island::Island::shared(seed, crate::game_data::initial().world.island);
+            terrain.surface_heights = island.surface.clone();
+            terrain.hydrology = std::sync::Arc::new(crate::water_bodies::Hydrology::surface_only(
+                island.waterlines.clone(),
+            ));
+            terrain.island = Some(island);
+            return terrain;
+        }
         let mut heights: Vec<_> = (0..WIDTH).map(|x| terrain.calculate_surface(x)).collect();
         let landscape = crate::game_data::initial().world.landscape;
         if version >= 6 && landscape.enabled {
@@ -137,7 +149,7 @@ impl Terrain {
         terrain
     }
     pub fn with_version(seed: u32, version: u32) -> Option<Self> {
-        matches!(version, 2 | 3 | 4 | 5 | GENERATOR_VERSION).then(|| {
+        matches!(version, 2 | 3 | 4 | 5 | 6 | GENERATOR_VERSION).then(|| {
             Self::configured(
                 seed,
                 version,
@@ -153,10 +165,21 @@ impl Terrain {
         self.version
     }
     pub fn forest_at(&self, x: i32) -> bool {
+        if let Some(island) = &self.island {
+            return (0..WIDTH).contains(&x)
+                && island.waterlines[x as usize] < 0
+                && self.surface(x) > 650
+                && (self.surface(x + 4) - self.surface(x - 4)).abs() < 12
+                && ((x - island.profile.gorge[0]).abs() < island.profile.gorge[1] / 2
+                    || self.n.sample(x as f64 * 0.0009, 81.0) > -0.18);
+        }
         (self.version >= 6 && self.landscape_profile.wetland(x))
             || self.n.sample(x as f64 * 0.0009, 81.0) > -0.12
     }
     pub fn surface(&self, x: i32) -> i32 {
+        if let Some(island) = &self.island {
+            return island.surface[x.clamp(0, WIDTH - 1) as usize];
+        }
         if let Some(value) = self.surface_heights.get(x as usize) {
             *value
         } else {
@@ -206,6 +229,12 @@ impl Terrain {
             0.0
         })
         .floor() as i32
+    }
+    pub fn background_surface(&self, x: i32) -> i32 {
+        self.island.as_ref().map_or_else(
+            || self.surface(x),
+            |i| i.back_surface[x.clamp(0, WIDTH - 1) as usize],
+        )
     }
     pub fn surface_profile(&self) -> crate::game_data::SurfaceDef {
         *self.surface_profile
@@ -293,6 +322,9 @@ impl Terrain {
         }
     }
     fn cave(&self, x: i32, y: i32, c: &Column) -> bool {
+        if let Some(island) = &self.island {
+            return island.cavity(x, y).is_some();
+        }
         let depth = y - c.s;
         if depth < 22 || y >= HEIGHT - 24 {
             return false;
@@ -334,6 +366,9 @@ impl Terrain {
         ]
     }
     fn entrance(&self, x: i32, y: i32, s: i32) -> bool {
+        if self.island.is_some() {
+            return false;
+        }
         if self.version >= 6 && self.landscape_profile.enabled {
             return self.labyrinth.mouths.contains(x, y);
         }
@@ -354,6 +389,9 @@ impl Terrain {
         self.generate_at(cx * CHUNK, cy * CHUNK)
     }
     fn generate_at(&self, ox: i32, oy: i32) -> Chunk {
+        if let Some(island) = &self.island {
+            return island.generate(ox, oy);
+        }
         let mut out = Chunk {
             may_have_lava: false,
             cells: vec![0; AREA],
@@ -564,7 +602,7 @@ mod tests {
     #[test]
     fn generation_does_not_depend_on_where_the_chunk_is_cut() {
         for seed in [137, 4, 42] {
-            let terrain = Terrain::new(seed);
+            let terrain = Terrain::with_version(seed, 6).unwrap();
             let first = terrain.hydrology.basins.first().unwrap();
             let lava = terrain.hydrology.basins.iter().find(|b| b.lava).unwrap();
             for (ox, oy) in [

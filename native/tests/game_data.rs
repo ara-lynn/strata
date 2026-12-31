@@ -53,7 +53,7 @@ fn embedded_and_external_packages_preserve_pixels_layout_and_parameters() {
     assert_eq!(external.actors[0].frame, [20, 28]);
     assert_eq!(external.actors[2].body, [14.0, 32.0]);
     assert_eq!(external.live.weapons[2].projectile_speed, 460.0);
-    assert_eq!(external.world.snow_region, [768, 2400]);
+    assert_eq!(external.world.snow_region, [11800, 13400]);
 }
 #[test]
 fn physical_or_geometry_changes_require_restart_but_weapon_and_pixels_are_live() {

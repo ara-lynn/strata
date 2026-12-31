@@ -1,3 +1,4 @@
+mod common;
 use strata_native::{
     fire::FireSource,
     physics::{BodyKind, PX, Physics},
@@ -173,14 +174,15 @@ fn melting_is_local_conservative_and_does_not_drop_water_on_full_queue() {
 }
 #[test]
 fn test_region_is_seeded_once_and_snow_state_survives_saving() {
-    use strata_native::{save::Snapshot, simulation::Simulation};
-    let mut sim = Simulation::new(137);
-    let x = 960;
+    use strata_native::save::Snapshot;
+    let mut sim = common::legacy_scene();
+    let x = strata_native::game_data::initial().world.snow_region[0] + 192;
     let y = sim.world.terrain.surface(x);
     sim.world.bootstrap(x, y - 20);
-    sim.camera = [800.0, y as f32 - 170.0];
+    sim.teleport(x as f32, (y - 19) as f32);
+    sim.camera = [(x - 160) as f32, y as f32 - 170.0];
     for cy in ((y - 190) / 128)..=((y + 150) / 128) {
-        for cx in 6..10 {
+        for cx in (x - 192) / 128..=(x + 320) / 128 {
             sim.world
                 .chunks
                 .entry((cx, cy))

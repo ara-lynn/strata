@@ -20,6 +20,7 @@ mod editor_ui;
 #[path = "engine/ui_painter.rs"]
 mod egui_painter;
 mod environment;
+mod environment_view;
 mod fallen_checks;
 mod far_checks;
 mod far_layer;
@@ -48,6 +49,7 @@ mod gpu_pinned_path_checks;
 mod ice_body_checks;
 mod insect_checks;
 mod insect_force_checks;
+mod island_checks;
 mod kikimora_checks;
 mod lake_checks;
 mod landscape_checks;
@@ -68,6 +70,8 @@ mod snow_load_checks;
 mod spark_checks;
 mod studio_backdrop_checks;
 mod studio_checks;
+mod studio_environment;
+mod studio_environment_checks;
 mod studio_far;
 mod studio_far_checks;
 mod studio_gizmo;
@@ -1445,6 +1449,18 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os();
     if std::env::args().any(|a| a == "--editor-light-test") {
         return editor_light_checks::run();
+    }
+    if let Some(i) = std::env::args().position(|a| a == "--generate-island") {
+        let path = std::env::args()
+            .nth(i + 1)
+            .ok_or_else(|| anyhow::anyhow!("--generate-island requires a new map path"))?;
+        return island_checks::run(Some(std::path::Path::new(&path)));
+    }
+    if std::env::args().any(|a| a == "--island-scenes") {
+        return island_checks::scenes();
+    }
+    if std::env::args().any(|a| a == "--island-test") {
+        return island_checks::run(None);
     }
     if std::env::args().any(|a| a == "--studio-test") {
         return studio_checks::run();

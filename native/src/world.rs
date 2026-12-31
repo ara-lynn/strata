@@ -22,7 +22,9 @@ pub struct World {
 }
 impl World {
     pub fn new(seed: u32) -> Self {
-        let terrain = Terrain::new(seed);
+        Self::with_terrain(Terrain::new(seed))
+    }
+    pub fn with_terrain(terrain: Terrain) -> Self {
         let worker_terrain = terrain.clone();
         let (tx, rx) = mpsc::channel::<Key>();
         let (result, ready) = mpsc::channel();

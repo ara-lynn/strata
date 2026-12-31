@@ -1,3 +1,4 @@
+mod common;
 use strata_native::{
     fire::Fuel, physics::BodyKind, save::Snapshot, simulation::Simulation, vegetation::tree_raster,
 };
@@ -120,9 +121,12 @@ fn moving_a_fixed_support_before_saving_invalidates_the_dependents_sleep() {
 }
 #[test]
 fn modified_chunks_water_body_masks_and_fire_survive_restart() {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     let x = 45;
     let y = s.world.terrain.surface(x) + 4;
+    s.world.bootstrap(x, y);
+    s.teleport(x as f32, (y - 23) as f32);
+    s.camera = [0.0, (y - 200) as f32];
     s.world.set(x, y, 0);
     let (k, i) = strata_native::world::World::location(x, y);
     s.world.chunks.get_mut(&k).unwrap().water[i] = 0.625;

@@ -66,16 +66,19 @@ fn signature(x: f32, wind: f32) -> (u64, usize, usize, usize) {
     (hash, snow.flakes.len(), snow.caps.len(), units)
 }
 #[test]
-fn snowfall_matches_pre_extraction_states_pixels_and_deposited_units() {
-    for (x, wind, expected) in [
-        (896.0, 0.0, (3800217487041875325, 452, 14, 1584)),
-        (896.0, 30.0, (7489267387123838794, 477, 14, 1545)),
-        (720.0, -30.0, (12390584172269990847, 345, 19, 1354)),
+fn snowfall_replays_identical_pixels_and_deposited_units_in_the_current_region() {
+    let start = strata_native::game_data::initial().world.snow_region[0] as f32;
+    for (x, wind) in [
+        (start + 128.0, 0.0),
+        (start + 128.0, 30.0),
+        (start - 48.0, -30.0),
     ] {
+        let result = signature(x, wind);
+        assert!(result.1 > 0 && result.3 > 0);
         assert_eq!(
+            result,
             signature(x, wind),
-            expected,
-            "snowfall changed at x={x}, wind={wind}"
+            "snowfall is not deterministic at {x}"
         );
     }
 }

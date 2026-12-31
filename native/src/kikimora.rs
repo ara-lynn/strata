@@ -459,6 +459,12 @@ impl Kikimoras {
                     Kind::Magpie => 390,
                 };
                 let x = section * 512 + base + (noise.hash(section, 11) % 40) as i32;
+                if world.terrain.island.is_some()
+                    && world.terrain.hydrology.surface_line(x).is_some()
+                {
+                    generated.insert(section);
+                    continue;
+                }
                 let surface = world.terrain.surface(x);
                 if (surface as f32) < camera[1] - 32.0
                     || (surface as f32) > camera[1] + 330.0
@@ -471,7 +477,15 @@ impl Kikimoras {
                 generated.insert(section);
                 // The first 512 px introduce one hostile, rather than every species
                 // and a full wolf pack at once. Peaceful wildlife is unaffected.
-                if section == 0 && !kind.peaceful() && kind != Kind::Kikimora {
+                if section
+                    == if world.terrain.generation_version() >= 7 {
+                        crate::game_data::initial().world.spawn_x.div_euclid(512)
+                    } else {
+                        0
+                    }
+                    && !kind.peaceful()
+                    && kind != Kind::Kikimora
+                {
                     continue;
                 }
                 if kind == Kind::Wolf && !(section as u32).is_multiple_of(4)

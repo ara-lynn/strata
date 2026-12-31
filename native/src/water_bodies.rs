@@ -122,6 +122,12 @@ pub struct Hydrology {
     bins: Vec<Vec<usize>>,
 }
 impl Hydrology {
+    pub fn surface_only(surface_lines: Vec<i32>) -> Self {
+        Self {
+            surface_lines,
+            ..Default::default()
+        }
+    }
     pub fn add_surface_basin(&mut self, surface: &mut [i32], center: i32, radius: i32, depth: i32) {
         if self.surface_lines.is_empty() {
             self.surface_lines.resize(WIDTH as usize, -1);

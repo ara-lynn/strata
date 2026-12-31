@@ -28,7 +28,7 @@ fn offscreen_bodies_release_budget_preserve_ids_and_restore() {
 #[test]
 fn deferred_snapshot_is_an_immutable_version_not_a_live_view() {
     let mut s = Simulation::new(137);
-    let x = 43;
+    let x = s.player.x as i32;
     let y = s.world.terrain.surface(x) + 3;
     s.world.set_colored(x, y, 8, 0x123456);
     let frozen = Snapshot::capture_deferred(&s).unwrap();

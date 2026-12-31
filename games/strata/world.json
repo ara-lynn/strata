@@ -1,24 +1,24 @@
 {
   "version": 1,
-  "generator": "strata_v6",
+  "generator": "strata_v7",
   "default_seed": 137,
-  "spawn_x": 43,
+  "spawn_x": 8192,
   "snow_region": [
-    768,
-    2400
+    11800,
+    13400
   ],
   "starter_objects": [
     {
       "kind": "Crate",
-      "x": 92
+      "x": 8240
     },
     {
       "kind": "Rock",
-      "x": 145
+      "x": 8290
     },
     {
       "kind": "Beam",
-      "x": 210
+      "x": 8350
     }
   ],
   "surface": {
@@ -136,8 +136,8 @@
       "speed_variants": 31,
       "lifetime": 3.0,
       "region": [
-        2800,
-        4000
+        6000,
+        7400
       ]
     },
     "drips": {
@@ -206,5 +206,69 @@
         340
       ]
     ]
+  },
+  "island": {
+    "enabled": true,
+    "ocean_width": 800,
+    "sea_level": 1248,
+    "ocean_depth": 320,
+    "mountain": [
+      11000,
+      1850,
+      1000
+    ],
+    "gorge": [
+      4300,
+      1800,
+      1500
+    ],
+    "terrace_height": [
+      40,
+      80
+    ],
+    "lakes": [
+      [
+        2000,
+        200,
+        80
+      ],
+      [
+        4300,
+        210,
+        100
+      ],
+      [
+        7100,
+        240,
+        85
+      ],
+      [
+        10150,
+        180,
+        64
+      ],
+      [
+        13500,
+        250,
+        72
+      ]
+    ],
+    "rivers": [
+      [
+        800,
+        1800
+      ],
+      [
+        13750,
+        15584
+      ]
+    ],
+    "cavity_scale": [
+      0.0018,
+      0.0028
+    ],
+    "cavity_threshold": 0.18,
+    "lava_start": 3820,
+    "edge_roughness": 4.5
   }
 }

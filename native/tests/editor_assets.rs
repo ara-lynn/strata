@@ -1,3 +1,4 @@
+mod common;
 use std::path::Path;
 use strata_native::{
     catalog,
@@ -5,7 +6,6 @@ use strata_native::{
     editor_assets::{MaterialVariant, ObjectAsset, read_json},
     kikimora::Kind,
     save::Snapshot,
-    simulation::Simulation,
 };
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -101,7 +101,7 @@ fn custom_water_and_fire_can_be_saved_and_applied_as_separate_recipes() {
 }
 #[test]
 fn placing_custom_pixels_and_actors_uses_map_undo_and_save() {
-    let mut sim = Simulation::new(137);
+    let mut sim = common::legacy_scene();
     let mut editor = Editor::default();
     let mut asset = ObjectAsset::default();
     asset.resize(8, 8);

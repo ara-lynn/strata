@@ -666,7 +666,13 @@ impl Simulation {
         }
     }
     pub fn new(seed: u32) -> Self {
-        let mut world = World::new(seed);
+        Self::from_world(World::new(seed))
+    }
+    pub(crate) fn from_terrain(terrain: crate::terrain::Terrain) -> Self {
+        Self::from_world(World::with_terrain(terrain))
+    }
+    fn from_world(mut world: World) -> Self {
+        let seed = world.terrain.seed;
         let start = crate::game_data::initial().world.spawn_x;
         let y = (start - 4..start + 4)
             .map(|x| world.terrain.surface(x))
@@ -2220,9 +2226,16 @@ mod tests {
     #[test]
     fn explosion_yield_is_accounted_and_settling_preserves_the_residue() {
         let mut s = Simulation::new(137);
-        let y = s.world.terrain.surface(43);
+        // Isolate blast conservation from weather and newly populated foliage.
+        s.weather.enabled = false;
+        s.snow.enabled = false;
+        s.forest.sites.clear();
+        s.buildings.central_placed = true;
+        s.scenery.populate(&mut s.world, &mut s.physics, s.camera);
+        let x = s.player.x;
+        let y = s.world.terrain.surface(x as i32);
         let before = mass(&s);
-        let report = s.blast(43.0, y as f32 + 4.0, 19.0);
+        let report = s.blast(x, y as f32 + 4.0, 19.0);
         assert!(!s.grains.is_empty());
         assert_eq!(mass(&s) + report.lost_total(), before);
         for _ in 0..180 {

@@ -1,3 +1,4 @@
+mod common;
 use strata_native::{
     editor::{Editor, MapTool, TerrainLayer},
     save::Snapshot,
@@ -6,7 +7,7 @@ use strata_native::{
     world::World,
 };
 fn map() -> Simulation {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     s.world.chunks.clear();
     for cx in 0..2 {
         let mut c = s.world.terrain.generate(cx, 8);

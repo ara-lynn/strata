@@ -4,6 +4,7 @@ type Key = ([i32; 2], u32, Vec<(strata_native::world::Key, [u64; 16])>);
 const PASSES: [i32; 8] = [0, 32, 16, 8, 4, 2, 1, 1];
 const STRIDE: u64 = 2304;
 pub struct GpuSurface {
+    pub environment: crate::environment_view::EnvironmentView,
     pub field: wgpu::Texture,
     pub params: wgpu::Buffer,
     bind: Vec<wgpu::BindGroup>,
@@ -148,6 +149,7 @@ impl GpuSurface {
             .collect();
         // Eight passes finish in scratch. Expose that texture to the render pass.
         Self {
+            environment: crate::environment_view::EnvironmentView::new(),
             field: scratch,
             params,
             bind,
@@ -159,6 +161,7 @@ impl GpuSurface {
     }
     pub fn reset(&mut self) {
         self.key = None;
+        self.environment.reset();
     }
     pub fn height(&self, x: f32, fallback: f32) -> f32 {
         let Some((origin, _, _)) = &self.key else {
@@ -171,7 +174,8 @@ impl GpuSurface {
             fallback
         }
     }
-    pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation) {
+    pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation, editing: bool) {
+        let environment_changed = self.environment.prepare(sim, editing);
         let origin = [
             (sim.camera[0] as i32).div_euclid(16) * 16 - 48,
             (sim.camera[1] as i32).div_euclid(16) * 16 - 64,
@@ -205,6 +209,8 @@ impl GpuSurface {
                     origin[1] + 512,
                 ) as f32
             });
+        }
+        if self.pending || environment_changed {
             let mut bytes = vec![0u8; (STRIDE * PASSES.len() as u64) as usize];
             for (i, &jump) in PASSES.iter().enumerate() {
                 let start = i * STRIDE as usize;
@@ -212,17 +218,17 @@ impl GpuSurface {
                     origin[0],
                     origin[1],
                     sim.world.terrain.seed as i32,
-                    0,
+                    i32::from(self.environment.valid),
                 ]));
                 bytes[start + 16..start + 32].copy_from_slice(bytemuck::cast_slice(&[
                     jump as f32,
                     sim.world.terrain.surface_profile().base_height as f32
                         + strata_native::terrain::SKY as f32,
-                    0.0,
-                    0.0,
+                    self.environment.origin[0] as f32,
+                    self.environment.origin[1] as f32,
                 ]));
                 bytes[start + 32..start + 2080]
-                    .copy_from_slice(bytemuck::cast_slice(&self.heights));
+                    .copy_from_slice(bytemuck::cast_slice(&self.environment.packed()));
             }
             queue.write_buffer(&self.params, 0, &bytes);
             self.key = Some(key);

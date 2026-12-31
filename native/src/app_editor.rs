@@ -183,7 +183,7 @@ impl App {
                 }
                 if matches!(
                     self.editor.tool,
-                    MapTool::Select | MapTool::Place | MapTool::Sample
+                    MapTool::Select | MapTool::Place | MapTool::Sample | MapTool::Environment
                 ) {
                     self.editor.tool = MapTool::Brush;
                 }
@@ -608,6 +608,14 @@ impl App {
             self.finish_studio_pointer(true);
             return true;
         }
+        if key == KeyCode::Escape
+            && down
+            && self.editor.dragging
+            && self.editor.tool == MapTool::Environment
+        {
+            self.editor.cancel_move(&mut self.sim);
+            return true;
+        }
         if key == KeyCode::Tab {
             if down && !repeat {
                 self.toggle_editor();
@@ -763,6 +771,9 @@ impl App {
             }
             KeyCode::KeyR if down && !repeat && terrain_tools => {
                 self.ui_action(Action::Tool(MapTool::Rectangle), None)
+            }
+            KeyCode::KeyO if down && !repeat && terrain_tools => {
+                self.ui_action(Action::Tool(MapTool::Environment), None)
             }
             KeyCode::KeyI if down && !repeat && terrain_tools => {
                 self.ui_action(Action::Tool(MapTool::Sample), None)

@@ -26,7 +26,7 @@ fn geometry_primitives_merge_and_connect_without_game_data() {
 fn mountain_gorge_perched_lake_and_marshes_are_seeded_and_smooth() {
     let p = game_data::initial().world.landscape;
     for seed in [137, 4, 42] {
-        let t = Terrain::new(seed);
+        let t = Terrain::with_version(seed, 6).unwrap();
         let old = Terrain::with_version(seed, 5).unwrap();
         assert!(t.surface(p.mountain_center) < old.surface(p.mountain_center) - 350);
         let gorge = t.surface(p.gorge_center);
@@ -52,7 +52,7 @@ fn mountain_gorge_perched_lake_and_marshes_are_seeded_and_smooth() {
 }
 #[test]
 fn maze_has_loops_varied_halls_and_world_coordinate_seams() {
-    let t = Terrain::new(137);
+    let t = Terrain::with_version(137, 6).unwrap();
     let n = &t.labyrinth;
     assert!(n.rooms.len() > 400);
     assert!(n.links.len() > n.rooms.len());
@@ -110,7 +110,7 @@ fn maze_has_loops_varied_halls_and_world_coordinate_seams() {
 }
 #[test]
 fn precipitation_has_exactly_one_rain_and_one_snow_region() {
-    let t = Terrain::new(137);
+    let t = Terrain::with_version(137, 6).unwrap();
     let mut w = World::new(137);
     w.terrain = t;
     let weather = Weather::default();
@@ -140,7 +140,7 @@ fn precipitation_has_exactly_one_rain_and_one_snow_region() {
 
 #[test]
 fn mountain_lake_and_swamp_pools_contain_real_liquid_over_solid_beds() {
-    let t = Terrain::new(137);
+    let t = Terrain::with_version(137, 6).unwrap();
     let p = game_data::initial().world.landscape;
     let centers = [p.mountain_lake_center, p.swamp_region[0] + 80];
     for x in centers {
@@ -171,7 +171,7 @@ fn mountain_lake_and_swamp_pools_contain_real_liquid_over_solid_beds() {
 
 #[test]
 fn actual_mountain_portals_and_both_kinds_of_surface_holes_are_open() {
-    let t = Terrain::new(137);
+    let t = Terrain::with_version(137, 6).unwrap();
     let p = game_data::initial().world.landscape;
     let air = |x: i32, y: i32| {
         let c = t.generate(x / CHUNK, y / CHUNK);
@@ -202,7 +202,7 @@ fn actual_mountain_portals_and_both_kinds_of_surface_holes_are_open() {
 
 #[test]
 fn lowlands_have_broad_relief_instead_of_a_flat_surface_line() {
-    let t = Terrain::new(137);
+    let t = Terrain::with_version(137, 6).unwrap();
     let mut varied = 0;
     for start in (4400..15000).step_by(640) {
         let (mut lo, mut hi) = (i32::MAX, i32::MIN);
@@ -223,7 +223,7 @@ fn lowlands_have_broad_relief_instead_of_a_flat_surface_line() {
 
 #[test]
 fn broad_surface_depressions_have_deep_floors_and_continuous_rims() {
-    let t = Terrain::new(137);
+    let t = Terrain::with_version(137, 6).unwrap();
     let p = game_data::initial().world.landscape;
     for [center, width, depth] in p.depressions {
         assert!(width > 0 && depth >= 180);

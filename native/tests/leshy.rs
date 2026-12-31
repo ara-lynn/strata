@@ -158,7 +158,7 @@ fn save_restores_mixed_species_and_legacy_maps() {
 }
 #[test]
 fn population_adds_leshy_to_visited_regions_once() {
-    let mut w = World::new(137);
+    let mut w = World::with_terrain(strata_native::terrain::Terrain::with_version(137, 6).unwrap());
     let noise = strata_native::noise::Noise(137 ^ 0x6b696b69);
     let section = (1..32)
         .find(|&s| !noise.hash(s, 31).is_multiple_of(3))

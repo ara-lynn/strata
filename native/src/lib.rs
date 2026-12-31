@@ -158,3 +158,7 @@ pub mod prop_impacts;
 
 pub mod landscape;
 pub mod terrain_profile;
+
+pub mod environment_regions;
+
+pub mod island;

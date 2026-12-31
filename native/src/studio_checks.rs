@@ -594,6 +594,7 @@ pub fn run() -> Result<()> {
     groups(&mut app)?;
     crate::studio_far_checks::run(&mut app)?;
     crate::studio_backdrop_checks::run(&mut app)?;
+    crate::studio_environment_checks::run(&mut app)?;
     println!(
         "GPU STUDIO PASS: 6 egui modes · native mesh painter · canvas input · actor undo/redo · DPI/zoom picking · cursor anchored zoom"
     );

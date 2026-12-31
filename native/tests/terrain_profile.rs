@@ -1,10 +1,11 @@
+mod common;
 use strata_native::{
     editor::{Editor, MapTool, TerrainLayer},
     simulation::Simulation,
     terrain_profile::height,
 };
 fn fixture() -> Simulation {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     s.world.chunks.clear();
     for y in 5..16 {
         for x in 0..3 {

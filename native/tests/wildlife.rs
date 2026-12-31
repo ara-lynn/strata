@@ -346,7 +346,8 @@ fn automatic_wolves_form_one_pack_in_an_old_region() {
 #[test]
 fn starting_region_has_one_hostile_and_keeps_peaceful_wildlife() {
     for seed in [1, 42, 137, 4096] {
-        let mut w = World::new(seed);
+        let mut w =
+            World::with_terrain(strata_native::terrain::Terrain::with_version(seed, 6).unwrap());
         for x in (0..512).step_by(32) {
             w.bootstrap(x, w.terrain.surface(x) - 10);
         }
@@ -497,7 +498,7 @@ fn birds_have_fast_level_flight_and_magpies_populate_old_maps_once() {
         assert!(k.entities[0].position[0] > 195.0);
         assert_eq!(kind.settings().damage, 0.0);
     }
-    let mut w = World::new(137);
+    let mut w = World::with_terrain(strata_native::terrain::Terrain::with_version(137, 6).unwrap());
     for x in (0..512).step_by(32) {
         w.bootstrap(x, w.terrain.surface(x) - 10);
     }

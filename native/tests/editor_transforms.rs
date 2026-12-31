@@ -1,3 +1,4 @@
+mod common;
 use strata_native::{
     editor::{Asset, Editor},
     kikimora::Kind,
@@ -21,7 +22,7 @@ fn pose(s: &Simulation, id: u32, position: [f32; 2], angle: f32) {
 }
 #[test]
 fn numeric_pose_is_atomic_persistent_and_rejects_invalid_input() {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     let mut e = Editor::default();
     e.choose_asset(Asset::Crate);
     e.place(&mut s, [170, 1100]);
@@ -47,7 +48,7 @@ fn numeric_pose_is_atomic_persistent_and_rejects_invalid_input() {
 }
 #[test]
 fn rooted_rotation_keeps_anchor_and_survives_regeneration_and_test_update() {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     let mut e = Editor::default();
     e.choose_asset(Asset::Tree);
     e.spec.physics_enabled = false; // isolate animation from ground-support rules
@@ -89,7 +90,7 @@ fn rooted_rotation_keeps_anchor_and_survives_regeneration_and_test_update() {
 }
 #[test]
 fn actor_numeric_move_moves_home_and_is_one_undo() {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     let mut e = Editor::default();
     let id = e.place_actor(&mut s, Kind::Raven, [170.0, 1100.0]).unwrap();
     e.mark_map_saved(e.map_revision());
@@ -122,7 +123,7 @@ fn actor_numeric_move_moves_home_and_is_one_undo() {
 
 #[test]
 fn rotation_gesture_has_no_per_preview_history_and_commits_once() {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     let mut e = Editor::default();
     e.choose_asset(Asset::Crate);
     e.place(&mut s, [170, 1100]);
@@ -146,7 +147,7 @@ fn rotation_gesture_has_no_per_preview_history_and_commits_once() {
 }
 #[test]
 fn cancel_gesture_restores_pose_root_and_previous_history() {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     let mut e = Editor::default();
     e.choose_asset(Asset::Tree);
     e.place(&mut s, [170, 1100]);
@@ -175,7 +176,7 @@ fn cancel_gesture_restores_pose_root_and_previous_history() {
 }
 #[test]
 fn actor_gesture_cancel_and_invalid_preview_preserve_home() {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     let mut e = Editor::default();
     let id = e.place_actor(&mut s, Kind::Raven, [170.0, 1100.0]).unwrap();
     let revision = e.map_revision();

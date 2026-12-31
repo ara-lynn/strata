@@ -347,7 +347,13 @@ fn natural_rocks_share_a_stony_gravel_patch_and_do_not_regrow_after_digging() {
     for (key, chunk) in &s.world.chunks {
         if chunk.modified {
             restored.world.bootstrap(key.0 * 128 + 64, key.1 * 128 + 64);
-            assert_eq!(chunk.cells, restored.world.chunks[key].cells);
+            // v5 migrates its pristine baseline; edits to the rocky patch must survive.
+            let baseline = s.world.terrain.generate(key.0, key.1);
+            for (i, &material) in chunk.cells.iter().enumerate() {
+                if material != baseline.cells[i] {
+                    assert_eq!(material, restored.world.chunks[key].cells[i]);
+                }
+            }
         }
     }
 }

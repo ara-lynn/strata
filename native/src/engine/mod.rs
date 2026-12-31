@@ -79,3 +79,7 @@ pub mod refraction;
 pub mod cave_columns;
 
 pub mod profile_brush;
+
+pub mod environment;
+
+pub mod scalar_grid;

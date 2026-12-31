@@ -82,11 +82,11 @@ fn weather_tick_cost() {
 }
 
 #[test]
-fn shipped_recipe_and_legacy_defaults_are_identical() {
+fn shipped_recipe_keeps_legacy_behavior_with_a_new_region() {
     use strata_native::{game_data::GamePack, weather_data::WeatherProfile};
     let pack = GamePack::load(None, None).unwrap();
     let mut legacy = pack.world.weather.clone();
-    assert_eq!(legacy.rain.region, Some([2800, 4000]));
+    assert_eq!(legacy.rain.region, Some([6000, 7400]));
     legacy.rain.region = None;
     assert_eq!(legacy, WeatherProfile::default());
     let compiled = pack.world.weather.compile(|_| true).unwrap();

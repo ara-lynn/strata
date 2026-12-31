@@ -64,7 +64,8 @@ impl FarGround {
         let points = xs
             .into_iter()
             .map(|x| {
-                let mut y = (terrain.surface((x as f32 / PARALLAX).round() as i32) as f32
+                let mut y = (terrain.background_surface((x as f32 / PARALLAX).round() as i32)
+                    as f32
                     * PARALLAX) as i32
                     + 24;
                 for o in objects {
@@ -105,7 +106,15 @@ impl FarPlan {
         self.generated = true;
         let n = Noise(terrain.seed);
         for site in Forest::new(terrain.seed).sites {
-            if n.sample(site.x as f64 * 0.0009, 81.0) <= -0.12 {
+            if terrain.island.is_some()
+                && (!terrain.forest_at(site.x) || terrain.hydrology.surface_line(site.x).is_some())
+            {
+                continue;
+            }
+
+            if n.sample(site.x as f64 * 0.0009, 81.0) <= -0.12
+                && !(terrain.island.is_some() && terrain.forest_at(site.x))
+            {
                 continue;
             }
             let shrub = site.height < 80;
@@ -137,7 +146,7 @@ impl FarPlan {
             self.objects.push(FarObject {
                 position: [
                     (site.x as f32 * PARALLAX) as i32,
-                    (terrain.surface(site.x) as f32 * PARALLAX) as i32 + 24,
+                    (terrain.background_surface(site.x) as f32 * PARALLAX) as i32 + 24,
                 ],
                 spec,
             });
@@ -172,7 +181,7 @@ impl FarPlan {
             self.objects.push(FarObject {
                 position: [
                     (x as f32 * PARALLAX) as i32,
-                    (terrain.surface(x) as f32 * PARALLAX) as i32 + 26,
+                    (terrain.background_surface(x) as f32 * PARALLAX) as i32 + 26,
                 ],
                 spec,
             });

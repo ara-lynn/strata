@@ -14,6 +14,7 @@ fn warm(app: &mut App) -> Result<()> {
         r.prepare_with_environment(&mut app.sim, [0.0; 2], 0.0)?;
         if r.far_layer
             .visible_ready(app.sim.camera, app.sim.map_metadata.far_plan.revision)
+            && r.surface_relief.environment.settled
         {
             return Ok(());
         }

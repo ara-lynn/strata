@@ -241,7 +241,7 @@ fn saves_restore_without_reusing_old_rapier_handles() {
 }
 #[test]
 fn surface_population_is_once_and_config_is_backward_compatible() {
-    let mut w = World::new(137);
+    let mut w = World::with_terrain(strata_native::terrain::Terrain::with_version(137, 6).unwrap());
     let y = w.terrain.surface(200);
     w.bootstrap(200, y - 25);
     let physics = Physics::new(20.0, y as f32 - 19.0);

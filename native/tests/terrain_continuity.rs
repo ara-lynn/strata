@@ -3,7 +3,8 @@ use strata_native::terrain::{CHUNK, Terrain, WIDTH};
 #[test]
 fn biome_boundaries_and_chunk_seams_have_no_surface_cliffs() {
     for seed in [137, 4, 42, 1000, 1, 99, u32::MAX] {
-        let terrain = Terrain::new(seed);
+        // Smooth v6 biomes; v7 intentionally contains cliffs (island_world).
+        let terrain = Terrain::with_version(seed, 6).unwrap();
         for x in 1..WIDTH {
             assert!(
                 (terrain.surface(x) - terrain.surface(x - 1)).abs() <= 1,

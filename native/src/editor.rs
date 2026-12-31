@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MapTool {
+    Environment,
     Brush,
     Erase,
     Rectangle,
@@ -87,6 +88,8 @@ impl Default for ObjectSpec {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct MapMetadata {
+    #[serde(default)]
+    pub environment: crate::environment_regions::Regions,
     #[serde(default)]
     pub far_plan: crate::far_plan::FarPlan,
     #[serde(default)]
@@ -283,6 +286,17 @@ impl MemberState {
 }
 #[derive(Clone)]
 enum Edit {
+    Environment(
+        Vec<(
+            u32,
+            crate::environment_regions::Region,
+            crate::environment_regions::Region,
+        )>,
+    ),
+    EnvironmentFeather {
+        before: u16,
+        after: u16,
+    },
     Far {
         before: Box<crate::far_plan::FarPlan>,
         after: Box<crate::far_plan::FarPlan>,
@@ -311,6 +325,16 @@ struct HistoryEntry {
     after: u64,
 }
 pub struct Editor {
+    pub environment_region: crate::environment_regions::Region,
+    pub environment_radius: u32,
+    pub environment_overlay: bool,
+    environment_stroke: HashMap<
+        u32,
+        (
+            crate::environment_regions::Region,
+            crate::environment_regions::Region,
+        ),
+    >,
     pub glow_panel: bool,
     pub glow_dirty: bool,
     pub library_page: usize,
@@ -356,6 +380,10 @@ impl Default for Editor {
     fn default() -> Self {
         let spec = ObjectSpec::default();
         Self {
+            environment_region: Default::default(),
+            environment_radius: 64,
+            environment_overlay: true,
+            environment_stroke: HashMap::new(),
             enabled: false,
             paused: true,
             waiting: false,
@@ -717,6 +745,7 @@ impl Editor {
         self.undo.clear();
         self.redo.clear();
         self.stroke.clear();
+        self.environment_stroke.clear();
         self.selected = None;
         self.dragging = false;
         self.pose_dirty = false;
@@ -746,6 +775,7 @@ impl Editor {
             || !self.stroke.is_empty()
             || self.pose_dirty
             || self.far_dirty
+            || self.environment_stroke.values().any(|(a, b)| a != b)
             || (self.moving.is_some() || self.moving_actor.is_some())
                 && self.last != self.stroke_start
     }
@@ -792,6 +822,7 @@ impl Editor {
                     .iter()
                     .map(|e| match &e.edit {
                         Edit::Cells(c) => c.len(),
+                        Edit::Environment(c) => c.len(),
                         _ => 0,
                     })
                     .sum::<usize>()
@@ -1073,6 +1104,12 @@ impl Editor {
         if !self.paused || self.waiting {
             return;
         }
+        if self.tool == MapTool::Environment {
+            if !Self::valid_position(point) {
+                return;
+            }
+            self.end(s);
+        }
         if self.tool == MapTool::Sample {
             self.end(s);
             if let Some(id) = self.sampled_material(s, point) {
@@ -1104,6 +1141,7 @@ impl Editor {
                 self.place(s, p);
                 self.dragging = false;
             }
+            MapTool::Environment => self.paint_environment(s, p),
             MapTool::Rectangle => {}
             _ => self.dab(s, p),
         }
@@ -1373,6 +1411,15 @@ impl Editor {
     }
     /// Cancel only a live move; it must not consume the previous Undo entry.
     pub fn cancel_move(&mut self, s: &mut Simulation) -> bool {
+        if self.dragging && self.tool == MapTool::Environment {
+            for (key, (before, _)) in self.environment_stroke.drain() {
+                s.map_metadata.environment.set(key, before);
+            }
+            self.dragging = false;
+            self.last = None;
+            self.stroke_start = None;
+            return true;
+        }
         if let Some(before) = self.far_before.take() {
             s.map_metadata.far_plan = *before;
             self.far_dirty = false;
@@ -1425,6 +1472,24 @@ impl Editor {
             return;
         }
         let p = point.map(|v| v.floor() as i32);
+        if self.tool == MapTool::Environment {
+            if !Self::valid_position(point) {
+                return;
+            }
+            let from = self.last.unwrap_or(p);
+            let distance = ((p[0] - from[0]) as f32).hypot((p[1] - from[1]) as f32);
+            let steps = (distance / (self.environment_radius.max(16) as f32 * 0.4))
+                .ceil()
+                .clamp(1.0, 1024.0) as i32;
+            for i in 1..=steps {
+                let q = std::array::from_fn(|a| {
+                    from[a] + ((p[a] - from[a]) as f32 * i as f32 / steps as f32).round() as i32
+                });
+                self.paint_environment(s, q);
+            }
+            self.last = Some(p);
+            return;
+        }
         if let (Some(before), Some(start)) = (&self.moving_actor, self.stroke_start) {
             let mut delta = [p[0] - start[0], p[1] - start[1]];
             if self.snap {
@@ -1476,6 +1541,16 @@ impl Editor {
         self.last = Some(p);
     }
     pub fn end(&mut self, s: &mut Simulation) {
+        let changes: Vec<_> = self
+            .environment_stroke
+            .drain()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(k, (a, b))| (k, a, b))
+            .collect();
+        if !changes.is_empty() {
+            self.push(Edit::Environment(changes));
+        }
+
         if let Some(before) = self.far_before.take() {
             if *before != s.map_metadata.far_plan {
                 s.map_metadata.far_plan.revision = s.map_metadata.far_plan.revision.wrapping_add(1);
@@ -1754,6 +1829,42 @@ impl Editor {
             self.message = "Объект удалён".into();
         }
     }
+    fn paint_environment(&mut self, s: &mut Simulation, p: [i32; 2]) {
+        let r = self.environment_radius.clamp(16, 192) as i32;
+        for cy in ((p[1] - r).div_euclid(16)).max(0)
+            ..=((p[1] + r).div_euclid(16)).min(crate::environment_regions::ROWS as i32 - 1)
+        {
+            for cx in ((p[0] - r).div_euclid(16)).max(0)
+                ..=((p[0] + r).div_euclid(16)).min(crate::environment_regions::COLUMNS as i32 - 1)
+            {
+                if (cx * 16 + 8 - p[0]).pow(2) + (cy * 16 + 8 - p[1]).pow(2) > r * r {
+                    continue;
+                }
+                let key = cy as u32 * crate::environment_regions::COLUMNS + cx as u32;
+                let before = s.map_metadata.environment.get(key);
+                let after = self.environment_region;
+                if s.map_metadata.environment.set(key, after) {
+                    self.environment_stroke
+                        .entry(key)
+                        .and_modify(|v| v.1 = after)
+                        .or_insert((before, after));
+                }
+            }
+        }
+    }
+    pub fn set_environment_feather(&mut self, s: &mut Simulation, after: u16) {
+        if !self.paused || self.waiting {
+            return;
+        }
+        self.end(s);
+        let before = s.map_metadata.environment.feather;
+        if s.map_metadata.environment.set_feather(after) {
+            self.push(Edit::EnvironmentFeather {
+                before,
+                after: s.map_metadata.environment.feather,
+            });
+        }
+    }
     pub fn set_fog(&mut self, s: &mut Simulation, after: crate::fog::FogSettings) {
         let before = s.map_metadata.fog.clone();
         if before != after {
@@ -1763,6 +1874,18 @@ impl Editor {
     }
     fn playback(&mut self, s: &mut Simulation, edit: &Edit, forward: bool) -> bool {
         match edit {
+            Edit::Environment(changes) => {
+                for &(k, a, b) in changes {
+                    s.map_metadata
+                        .environment
+                        .set(k, if forward { b } else { a });
+                }
+            }
+            Edit::EnvironmentFeather { before, after } => {
+                s.map_metadata
+                    .environment
+                    .set_feather(if forward { *after } else { *before });
+            }
             Edit::Far { before, after } => {
                 let revision = s.map_metadata.far_plan.revision.wrapping_add(1);
                 s.map_metadata.far_plan = (if forward { after } else { before }).as_ref().clone();

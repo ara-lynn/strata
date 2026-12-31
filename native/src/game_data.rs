@@ -210,6 +210,8 @@ pub struct GasFields {
 #[serde(deny_unknown_fields)]
 pub struct WorldDef {
     #[serde(default)]
+    pub island: crate::island::Profile,
+    #[serde(default)]
     pub landscape: crate::landscape::Profile,
     #[serde(default)]
     pub weather: crate::weather_data::WeatherProfile,
@@ -503,7 +505,7 @@ impl GamePack {
             world.version == 1
                 && matches!(
                     world.generator.as_str(),
-                    "strata_v4" | "strata_v5" | "strata_v6"
+                    "strata_v4" | "strata_v5" | "strata_v6" | "strata_v7"
                 )
                 && (4..crate::terrain::WIDTH - 4).contains(&world.spawn_x),
             "invalid world recipe"
@@ -515,6 +517,11 @@ impl GamePack {
         ensure!(world.surface.valid(), "invalid biome surface profile");
         ensure!(world.lakes.valid(), "invalid lake generation profile");
         ensure!(world.landscape.valid(), "invalid landscape profile");
+        ensure!(world.island.valid(), "invalid island profile");
+        ensure!(
+            world.generator != "strata_v7" || world.island.enabled,
+            "island generation requires an enabled profile"
+        );
         crate::engine::fields::Fields::default().replace(world.field_sources.clone())?;
         crate::engine::flows::Flows::default().replace(world.flow_sources.clone())?;
         ensure!(

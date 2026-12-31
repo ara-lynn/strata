@@ -172,7 +172,7 @@ fn hash(pos:vec2<i32>)->f32 {
     var h=u32(pos.x)*374761393u^u32(pos.y)*668265263u^137u;
     h=(h^(h>>13u))*1274126177u;return f32(h^(h>>16u))/4294967295.0;
 }
-struct SurfaceParams {origin:vec4<i32>,settings:vec4<f32>,heights:array<vec4<f32>,128>};
+struct SurfaceParams {origin:vec4<i32>,settings:vec4<f32>,regions:array<vec4<u32>,128>};
 @group(0) @binding(16) var surface_field:texture_2d<u32>;
 @group(0) @binding(17) var<uniform> surface:SurfaceParams;
 // Two-dimensional diffuse sky visibility, independent of the height of a
@@ -185,10 +185,20 @@ fn cave_depth(world:vec2<f32>)->f32 {
     if m==1u||m==2u||m==5u||m==6u||m==10u||m==12u {return atmosphere_depth(world);}
     return 1.0-smoothstep(0.02,0.65,sky_visibility(world).y);
 }
-// Distant haze is a broad biome/depth field, not a shadow projected from
-// foreground rocks onto another parallax plane.
+// A cached coarse environment field, independent of direct shadow projection.
+fn region_value(q:vec2<i32>)->f32 {
+    let c=clamp(q,vec2<i32>(0),vec2<i32>(39));let index=u32(c.y*40+c.x);
+    let word=surface.regions[index/16u][(index/4u)%4u];
+    return f32((word>>((index%4u)*8u))&255u)/255.0;
+}
 fn atmosphere_depth(world:vec2<f32>)->f32 {
-    return smoothstep(-32.0,192.0,world.y-surface.settings.y);
+    let q=(world-surface.settings.zw)/16.0-vec2<f32>(0.5);
+    if surface.origin.w==0||any(q<vec2<f32>(0))||any(q>vec2<f32>(39)) {
+        return smoothstep(-32.0,192.0,world.y-surface.settings.y);
+    }
+    let i=vec2<i32>(floor(q));let f=fract(q);let t=f*f*(vec2<f32>(3)-2.0*f);
+    return mix(mix(region_value(i),region_value(i+vec2<i32>(1,0)),t.x),
+        mix(region_value(i+vec2<i32>(0,1)),region_value(i+vec2<i32>(1,1)),t.x),t.y);
 }
 struct RockFace {distance:f32,normal:vec2<f32>,backing:f32,source:vec2<i32>,material:u32};
 fn rock_face(ip:vec2<i32>)->RockFace {

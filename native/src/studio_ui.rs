@@ -755,7 +755,10 @@ impl Studio {
                                 }
                                 if self.mode == Mode::Terrain
                                     && editable
-                                    && matches!(app.editor.tool, MapTool::Brush | MapTool::Erase)
+                                    && matches!(
+                                        app.editor.tool,
+                                        MapTool::Brush | MapTool::Erase | MapTool::Environment
+                                    )
                                 {
                                     let color = if app.editor.tool == MapTool::Erase
                                         || app.editor.material == 0
@@ -766,7 +769,8 @@ impl Studio {
                                     };
                                     let world =
                                         layout.world([p.x, p.y], app.sim.camera).map(f32::floor);
-                                    if app.editor.square {
+                                    if app.editor.square && app.editor.tool != MapTool::Environment
+                                    {
                                         let r = app.editor.radius as f32;
                                         let lo = layout
                                             .point([world[0] - r, world[1] - r], app.sim.camera);
@@ -790,7 +794,11 @@ impl Studio {
                                         );
                                         painter.circle_stroke(
                                             egui::pos2(centre[0], centre[1]),
-                                            (app.editor.radius as f32 + 0.5) * layout.scale,
+                                            (if app.editor.tool == MapTool::Environment {
+                                                app.editor.environment_radius as f32 + 0.5
+                                            } else {
+                                                app.editor.radius as f32 + 0.5
+                                            }) * layout.scale,
                                             egui::Stroke::new(1.0, color),
                                         );
                                     }
@@ -833,6 +841,9 @@ impl Studio {
                             crate::studio_group::draw(self, app, &layout, &painter);
                             if self.mode == Mode::Far {
                                 self.far.draw(app, &layout, &painter);
+                            }
+                            if self.mode == Mode::Terrain {
+                                crate::studio_environment::draw(app, &layout, &painter);
                             }
                             crate::studio_gizmo::draw(self, app, &layout, &painter);
                         }
@@ -947,6 +958,7 @@ impl Studio {
                     (MapTool::Erase, "Ластик · E"),
                     (MapTool::Rectangle, "Область · R"),
                     (MapTool::Sample, "Пипетка · I"),
+                    (MapTool::Environment, "Окружение · O"),
                 ] {
                     if ui
                         .selectable_label(app.editor.tool == tool, label)
@@ -956,6 +968,10 @@ impl Studio {
                     }
                 }
                 ui.separator();
+                if app.editor.tool == MapTool::Environment {
+                    crate::studio_environment::tools(ui, app);
+                    return;
+                }
                 ui.strong(format!(
                     "Материал: {}",
                     strata_native::catalog::get()
@@ -1258,6 +1274,10 @@ impl Studio {
         match self.mode {
             Mode::Far => self.far.inspector(ui, app),
             Mode::Terrain => {
+                if app.editor.tool == MapTool::Environment {
+                    crate::studio_environment::inspector(ui, app);
+                    return;
+                }
                 if app.editor.tool == MapTool::Sample {
                     ui.strong("Пипетка материала");
                     ui.label("ЛКМ — выбрать материал и вернуться к кисти. Пустое место не меняет выбор. Esc — отмена.");

@@ -228,7 +228,7 @@ fn a_wall_added_mid_lunge_blocks_the_blade() {
 }
 #[test]
 fn existing_region_gets_poludnitsa_only_once() {
-    let mut w = World::new(137);
+    let mut w = World::with_terrain(strata_native::terrain::Terrain::with_version(137, 6).unwrap());
     let noise = strata_native::noise::Noise(137 ^ 0x6b696b69);
     let section = (1..32)
         .find(|&s| !noise.hash(s, 41).is_multiple_of(3))

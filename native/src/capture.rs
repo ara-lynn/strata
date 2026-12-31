@@ -29,7 +29,20 @@ pub fn read_frame_at(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
+    gpu.surface_relief.environment.expedite_diagnostic();
     gpu.prepare_with_environment(sim, aim, seconds)?;
+    // A screenshot compares a complete frame, not a transient worker fallback.
+    // This wait is confined to the offscreen diagnostics; game rendering stays asynchronous.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !gpu.surface_relief.environment.settled {
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "environment capture timeout"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        gpu.surface_relief.environment.expedite_diagnostic();
+        gpu.prepare(sim, aim, seconds)?;
+    }
     let command = gpu.draw(&target.create_view(&Default::default()));
     gpu.submit(command);
     let stride = (w * 4).div_ceil(256) * 256;

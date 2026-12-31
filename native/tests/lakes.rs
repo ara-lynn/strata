@@ -12,7 +12,7 @@ fn cell(t: &Terrain, x: i32, y: i32) -> (u8, f32) {
 #[test]
 fn surface_lake_is_flat_sealed_and_away_from_spawn() {
     for seed in [137, 4, 42] {
-        let t = Terrain::new(seed);
+        let t = Terrain::with_version(seed, 6).unwrap();
         assert!(t.hydrology.surface_line(43).is_none());
         let level = t
             .hydrology
@@ -47,7 +47,7 @@ fn surface_lake_is_flat_sealed_and_away_from_spawn() {
 #[test]
 fn underground_lakes_have_air_above_and_solid_beds_and_lava_is_deep() {
     for seed in [137, 4, 42] {
-        let t = Terrain::new(seed);
+        let t = Terrain::with_version(seed, 6).unwrap();
         let basins = &t.hydrology.basins;
         assert!(basins.len() > 80);
         assert!(basins.iter().any(|b| b.lava));
@@ -90,14 +90,16 @@ fn underground_lakes_have_air_above_and_solid_beds_and_lava_is_deep() {
 fn new_recipe_roundtrips_and_version_four_remains_available_for_migration() {
     let mut s = Simulation::new(137);
     let t = Terrain::with_version(137, 4).unwrap();
-    assert_eq!(GENERATOR_VERSION, 6);
+    assert_eq!(GENERATOR_VERSION, 7);
     assert_ne!(t.surface(340), s.world.terrain.surface(340));
     let y = s.world.terrain.surface(340);
     let key = (340 / CHUNK, y / CHUNK);
     s.world
         .chunks
         .insert(key, s.world.terrain.generate(key.0, key.1));
-    let restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+    s.world.set(340, y, 8);
+    let mut restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+    restored.world.bootstrap(340, y);
     assert_eq!(restored.world.terrain.surface(340), y);
     assert_eq!(
         restored.world.chunks[&key].water,
@@ -107,5 +109,5 @@ fn new_recipe_roundtrips_and_version_four_remains_available_for_migration() {
     json["lake_profile"]["lava_start"] = 1.into();
     let bad: Snapshot = serde_json::from_value(json).unwrap();
     assert!(bad.restore().is_err());
-    assert_eq!(s.world.terrain.surface(-1), t.surface(-1));
+    assert_eq!(s.world.terrain.surface(-1), s.world.terrain.surface(0));
 }

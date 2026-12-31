@@ -1,3 +1,4 @@
+mod common;
 use strata_native::{
     fire::Fuel,
     physics::{BodyKind, Physics},
@@ -199,7 +200,7 @@ fn background_bullets_only_target_the_selected_tree() {
 }
 #[test]
 fn removing_ground_under_a_tree_releases_the_whole_trunk() {
-    let mut s = Simulation::new(137);
+    let mut s = common::legacy_scene();
     for y in 6..12 {
         for x in 0..5 {
             s.world
