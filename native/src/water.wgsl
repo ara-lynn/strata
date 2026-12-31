@@ -35,6 +35,12 @@ fn idle_region()->bool {return (p.extra.z&16u)!=0u&&support[FIELD*5u]==0u;}
 fn velocity(i:u32)->vec2<f32>{return vec2<f32>(bitcast<f32>(water[FIELD+i]),bitcast<f32>(water[FIELD*2u+i]));}
 fn old_velocity(pos:vec2<i32>)->vec2<f32>{if !valid(pos){return vec2<f32>(0);}let i=index(pos);return vec2<f32>(bitcast<f32>(support[FIELD+i]),bitcast<f32>(support[FIELD*2u+i]));}
 fn transport_momentum(ia:u32,ib:u32,va:u32,vb:u32,transfer:i32){
+ if (p.extra.z&256u)!=0u&&transfer!=0i {
+  let ta=water[FIELD*6u+ia];let tb=water[FIELD*6u+ib];
+  if transfer>0i {if vb==0u||u32(transfer)>=vb {water[FIELD*6u+ib]=(tb&16777215u)|(ta&4278190080u);}if u32(transfer)>=va{water[FIELD*6u+ia]=ta&16777215u;}}
+  else {if va==0u||u32(-transfer)>=va {water[FIELD*6u+ia]=(ta&16777215u)|(tb&4278190080u);}if u32(-transfer)>=vb{water[FIELD*6u+ib]=tb&16777215u;}}
+ }
+
  if p.thermal.y!=0u&&transfer!=0i {
   let qa=bitcast<f32>(water[FIELD*5u+ia]);let qb=bitcast<f32>(water[FIELD*5u+ib]);
   if qa!=0.0||qb!=0.0 {
@@ -60,7 +66,7 @@ fn freezing_front(pos:vec2<i32>)->bool {
 fn thermal_ack(@builtin(global_invocation_id) id:vec3<u32>) {
  if id.x>=u32(p.reserved.z){return;}
  let ack=pours[u32(p.reserved.w)+id.x];if !valid(ack.xy){return;}
- let i=index(ack.xy);water[FIELD*6u+i]=u32(ack.z);
+ let i=index(ack.xy);water[FIELD*6u+i]=(water[FIELD*6u+i]&4278190080u)|u32(ack.z);
  if ack.w!=0 {water[FIELD*5u+i]=0u;}
 }
 @compute @workgroup_size(8,8)
@@ -72,12 +78,12 @@ fn thermal_step(@builtin(global_invocation_id) id:vec3<u32>) {
   if ((phase_tag&65535u)>0u&&mat==p.thermal.x)||((phase_tag&131072u)!=0u&&mat==0u) {phase_tag=phase_tag& ~65536u;}
  } else if (phase_tag&65535u)>0u&&mat!=p.thermal.x {
   // The CPU's destruction system took ownership of the detached material.
-  phase_tag=0u;q=0.0;
+  phase_tag=phase_tag&4278190080u;q=0.0;
  }
- if (phase_tag&131072u)!=0u&&mat==0u {phase_tag=0u;}
+ if (phase_tag&131072u)!=0u&&mat==0u {phase_tag=phase_tag&4278190080u;}
  let is_ice=(phase_tag&65535u)>0u||(mat==p.thermal.x&&(phase_tag&131072u)==0u);
  var quantity=water[i];if is_ice {quantity=phase_tag&65535u;if quantity==0u{quantity=UNIT;}}
- if quantity==0u {water[FIELD*5u+i]=0u;water[FIELD*6u+i]=phase_tag;return;}
+ if quantity==0u {water[FIELD*5u+i]=0u;water[FIELD*6u+i]=0u;return;}
  if !is_ice&&mat!=0u&&(phase_tag&131072u)==0u{return;}
  let mass=f32(quantity)/f32(UNIT)*p.reserved.x;
  if p.thermal.w>0u {
@@ -116,10 +122,10 @@ fn thermal_step(@builtin(global_invocation_id) id:vec3<u32>) {
    let at=FIELD+1u+event*4u;
    atomicStore(&dynamic_mask[at],u32(pos.x));atomicStore(&dynamic_mask[at+1u],u32(pos.y));
    atomicStore(&dynamic_mask[at+2u],next);atomicStore(&dynamic_mask[at+3u],mat);
-   if next==0u {water[i]+=quantity;phase_tag=131072u|65536u;q-=latent;}
-   else {water[i]=0u;phase_tag=quantity|65536u;q+=latent;}
+   if next==0u {water[i]+=quantity;phase_tag=(phase_tag&4278190080u)|131072u|65536u;q-=latent;}
+   else {water[i]=0u;phase_tag=(phase_tag&4278190080u)|quantity|65536u;q+=latent;}
   }
- } else if is_ice&&(phase_tag&65535u)==0u {phase_tag=quantity;}
+ } else if is_ice&&(phase_tag&65535u)==0u {phase_tag=(phase_tag&4278190080u)|quantity;}
  water[FIELD*5u+i]=bitcast<u32>(q);water[FIELD*6u+i]=phase_tag;
 }
 
@@ -195,12 +201,18 @@ fn stamp(@builtin(global_invocation_id) id:vec3<u32>) {
     if p.extra.y>0u{v=(v+kick)*exp(-f32(p.extra.y)*0.025);if textureLoad(materials,pos%1024,0).r!=0u{v=vec2<f32>(0);}water[FIELD+ii]=bitcast<u32>(v.x);water[FIELD*2u+ii]=bitcast<u32>(v.y);}
 
 }
+fn density_liquid(pos:vec2<i32>)->f32 {
+    let amount=liquid(pos);if amount<=0.0||(p.extra.z&256u)==0u{return amount;}
+    let kind=water[FIELD*6u+index(pos)]>>24u;
+    if kind>=64u&&kind<catalog_count{return amount*catalog_density[kind]/max(0.0001,catalog_water_density);}
+    return amount;
+}
 fn hull_water(pos:vec2<i32>,side:i32)->f32 {
-    var wet=liquid(pos);if wet>0.9{return wet;}
+    var wet=density_liquid(pos);if wet>0.9{return wet;}
     // A displaced free surface can leave a short dry wake beside the hull.
     // Sample the connected waterline, stopping at walls and other solid bodies.
     for(var d=1;d<=16;d++) {let q=pos+vec2<i32>(d*side,0);if !valid(q)||solid(q){break;}
-        if d==8||d==16 {wet=max(wet,liquid(q)*0.8);}
+        if d==8||d==16 {wet=max(wet,density_liquid(q)*0.8);}
     }return wet;
 }
 // Velocity is read only from real exterior liquid, never from the evacuated hull.
@@ -291,6 +303,7 @@ fn pour(@builtin(global_invocation_id) id:vec3<u32>) {
         if dot(vec2<f32>(d),vec2<f32>(d))<=f32(source.z*source.z){if source.w<0 {v-=min(v,u32(-source.w));} else if !solid(pos) {let capacity=select(UNIT,MAX_PRESSURE,source.w<=512);v+=min(u32(source.w),capacity-min(capacity,v));}}
     }
     water[i]=v;
+    if v==0u&&(p.extra.z&256u)!=0u {water[6u*FIELD+i]&=16777215u;}
 }
 @compute @workgroup_size(8,8)
 fn exchange(@builtin(global_invocation_id) id:vec3<u32>) {

@@ -121,6 +121,9 @@ impl From<([f32; 4], [i32; 2])> for GasForcing {
     }
 }
 pub struct GpuGas {
+    packed: bool,
+    typed: bool,
+    next_packed: bool,
     flow_history: bool,
     pub field: wgpu::Buffer,
     pub params: wgpu::Buffer,
@@ -156,6 +159,9 @@ impl GpuGas {
         self.tick = tick;
         self.count = 0;
         self.flow_history = false;
+        self.packed = false;
+        self.typed = false;
+        self.next_packed = false;
         self.probe_ids.clear();
         self.origin = [0; 2];
         self.next_origin = [0; 2];
@@ -370,6 +376,9 @@ impl GpuGas {
             .collect();
         let (tx, rx) = mpsc::channel();
         Self {
+            packed: false,
+            typed: false,
+            next_packed: false,
             flow_history: false,
             field,
             params,
@@ -423,6 +432,11 @@ impl GpuGas {
         ];
         self.tick = tick;
         self.flow_history |= wind[2] > 0.0 || wind[3] > 0.0 || radial.is_some() || !air.is_empty();
+        self.typed |= sources
+            .iter()
+            .any(|s| strata_native::catalog::get().plasma_material(s.flow[2] as u8));
+        self.next_packed =
+            self.packed || self.typed && (tick > self.last_tick || self.next_origin != self.origin);
         self.count = sources.len().min(256) as u32;
         self.table.fill(GasSource {
             position: [0.0; 4],
@@ -537,7 +551,13 @@ impl GpuGas {
                 f32::from(u8::from(self.flow_history)),
                 probes.len() as f32,
             ]));
-            bytes[offset + 32..offset + 48].copy_from_slice(bytemuck::cast_slice(&wind));
+            let mut packed_wind = wind;
+            packed_wind[1] = if self.next_packed {
+                if self.packed || phase > 0 { 2.0 } else { 1.0 }
+            } else {
+                0.0
+            };
+            bytes[offset + 32..offset + 48].copy_from_slice(bytemuck::cast_slice(&packed_wind));
             bytes[offset + 48..offset + 64].copy_from_slice(bytemuck::cast_slice(&[
                 flow_origin[0],
                 flow_origin[1],
@@ -577,6 +597,9 @@ impl GpuGas {
             pass.set_bind_group(0, &self.bind[1], &[]);
             pass.dispatch_workgroups((self.probe_ids.len() as u32).div_ceil(64), 1, 1);
             self.ready = true;
+        }
+        if steps > 0 || rebase {
+            self.packed = self.next_packed;
         }
         self.origin = self.next_origin;
         self.last_tick = self.tick;

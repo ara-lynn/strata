@@ -14,9 +14,16 @@ pub const ACID: u8 = 19;
 pub const METAL: u8 = 20;
 pub fn is_liquid(m: u8) -> bool {
     matches!(m, LAVA | ACID)
+        || (m >= 64
+            && crate::catalog::get().material_profile(m).phase
+                == crate::engine::material::Phase::Liquid
+            && !crate::catalog::get().is_water(m))
 }
 pub fn solid_material(m: u8) -> bool {
-    m != 0 && !is_liquid(m)
+    if m < 64 {
+        return m != 0 && m != LAVA && m != ACID;
+    }
+    crate::catalog::get().material_profile(m).phase == crate::engine::material::Phase::Solid
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,7 +349,7 @@ impl ReactiveLiquids {
             }
             let cfg = crate::catalog::get().material(m).liquid.unwrap();
 
-            if m == LAVA && ignition < 128 {
+            if crate::catalog::get().behavior(m) == LAVA && ignition < 128 {
                 for (dx, dy) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
                     if world
                         .get(x + dx, y + dy)
@@ -362,7 +369,7 @@ impl ReactiveLiquids {
                 let wp = c.water_position;
                 let (k, i) = World::location(wp[0], wp[1]);
                 let cpu = world.chunks.get(&k).is_some_and(|c| !c.water_on_gpu);
-                if m == LAVA {
+                if crate::catalog::get().behavior(m) == LAVA {
                     let amount = c.amount.min(1.0);
                     if cpu {
                         let c = world.chunks.get_mut(&k).unwrap();
@@ -400,7 +407,9 @@ impl ReactiveLiquids {
                 for (dx, dy) in [(0, 1), (-1, 0), (1, 0), (0, -1), (0, 0)] {
                     let p = (x + dx, y + dy);
                     let mat = world.get(p.0, p.1).unwrap_or(0);
-                    if m == ACID && mat == LAVA {
+                    if crate::catalog::get().behavior(m) == ACID
+                        && crate::catalog::get().behavior(mat) == LAVA
+                    {
                         world.set(x, y, 0);
                         world.set(p.0, p.1, 2);
                         self.cells.remove(&(x, y));
@@ -415,15 +424,28 @@ impl ReactiveLiquids {
                         );
                         break;
                     }
-                    if m == LAVA && matches!(mat, 8 | 12 | 14 | 15 | 17) {
+                    if crate::catalog::get().behavior(m) == LAVA
+                        && matches!(mat, 8 | 12 | 14 | 15 | 17)
+                    {
                         fire.ignite(Fuel::Terrain(p.0, p.1));
                         chemistry += 1;
                     }
-                    if mat == METAL || m == ACID && matches!(mat, 8 | 12 | 14 | 15) {
-                        world.set(p.0, p.1, if m == LAVA { LAVA } else { 0 });
+                    if mat == METAL
+                        || crate::catalog::get().behavior(m) == ACID
+                            && matches!(mat, 8 | 12 | 14 | 15)
+                    {
+                        world.set(
+                            p.0,
+                            p.1,
+                            if crate::catalog::get().behavior(m) == LAVA {
+                                m
+                            } else {
+                                0
+                            },
+                        );
                         self.dissolved += 1;
                         chemistry += 1;
-                        if m == ACID {
+                        if crate::catalog::get().behavior(m) == ACID {
                             world.set(x, y, 0);
                             self.cells.remove(&(x, y));
                             consumed = true;
@@ -433,12 +455,12 @@ impl ReactiveLiquids {
                     if let Some((id, lx, ly, target_mat)) =
                         contacts.chemical_at(p.0 as f32 + 0.5, p.1 as f32 + 0.5)
                     {
-                        if m == LAVA && target_mat != METAL {
+                        if crate::catalog::get().behavior(m) == LAVA && target_mat != METAL {
                             fire.ignite(Fuel::Body(id, lx, ly));
                             chemistry += 1;
                         } else {
                             cuts.entry(id).or_default().push((lx, ly));
-                            if m == ACID {
+                            if crate::catalog::get().behavior(m) == ACID {
                                 world.set(x, y, 0);
                                 self.cells.remove(&(x, y));
                             }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::{collections::HashSet, sync::mpsc, thread};
 pub type Key = (i32, i32);
 pub struct World {
+    pub material_emitters: std::collections::VecDeque<(i32, i32, u8)>,
     pub phase_revision: u64,
     pub liquid_changes: Vec<(i32, i32)>,
     pub terrain: Terrain,
@@ -47,6 +48,7 @@ impl World {
             })
             .expect("terrain worker");
         Self {
+            material_emitters: Default::default(),
             phase_revision: 0,
             terrain,
             liquid_changes: Vec::new(),
@@ -64,10 +66,29 @@ impl World {
             stopped,
         }
     }
+    fn queue_emitters(&mut self, key: Key, chunk: &Chunk) {
+        if !crate::catalog::get()
+            .materials
+            .iter()
+            .any(|d| crate::catalog::get().plasma_material(d.id))
+        {
+            return;
+        }
+        for (i, &m) in chunk.cells.iter().enumerate() {
+            if crate::catalog::get().plasma_material(m) {
+                self.material_emitters.push_back((
+                    key.0 * 128 + (i % 128) as i32,
+                    key.1 * 128 + (i / 128) as i32,
+                    m,
+                ));
+            }
+        }
+    }
     fn install_archived(&mut self, p: crate::world_archive::Payload) {
         if self.chunks.contains_key(&p.key) {
             return;
         }
+        self.queue_emitters(p.key, &p.chunk);
         if let Some(colors) = p.colors {
             self.colors.insert(
                 p.key,
@@ -102,6 +123,7 @@ impl World {
             (camera[1] as i32 + 150) / CHUNK,
         );
         if (key.0 - centre.0).abs() <= 5 && (key.1 - centre.1).abs() <= 5 {
+            self.queue_emitters(key, &chunk);
             self.chunks.insert(key, chunk);
             return Ok(());
         }
@@ -350,8 +372,13 @@ impl World {
                 && !crate::reactive_liquids::is_liquid(c.cells[i]))
                 || crate::reactive_liquids::solid_material(mat)
                     != crate::reactive_liquids::solid_material(c.cells[i]);
-            c.may_have_lava |= mat == crate::reactive_liquids::LAVA;
+            c.may_have_lava |= mat == crate::reactive_liquids::LAVA
+                || mat >= 96
+                    && crate::catalog::get().behavior(mat) == crate::reactive_liquids::LAVA;
             c.cells[i] = mat;
+            if crate::catalog::get().plasma_material(mat) {
+                self.material_emitters.push_back((x, y, mat));
+            }
             if let Some(colors) = self.colors.get_mut(&key) {
                 colors[i] = 0;
             }

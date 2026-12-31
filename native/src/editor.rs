@@ -230,6 +230,7 @@ struct Cell {
     anchor: u8,
     color: u32,
     water: f32,
+    thermal: [u32; 2],
 }
 fn cell(s: &Simulation, x: i32, y: i32) -> Option<Cell> {
     let (key, i) = World::location(x, y);
@@ -240,6 +241,11 @@ fn cell(s: &Simulation, x: i32, y: i32) -> Option<Cell> {
         anchor: c.anchors[i],
         color: s.world.color(x, y),
         water: c.water[i],
+        thermal: s
+            .world
+            .water_thermal
+            .get(&key)
+            .map_or([0, 0], |v| [v[i], v[crate::terrain::AREA + i]]),
     })
 }
 #[derive(Clone)]
@@ -861,7 +867,16 @@ impl Editor {
             c.dirty = true;
             c.modified = true;
         }
-        if old.water != value.water {
+        if old.thermal != value.thermal {
+            let state = s
+                .world
+                .water_thermal
+                .entry(key)
+                .or_insert_with(|| vec![0; crate::terrain::AREA * 2]);
+            state[i] = value.thermal[0];
+            state[crate::terrain::AREA + i] = value.thermal[1];
+        }
+        if old.water != value.water || old.thermal != value.thermal {
             self.water_edits.push((x, y));
         }
     }
@@ -883,12 +898,17 @@ impl Editor {
         let mut after = before.clone();
         if liquid {
             // Liquids replace foreground contents, never the geological backing.
-            after.mat = if self.material == 255 {
-                0
-            } else {
-                self.material
-            };
-            after.water = if self.material == 255 { 1.0 } else { 0.0 };
+            let water = crate::catalog::get().is_water(self.material);
+            after.mat = if water { 0 } else { self.material };
+            after.water = if water { 1.0 } else { 0.0 };
+            after.thermal = [
+                0,
+                if water && self.material != 255 {
+                    u32::from(self.material) << 24
+                } else {
+                    0
+                },
+            ];
             after.color = 0;
             after.anchor = 0;
         } else if self.background {
@@ -917,6 +937,7 @@ impl Editor {
             } else {
                 0
             };
+            after.thermal = [0, 0];
             if erase {
                 after.water = 0.0;
             }
@@ -968,6 +989,7 @@ impl Editor {
                 after.mat = original.mat;
                 after.color = original.color;
                 after.water = original.water;
+                after.thermal = original.thermal;
                 if after.mat != before.mat {
                     after.anchor = if after.back != 0
                         && after.mat != 0
@@ -1192,7 +1214,8 @@ impl Editor {
         } else if c.mat != 0 {
             c.mat
         } else if c.water > 0.025 {
-            255
+            let kind = (c.thermal[1] >> 24) as u8;
+            if kind == 0 { 255 } else { kind }
         } else if self.linked_background {
             c.back
         } else {

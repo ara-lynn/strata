@@ -19,7 +19,7 @@ fn loaded(world:vec2<i32>)->bool {
 fn wi(world:vec2<i32>)->u32{let c=world/128;let a=world%128;return u32(((c.y%8)*8+c.x%8)*16384+a.y*128+a.x);}
 fn wet(world:vec2<i32>)->f32{if !loaded(world){return 0.0;}return f32(water[wi(world)])/4096.0;}
 fn blocked(world:vec2<i32>)->bool{if !loaded(world){return true;}return textureLoad(materials,world%1024,0).r!=0u||bodies[wi(world)]!=0u;}
-fn fetch(at:vec2<i32>)->vec4<f32>{if any(at<vec2<i32>(0))||any(at>=vec2<i32>(512)){return vec4<f32>(0);}return previous[u32(at.y*512+at.x)];}
+fn fetch(at:vec2<i32>)->vec4<f32>{if any(at<vec2<i32>(0))||any(at>=vec2<i32>(512)){return vec4<f32>(0);}var v=previous[u32(at.y*512+at.x)];if p.wind.y>=2.0 {v.z=unpack2x16float(bitcast<u32>(v.z)&65535u).x;}return v;}
 fn sample(at:vec2<f32>)->vec4<f32>{let a=vec2<i32>(floor(at));let f=fract(at);return mix(mix(fetch(a),fetch(a+vec2<i32>(1,0)),f.x),mix(fetch(a+vec2<i32>(0,1)),fetch(a+vec2<i32>(1,1)),f.x),f.y);}
 @compute @workgroup_size(8,8)
 fn advect(@builtin(global_invocation_id) id:vec3<u32>){
@@ -54,6 +54,9 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
     }
     var origin=old-velocity*dt;
     for(var n=1;n<=4;n++){let point=vec2<i32>(vec2<f32>(world)-velocity*dt*f32(n)/4.0);if blocked(point){origin=old;break;}}
+    var kind=0u;
+    let marker=vec2<i32>(round(origin));
+    if p.wind.y>=2.0&&all(marker>=vec2<i32>(0))&&all(marker<vec2<i32>(512)) {kind=(bitcast<u32>(previous[u32(marker.y*512+marker.x)].z)>>16u)&255u;}
     var gas=sample(origin);gas.x*=exp(-dt*0.85);if gas.y>0.0{gas.y=max(0.0,gas.y-dt*1.8);}else{gas.y=min(0.0,gas.y+dt*0.3);}
     gas.z*=exp(-dt*2.8);gas.w*=exp(-dt*2.8);
     gas.z+=flow_delta.x+field_delta.x;gas.w+=flow_delta.y+field_delta.y;
@@ -68,11 +71,13 @@ fn advect(@builtin(global_invocation_id) id:vec3<u32>){
             let lobes=sin(wx*0.77+wy*0.43+t*7.0)+0.5*sin(wy*1.13-wx*0.39-t*5.0);
             let radius=source.position.z*(0.85+0.1*lobes);
             let weight=1.0-smoothstep(0.0,radius,length(d));
+            if p.wind.y>0.0&&weight>0.15&&source.position.w*weight>=gas.y {kind=u32(source.flow.z);}
             gas.x=max(gas.x,weight*0.95);if source.position.w<0.0 {gas.y=min(gas.y,source.position.w*weight);}else{gas.y=max(gas.y,source.position.w*weight);}gas=vec4<f32>(gas.xy,mix(gas.zw,source.flow.xy,weight*0.8));
         }
     }
     if wet(world)>0.12 {if gas.y>0.0{if gas.y>0.05{gas.x=max(gas.x,0.3);}gas.y=-min(0.25,gas.y);}gas.z*=0.3;gas.w*=0.3;}
-    if gas.x<0.006{gas.x=0.0;gas.y=0.0;if p.time.z==0.0||dot(gas.zw,gas.zw)<0.0001{gas=vec4<f32>(0);}}next[index]=gas;
+    if gas.x<0.006{gas.x=0.0;gas.y=0.0;if p.time.z==0.0||dot(gas.zw,gas.zw)<0.0001{gas=vec4<f32>(0);}}if p.wind.y>0.0 {if gas.y<=0.01||gas.x<0.006 {kind=0u;}gas.z=bitcast<f32>((pack2x16float(vec2<f32>(gas.z,0))&65535u)|((kind&255u)<<16u));}
+    next[index]=gas;
 }
 // Swept cosmetic contact against the actual filled portion of each liquid cell.
 fn spark_cell(cell:vec2<i32>,path_start:vec2<f32>,path_end:vec2<f32>)->bool {

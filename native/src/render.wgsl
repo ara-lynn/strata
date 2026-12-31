@@ -32,7 +32,7 @@ fn display_to_linear(color:vec3<f32>)->vec3<f32>{
     let c=clamp(color,vec3<f32>(0),vec3<f32>(1));
     return select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));
 }
-fn opacity(m:u32)->f32{if m<22u{return catalog_shadow[m];}return 1.0;}
+fn opacity(m:u32)->f32{if catalog_known(m){return catalog_shadow[m];}return 1.0;}
 struct House {position:vec4<f32>,state:vec4<f32>};
 @group(0) @binding(7) var buildings:texture_2d_array<u32>;
 @group(0) @binding(8) var<uniform> houses:array<House,8>;
@@ -48,7 +48,8 @@ struct Grain { data:vec4<f32>,motion:vec4<f32> };
 struct GasParams {origins:vec4<i32>,time:vec4<f32>,wind:vec4<f32>};
 @group(0) @binding(10) var<storage,read> gas_field:array<vec4<f32>>;
 @group(0) @binding(11) var<uniform> gas_p:GasParams;
-fn gas_at(pos:vec2<i32>)->vec4<f32>{let local=pos-gas_p.origins.zw;if any(local<vec2<i32>(0))||any(local>=vec2<i32>(512)){return vec4<f32>(0);}return gas_field[u32(local.y*512+local.x)];}
+fn gas_at(pos:vec2<i32>)->vec4<f32>{let local=pos-gas_p.origins.zw;if any(local<vec2<i32>(0))||any(local>=vec2<i32>(512)){return vec4<f32>(0);}var v=gas_field[u32(local.y*512+local.x)];if gas_p.wind.y>0.0 {v.z=unpack2x16float(bitcast<u32>(v.z)&65535u).x;}return v;}
+fn gas_kind(pos:vec2<i32>)->u32 {let local=pos-gas_p.origins.zw;if gas_p.wind.y<=0.0||any(local<vec2<i32>(0))||any(local>=vec2<i32>(512)){return 0u;}return (bitcast<u32>(gas_field[u32(local.y*512+local.x)].z)>>16u)&255u;}
 fn dynamic_cell(pos:vec2<i32>)->bool {
     if any(pos<vec2<i32>(0))||pos.x>=16384||pos.y>=5120{return false;}
     let chunk=pos/128;let slot=(chunk.y%8)*8+chunk.x%8;
@@ -143,7 +144,7 @@ fn cell(pos:vec2<i32>)->vec4<u32> {
     return data;
 }
 fn palette(m:u32)->vec3<f32> {
-    if m<22u{return catalog_visual[m].xyz/255.0;}
+    if catalog_known(m){return catalog_visual[m].xyz/255.0;}
     return vec3<f32>(133,106,68)/255.0;
 }
 // A shared snow material for terrain, attached grains and airborne powder.
@@ -215,7 +216,7 @@ fn rock_face(ip:vec2<i32>)->RockFace {
 // Optical coefficients from lighting.js, integrated in world-pixel distance.
 // Using a minimum attenuation per sample made nearby light stop after one pixel.
 fn material_absorption(m:u32)->f32 {
-    if m<22u{return catalog_visual[m].w;}
+    if catalog_known(m){return catalog_visual[m].w;}
     return 0.18;
 }
 fn optical_density(ip:vec2<i32>)->f32 {
@@ -485,7 +486,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     // groups of stones alternate with quiet gaps instead of uniform sprinkling.
     let group_noise=stone_noise(vec2<f32>(tile)*0.29+vec2<f32>(17,43));
     var abundance=clamp(0.75+group_noise*1.65,0.08,1.65);
-    let cluster_threshold=catalog_cut_cluster[min(mat,21u)];
+    let cluster_threshold=catalog_cut_cluster[min(mat,catalog_count-1u)];
     if cluster_threshold>0.0 {
         abundance*=smoothstep(cluster_threshold,cluster_threshold+0.2,group_noise);
     }
@@ -535,7 +536,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     let face=rock_face(ip);
     if data.r!=0u {
         color=palette(data.r)*(0.78+hash(ip)*0.16+hash(ip/vec2<i32>(9,3))*0.14);
-        let rocky=data.r==1u||data.r==2u||data.r==6u;
+        let kind=catalog_kind(data.r);let rocky=kind==1u||kind==2u||kind==6u;
         if rocky {color=rock_albedo(data.r,world);}
         let distance=face.distance+1.0;
         let edge=1.0-smoothstep(1.0,7.0,distance);
@@ -549,7 +550,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
                 if m==0u||m==2u{break;}}
         }
         // Discrete embedded stones on a quiet matrix; no fine grain overlay.
-        let texture=catalog_cut_texture[min(data.r,21u)];
+        let texture=catalog_cut_texture[min(data.r,catalog_count-1u)];
         if texture.x>0.0&&depth>0.0 {
             let inclusions=cut_stone_albedo(data.r,ip,texture);
             color=mix(color,inclusions,depth);
@@ -569,6 +570,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         }
         color*=illumination;
         if data.r==21u {color=snow_color(world,illumination);}
+        if catalog_known(data.r)&&data.r>=96u {let g=catalog_glow[data.r];emission+=g.rgb;emit_radius=max(emit_radius,g.w);}
     }
     for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let data=textureLoad(buildings,q,i32(n),0);if data.r!=0u{color=construction_color(data.r,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}if data.a!=0u{color=construction_color(8u,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}}}
     if data.r==0u&&depth>0.5&&p.actor.z>= -1.5 {
@@ -580,8 +582,8 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         let rgb=vec3<f32>(f32((data.b>>16u)&255u),f32((data.b>>8u)&255u),f32(data.b&255u))/255.0;
         color=rgb*max(vec3<f32>(0.06),surface_light(world,rock_normal(data.r,world),false));
     }
-    if data.r==18u||data.r==19u {
-        let m=data.r;let t=p.player.w;let lava=m==18u;
+    if catalog_kind(data.r)==18u||catalog_kind(data.r)==19u {
+        let m=data.r;let t=p.player.w;let lava=catalog_kind(m)==18u;
         let flow=sin(world.x*0.12+world.y*0.07-t*select(1.8,0.35,lava))+sin(world.x*0.035-world.y*0.09+t*0.24);
         let crust=smoothstep(0.2,1.3,flow+hash(ip/3)*0.4);
         let base=palette(m);
@@ -618,8 +620,12 @@ if !tile_reference{break;}}}
     }
     if amount>0.025&&data.r==0u {
         let illumination=lamp(world,false);
-        color=mix(color,catalog_water_tint*illumination,smoothstep(0.025,0.75,amount)*0.72);
-        if catalog_water_glow.w>0.0{emission+=display_to_linear(catalog_water_glow.rgb)*catalog_water_glow.w*clamp(amount,0.0,1.0);emit_radius=max(emit_radius,catalog_water_glow_radius);}
+        let chunk=ip/128;let slot=(chunk.y%8)*8+chunk.x%8;let local=ip%128;
+        let kind=water[6291456u+u32(slot*16384+local.y*128+local.x)]>>24u;
+        var tint=catalog_water_tint;var radiance=display_to_linear(catalog_water_glow.rgb)*catalog_water_glow.w;var radius=catalog_water_glow_radius;
+        if kind>=64u&&kind<catalog_count {tint=catalog_visual[kind].rgb/255.0;let g=catalog_glow[kind];radiance=g.rgb;radius=g.w;}
+        color=mix(color,tint*illumination,smoothstep(0.025,0.75,amount)*0.72);
+        if any(radiance>vec3<f32>(0)){emission+=radiance*clamp(amount,0.0,1.0);emit_radius=max(emit_radius,radius);}
         if water_density(ip-vec2<i32>(0,1))<0.08&&amount>0.16 {
             color+=vec3<f32>(0.1,0.25,0.3)*illumination;
             let ripple=sin(world.x*0.17+p.player.w*2.3)*1.5+sin(world.x*0.41-p.player.w*1.8)*0.65+surface_wave_height(ip)*5.0;
@@ -711,10 +717,15 @@ if !tile_reference{break;}}}
         let heat=max(0.0,gas.y);let flame=smoothstep(0.045,0.5,heat);let grey=select(vec3<f32>(0.13,0.14,0.15),vec3<f32>(0.68,0.73,0.76),gas.y< -0.01);
         color=mix(color,grey*clamp(lamp(world,true),vec3<f32>(0.22),vec3<f32>(1.8)),clamp(gas.x*(1.0-flame)*0.62,0.0,0.8));
         let fire_gradient=smoothstep(0.25,1.0,heat);
-        let firecolor=select(mix(vec3<f32>(1.0,0.16,0.015),vec3<f32>(1.0,0.92,0.55),fire_gradient),mix(fire_glow.rgb*0.35,mix(fire_glow.rgb,vec3<f32>(1),0.5),fire_gradient),any(abs(fire_glow.rgb-vec3<f32>(1))>vec3<f32>(0.001)));
+        var firecolor=select(mix(vec3<f32>(1.0,0.16,0.015),vec3<f32>(1.0,0.92,0.55),fire_gradient),mix(fire_glow.rgb*0.35,mix(fire_glow.rgb,vec3<f32>(1),0.5),fire_gradient),any(abs(fire_glow.rgb-vec3<f32>(1))>vec3<f32>(0.001)));
+        let kind=gas_kind(ip);var radiance=display_to_linear(firecolor*fire_glow.rgb)*fire_glow.w;var radius=fire_glow_radius;
+        if catalog_known(kind)&&catalog_kind(kind)==254u {
+            let tint=palette(kind);firecolor=mix(tint*0.35,mix(tint,vec3<f32>(1),0.4),fire_gradient);
+            let g=catalog_glow[kind];radiance=g.rgb*mix(0.35,1.0,fire_gradient);radius=g.w;
+        }
         let visible_flame=flame*min(1.0,gas.x*1.8);
         color=mix(color,firecolor,visible_flame);
-        emission+=display_to_linear(firecolor*fire_glow.rgb)*visible_flame*fire_glow.w;emit_radius=max(emit_radius,fire_glow_radius);
+        emission+=radiance*visible_flame;emit_radius=max(emit_radius,radius);
     }
     if p.actor.z>=0.0&&((cross.x==0.0&&cross.y>=2.0&&cross.y<=4.0)||(cross.y==0.0&&cross.x>=2.0&&cross.x<=4.0)){color=vec3<f32>(0.9,0.8,0.5);emission=vec3<f32>(0);blocked=true;}
     if p.actor.z>=0.0 {
@@ -775,7 +786,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
     let ndc=(pixel*scale+offset)/p.camera.zw*2.0-1.0;
     var color=palette(material);
-    if material<49u&&material!=21u {color*=lamp(world,false);}
+    if (material<49u||catalog_known(material))&&material!=21u {color*=lamp(world,false);}
     if material==21u {color=snow_color(world,lamp(world,false));}
     if (material==14u||material==16u)&&grains[ii].data.w>255.0 {let rgb=u32(grains[ii].data.w);color=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0*lamp(world,false);}
     if material==17u {let heat=clamp(grains[ii].data.w,0.0,1.0);color=mix(color,vec3<f32>(1.0,0.22,0.025),heat*heat);}
@@ -804,7 +815,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     if material==63u {leaf=19u;color=vec3<f32>(0.95,0.06,0.12)*max(vec3<f32>(0.35),lamp(world,false));}
     if material==64u {leaf=20u;color=vec3<f32>(1,0.86,0.58)*max(vec3<f32>(0.35),lamp(world,false));}
     var glow=vec4<f32>(0,0,0,-1);
-    if material<22u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
+    if catalog_known(material)&&catalog_kind(material)!=255u {let g=catalog_glow[material];let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
     if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
     if material==54u && grains[ii].motion.w>0.0 && any(catalog_glow[18u].rgb>vec3<f32>(0)) {glow=vec4<f32>(catalog_glow[18u].rgb*4.0*grains[ii].motion.w*smoothstep(0.0,0.2,grains[ii].data.w),min(6.0,catalog_glow[18u].w));}
     if is_insect&&grains[ii].motion.z>0.0 {

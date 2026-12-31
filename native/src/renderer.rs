@@ -43,6 +43,8 @@ impl RenderParticle {
     }
 }
 pub struct Renderer {
+    emissive_terrain: std::collections::HashSet<strata_native::world::Key>,
+    authored_emission: bool,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub surface: Option<wgpu::Surface<'static>>,
@@ -759,6 +761,12 @@ impl Renderer {
             pipeline,
             bloom,
             disable_bloom: false,
+            emissive_terrain: Default::default(),
+            authored_emission: strata_native::catalog::get().materials.iter().any(|d| {
+                d.base.is_some()
+                    && !strata_native::catalog::get().is_water(d.id)
+                    && d.glow.intensity > 0.0
+            }),
             last_fire_tick: None,
             particles,
             splashes,
@@ -821,6 +829,7 @@ impl Renderer {
     }
     pub fn reset_world(&mut self, tick: u64) {
         self.slots.clear();
+        self.emissive_terrain.clear();
         self.environment.reset(&self.device, &self.queue, tick);
         self.bodies.clear();
         self.bloom.active = false;
@@ -901,11 +910,24 @@ impl Renderer {
                     if !changed && !chunk.dirty {
                         continue;
                     }
+                    let mut emissive = false;
                     for i in 0..AREA {
+                        if self.authored_emission && chunk.cells[i] >= 96 {
+                            emissive |= strata_native::catalog::get()
+                                .definition(chunk.cells[i])
+                                .glow
+                                .intensity
+                                > 0.0;
+                        }
                         self.upload[i * 4] = chunk.cells[i] as u32;
                         self.upload[i * 4 + 1] = chunk.background[i] as u32;
                         self.upload[i * 4 + 2] = sim.world.colors.get(&key).map_or(0, |c| c[i]);
                         self.upload[i * 4 + 3] = chunk.anchors[i] as u32;
+                    }
+                    if emissive {
+                        self.emissive_terrain.insert(key);
+                    } else {
+                        self.emissive_terrain.remove(&key);
                     }
                     if chunk.dirty {
                         sim.world.chunks.get_mut(&key).unwrap().dirty = false;
@@ -1068,6 +1090,13 @@ impl Renderer {
             .is_some_and(|t| sim.tick.saturating_sub(t) < 120);
         self.bloom.active = !self.disable_bloom
             && (fire_recent
+                || self.environment.water.emissive_active()
+                || self.emissive_terrain.iter().any(|&(x, y)| {
+                    ((x * 128) as f32) < camera[0] + 400.0
+                        && (x * 128 + 128) as f32 > camera[0]
+                        && ((y * 128) as f32) < camera[1] + 300.0
+                        && (y * 128 + 128) as f32 > camera[1]
+                })
                 || sim.reactive_liquids.glowing
                 || self.bodies.iter().any(|b| b.glow[3] > 0.0));
         for insect in sim

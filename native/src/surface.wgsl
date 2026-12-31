@@ -10,7 +10,7 @@ fn mat(q:vec2<i32>)->u32 {
     if tag.z!=1||any(tag.xy!=c){return 0u;}
     return textureLoad(materials,q%1024,0).r;
 }
-fn rock(m:u32)->bool{return m==1u||m==2u||m==5u||m==6u||m==10u||m==12u;}
+fn rock(material:u32)->bool{let m=catalog_kind(material);return m==1u||m==2u||m==5u||m==6u||m==10u||m==12u;}
 @compute @workgroup_size(8,8)
 fn seed(@builtin(global_invocation_id) id:vec3<u32>) {
     if any(id.xy>=vec2<u32>(512)){return;}

@@ -55,6 +55,7 @@ fn material_variants_are_separate_until_explicit_apply_and_invalid_edits_are_ato
     let path = dir.path().join("catalog/materials.json");
     let before = std::fs::read(&path).unwrap();
     let mut v = MaterialVariant {
+        runtime_id: None,
         version: 1,
         id: "blue_stone".into(),
         flame: false,
@@ -75,6 +76,7 @@ fn material_variants_are_separate_until_explicit_apply_and_invalid_edits_are_ato
 fn custom_water_and_fire_can_be_saved_and_applied_as_separate_recipes() {
     let dir = project();
     let mut water = MaterialVariant {
+        runtime_id: None,
         version: 1,
         id: "purple_water".into(),
         flame: false,
@@ -84,6 +86,7 @@ fn custom_water_and_fire_can_be_saved_and_applied_as_separate_recipes() {
     water.save(dir.path()).unwrap();
     water.apply(dir.path()).unwrap();
     let mut fire = MaterialVariant {
+        runtime_id: None,
         version: 1,
         id: "blue_fire".into(),
         flame: true,
@@ -150,4 +153,63 @@ fn placing_custom_pixels_and_actors_uses_map_undo_and_save() {
                 .as_ref()
                 .is_some_and(|r| r.colors.iter().any(|c| *c == 0xa17b55))
     }));
+}
+
+#[test]
+fn independent_material_ids_survive_reload_without_replacing_base_slots() {
+    let dir = project();
+    let path = dir.path().join("catalog/materials.json");
+    let original = std::fs::read(&path).unwrap();
+    let mut ids = Vec::new();
+    for (name, base, flame) in [
+        ("water_z", 255, false),
+        ("stone_z", 2, false),
+        ("fire_z", 8, true),
+    ] {
+        let mut v = MaterialVariant {
+            runtime_id: None,
+            version: 1,
+            id: name.into(),
+            flame,
+            definition: catalog::get().definition(base).clone(),
+        };
+        v.definition.color = [33, 100, 220];
+        v.definition.name = name.into();
+        v.save(dir.path()).unwrap();
+        let p = dir.path().join(format!("library/materials/{name}.json"));
+        let saved: MaterialVariant = read_json(&p).unwrap();
+        let id = saved.runtime_id.unwrap();
+        assert!(id >= 96);
+        assert!(!ids.contains(&id));
+        ids.push(id);
+        saved.save(dir.path()).unwrap();
+        assert_eq!(
+            read_json::<MaterialVariant>(&p).unwrap().runtime_id,
+            Some(id)
+        );
+    }
+    let c = catalog::Catalog::load(&dir.path().join("catalog")).unwrap();
+    assert_eq!(c.definition(ids[0]).base, Some(255));
+    assert_eq!(c.definition(ids[1]).base, Some(2));
+    assert_eq!(
+        c.definition(ids[2]).phase,
+        Some(strata_native::engine::material::Phase::Plasma)
+    );
+    assert_eq!(
+        c.definition(255).color,
+        serde_json::from_slice::<catalog::MaterialFile>(&original)
+            .unwrap()
+            .materials
+            .into_iter()
+            .find(|d| d.id == 255)
+            .unwrap()
+            .color
+    );
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    let mut duplicate: MaterialVariant =
+        read_json(&dir.path().join("library/materials/stone_z.json")).unwrap();
+    duplicate.runtime_id = Some(ids[0]);
+    assert!(duplicate.save(dir.path()).is_err());
+    let reloaded = catalog::Catalog::load(&dir.path().join("catalog")).unwrap();
+    assert_eq!(reloaded.definition(ids[1]).name, "stone_z");
 }

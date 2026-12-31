@@ -263,7 +263,7 @@ impl FireSystem {
         allowed: Option<u32>,
     ) -> Option<Fuel> {
         let mat = world.get(x.floor() as i32, y.floor() as i32)?;
-        if matches!(mat, 8 | 12 | 14 | 15 | 17) {
+        if matches!(crate::catalog::get().behavior(mat), 8 | 12 | 14 | 15 | 17) {
             return Some(Fuel::Terrain(x.floor() as i32, y.floor() as i32));
         }
         physics
@@ -273,10 +273,9 @@ impl FireSystem {
     fn position(physics: &Physics, world: &World, fuel: Fuel) -> Option<[f32; 2]> {
         match fuel {
             Fuel::Terrain(x, y) => {
-                if world
-                    .get(x, y)
-                    .is_some_and(|m| matches!(m, 8 | 12 | 14 | 15 | 17))
-                {
+                if world.get(x, y).is_some_and(|m| {
+                    matches!(crate::catalog::get().behavior(m), 8 | 12 | 14 | 15 | 17)
+                }) {
                     Some([x as f32 + 0.5, y as f32 + 0.5])
                 } else {
                     None
@@ -554,10 +553,9 @@ impl FireSystem {
                 for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                     match fuel {
                         Fuel::Terrain(x, y) => {
-                            if world
-                                .get(x + dx, y + dy)
-                                .is_some_and(|m| matches!(m, 8 | 12 | 14 | 15 | 17))
-                            {
+                            if world.get(x + dx, y + dy).is_some_and(|m| {
+                                matches!(crate::catalog::get().behavior(m), 8 | 12 | 14 | 15 | 17)
+                            }) {
                                 spread.push((
                                     Fuel::Terrain(x + dx, y + dy),
                                     site.chain_age,
@@ -612,7 +610,7 @@ impl FireSystem {
                 Fuel::Body(id, x, y) => physics.scorch(id, x, y),
                 Fuel::Terrain(x, y) => {
                     if let Some(mat) = world.get(x, y)
-                        && matches!(mat, 8 | 12)
+                        && matches!(crate::catalog::get().behavior(mat), 8 | 12)
                     {
                         world.set_colored(x, y, mat, 0x352e25);
                     }

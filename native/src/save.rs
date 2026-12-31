@@ -81,6 +81,13 @@ impl PackedRaster {
             .map(|c| c.unpack(self.width * self.height, 0xffffff))
             .transpose()?
             .unwrap_or_default();
+        let cells = self.cells.unpack(self.width * self.height, 254)?;
+        ensure!(
+            cells
+                .iter()
+                .all(|m| crate::catalog::get().contains(*m as u8)),
+            "unknown raster material"
+        );
         Ok(Raster {
             trunk: self
                 .trunk
@@ -94,12 +101,7 @@ impl PackedRaster {
             width: self.width,
             height: self.height,
             origin: self.origin,
-            cells: self
-                .cells
-                .unpack(self.width * self.height, 21)?
-                .into_iter()
-                .map(|v| v as u8)
-                .collect(),
+            cells: cells.into_iter().map(|v| v as u8).collect(),
         })
     }
 }
@@ -119,6 +121,8 @@ pub(crate) struct SavedChunk {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default)]
+    material_bindings: Vec<(u8, String)>,
     #[serde(default)]
     welds: Vec<crate::engine::welds::WeldSpec>,
     #[serde(default)]
@@ -252,6 +256,12 @@ impl Snapshot {
             "water checkpoint is not complete"
         );
         let header = Self {
+            material_bindings: crate::catalog::get()
+                .materials
+                .iter()
+                .filter(|d| d.base.is_some())
+                .map(|d| (d.id, d.key.clone()))
+                .collect(),
             welds: s.physics.welds.specs(),
             thermal_curve: Some(crate::thermal::curve()?),
             thermal_mass_per_cell: Some(
@@ -339,6 +349,13 @@ impl Snapshot {
         self.restore_with_contacts(true)
     }
     fn restore_with_contacts(mut self, initialize_contacts: bool) -> Result<Simulation> {
+        ensure!(
+            self.material_bindings
+                .iter()
+                .all(|(id, key)| crate::catalog::get().contains(*id)
+                    && crate::catalog::get().definition(*id).key == *key),
+            "save requires its original material library IDs"
+        );
         ensure!(
             self.game_id == crate::game_data::initial().manifest.id,
             "save belongs to a different game: {}",
@@ -437,7 +454,14 @@ impl Snapshot {
                 s.world.water_momentum.insert(c.key, data);
             }
             let bytes = |r: Runs| -> Result<Vec<u8>> {
-                Ok(r.unpack(AREA, 21)?.into_iter().map(|v| v as u8).collect())
+                let values = r.unpack(AREA, 254)?;
+                ensure!(
+                    values
+                        .iter()
+                        .all(|v| crate::catalog::get().contains(*v as u8)),
+                    "unknown saved material ID"
+                );
+                Ok(values.into_iter().map(|v| v as u8).collect())
             };
             ensure!(
                 !s.world.chunks.contains_key(&c.key) && !s.world.archive.files.contains_key(&c.key),
@@ -486,7 +510,10 @@ impl Snapshot {
                     }
                 }
             }
-            chunk.may_have_lava = chunk.cells.contains(&crate::reactive_liquids::LAVA);
+            chunk.may_have_lava = chunk
+                .cells
+                .iter()
+                .any(|m| crate::catalog::get().behavior(*m) == crate::reactive_liquids::LAVA);
             s.world.restore_chunk(c.key, chunk, self.camera)?;
         }
         if self.generator != target_version {

@@ -96,7 +96,14 @@ impl GpuSurface {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("platform depth and rounded cave shoulders"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("surface.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "{}\n{}",
+                    strata_native::catalog::get().shader_constants(),
+                    include_str!("surface.wgsl")
+                )
+                .into(),
+            ),
         });
         let pipelines = ["seed", "jump"].map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

@@ -63,6 +63,8 @@ pub struct GpuWater {
     thermal_ack_upload: Vec<[i32; 4]>,
     thermal_ack_pipeline: wgpu::ComputePipeline,
     thermal_active: bool,
+    variants_active: bool,
+    emissive_slots: u64,
     thermal_slots: u64,
     thermal_sources: Vec<[f32; 8]>,
     thermal_bins: Vec<Vec<u32>>,
@@ -136,7 +138,7 @@ pub struct GpuWater {
     desired_tick: u64,
     rect: [i32; 4],
     queued_pours: Vec<[i32; 4]>,
-    editor_overrides: HashMap<Key, HashMap<usize, f32>>,
+    editor_overrides: HashMap<Key, HashMap<usize, (f32, [u32; 2])>>,
     pour_count: u32,
     previous_player_velocity: Option<f32>,
     last_hydro_tick: u64,
@@ -176,7 +178,13 @@ impl GpuWater {
             );
             self.contact_water_possible |= units.iter().any(|&v| v > 0);
             if let Some(thermal) = world.water_thermal.remove(&key) {
-                self.thermal_active = true;
+                self.emissive_slots &= !(1u64 << slot);
+                if Self::emissive_state(&thermal) {
+                    self.emissive_slots |= 1u64 << slot;
+                }
+                self.variants_active |= thermal[AREA..].iter().any(|v| v >> 24 != 0);
+                self.thermal_active |= thermal[..AREA].iter().any(|v| *v != 0)
+                    || thermal[AREA..].iter().any(|v| v & 0xffffff != 0);
                 self.thermal_slots |= 1u64 << slot;
                 for field in 0..2 {
                     queue.write_buffer(
@@ -234,6 +242,19 @@ impl GpuWater {
                 bytemuck::cast_slice(&self.thermal_ack_upload),
             );
         }
+    }
+    pub fn emissive_active(&self) -> bool {
+        self.emissive_slots != 0
+            || self.contact_water_possible
+                && strata_native::catalog::get().definition(255).glow.intensity > 0.0
+    }
+    fn emissive_state(state: &[u32]) -> bool {
+        state[AREA..].iter().any(|v| {
+            let id = (v >> 24) as u8;
+            id != 0
+                && strata_native::catalog::get().contains(id)
+                && strata_native::catalog::get().definition(id).glow.intensity > 0.0
+        })
     }
     pub fn thermal_active(&self) -> bool {
         self.thermal_active
@@ -511,7 +532,8 @@ impl GpuWater {
             label: Some("conservative water compute"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+                    strata_native::catalog::get().shader_constants(),
                     include_str!("body-common.wgsl"),
                     include_str!("engine/field-response.wgsl"),
                     include_str!("engine/flow-response.wgsl"),
@@ -627,6 +649,8 @@ impl GpuWater {
             thermal_ack_pipeline,
             thermal_curve: strata_native::thermal::curve().expect("validated thermal phases"),
             thermal_active: false,
+            variants_active: false,
+            emissive_slots: 0,
             thermal_slots: 0,
             thermal_sources: Vec::new(),
             thermal_bins: Vec::new(),
@@ -795,8 +819,14 @@ impl GpuWater {
                 }
             }
             if let Some(edits) = self.editor_overrides.remove(&key) {
-                for (i, value) in edits {
+                for (i, (value, state)) in edits {
                     c.water[i] = value;
+                    let thermal = world
+                        .water_thermal
+                        .entry(key)
+                        .or_insert_with(|| vec![0; AREA * 2]);
+                    thermal[i] = state[0];
+                    thermal[AREA + i] = state[1];
                     c.modified = true;
                 }
             }
@@ -924,10 +954,17 @@ impl GpuWater {
                 bytemuck::cast_slice(&clear),
             );
         }
+        self.emissive_slots &= !(1u64 << slot);
         let clear_thermal = self.thermal_slots & (1u64 << slot) != 0;
         self.thermal_slots &= !(1u64 << slot);
         if let Some(thermal) = world.water_thermal.remove(&key) {
-            self.thermal_active = true;
+            self.emissive_slots &= !(1u64 << slot);
+            if Self::emissive_state(&thermal) {
+                self.emissive_slots |= 1u64 << slot;
+            }
+            self.variants_active |= thermal[AREA..].iter().any(|v| v >> 24 != 0);
+            self.thermal_active |= thermal[..AREA].iter().any(|v| *v != 0)
+                || thermal[AREA..].iter().any(|v| v & 0xffffff != 0);
             self.thermal_slots |= 1u64 << slot;
             for component in 0..2 {
                 queue.write_buffer(
@@ -1045,7 +1082,8 @@ impl GpuWater {
                     | (u32::from(!self.reference_region_water_steps) << 4)
                     | (u32::from(self.surface_cache_active) << 5)
                     | (u32::from(!self.reference_full_snapshots) << 6)
-                    | (u32::from(self.reference_wave_reads) << 7),
+                    | (u32::from(self.reference_wave_reads) << 7)
+                    | (u32::from(self.variants_active) << 8),
                 u32::from(player.is_some()) | (u32::from(rising_start) << 1),
             ]));
         }
@@ -1464,10 +1502,16 @@ impl GpuWater {
             if self.readbacks.contains_key(&key)
                 && let Some(c) = world.chunks.get(&key)
             {
-                self.editor_overrides
-                    .entry(key)
-                    .or_default()
-                    .insert(i, c.water[i]);
+                self.editor_overrides.entry(key).or_default().insert(
+                    i,
+                    (
+                        c.water[i],
+                        world
+                            .water_thermal
+                            .get(&key)
+                            .map_or([0, 0], |t| [t[i], t[AREA + i]]),
+                    ),
+                );
             }
         }
         let keys: HashSet<_> = cells
@@ -1490,6 +1534,32 @@ impl GpuWater {
                     slot as u64 * TILE_BYTES,
                     bytemuck::cast_slice(&units),
                 );
+                if let Some(t) = world.water_thermal.get(&key) {
+                    self.emissive_slots &= !(1u64 << slot);
+                    if Self::emissive_state(t) {
+                        self.emissive_slots |= 1u64 << slot;
+                    }
+                    self.thermal_slots |= 1u64 << slot;
+                    self.variants_active |= t[AREA..].iter().any(|v| v >> 24 != 0);
+                    self.thermal_active |= t[..AREA].iter().any(|v| *v != 0)
+                        || t[AREA..].iter().any(|v| v & 0xffffff != 0);
+                    for j in 0..2 {
+                        queue.write_buffer(
+                            &self.buffer,
+                            ((5 + j) * SLOTS + slot) as u64 * TILE_BYTES,
+                            bytemuck::cast_slice(&t[j * AREA..(j + 1) * AREA]),
+                        );
+                    }
+                } else if self.thermal_slots & (1u64 << slot) != 0 {
+                    let clear = vec![0u32; AREA];
+                    for j in 5..=6 {
+                        queue.write_buffer(
+                            &self.buffer,
+                            (j * SLOTS + slot) as u64 * TILE_BYTES,
+                            bytemuck::cast_slice(&clear),
+                        );
+                    }
+                }
             }
         }
     }
@@ -1532,6 +1602,8 @@ impl GpuWater {
         self.thermal_acks.clear();
         self.thermal_ack_upload.clear();
         self.thermal_active = false;
+        self.variants_active = false;
+        self.emissive_slots = 0;
         self.thermal_slots = 0;
         self.thermal_sources.clear();
         self.thermal_pending = 0;

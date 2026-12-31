@@ -11,7 +11,8 @@ fn validate(source: String) {
 #[test]
 fn water_shader_is_valid() {
     validate(format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        strata_native::catalog::get().shader_constants(),
         include_str!("../src/body-common.wgsl"),
         include_str!("../src/engine/field-response.wgsl"),
         include_str!("../src/engine/flow-response.wgsl"),
@@ -63,7 +64,11 @@ fn skylight_shader_is_valid() {
 
 #[test]
 fn platform_relief_compute_shader_is_valid() {
-    validate(include_str!("../src/surface.wgsl").into());
+    validate(format!(
+        "{}\n{}",
+        strata_native::catalog::get().shader_constants(),
+        include_str!("../src/surface.wgsl")
+    ));
 }
 
 #[test]

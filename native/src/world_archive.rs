@@ -65,10 +65,19 @@ pub(crate) fn unpack(saved: SavedChunk) -> Result<Payload> {
     }
     let thermal = thermal.map(Arc::new);
     let bytes = |v: Runs| -> Result<Vec<u8>> {
-        Ok(v.unpack(AREA, 21)?.into_iter().map(|v| v as u8).collect())
+        let values = v.unpack(AREA, 254)?;
+        anyhow::ensure!(
+            values
+                .iter()
+                .all(|v| crate::catalog::get().contains(*v as u8)),
+            "unknown archived material"
+        );
+        Ok(values.into_iter().map(|v| v as u8).collect())
     };
     let cells = bytes(saved.cells)?;
-    let may_have_lava = cells.contains(&crate::reactive_liquids::LAVA);
+    let may_have_lava = cells
+        .iter()
+        .any(|m| crate::catalog::get().behavior(*m) == crate::reactive_liquids::LAVA);
     Ok(Payload {
         key: saved.key,
         chunk: Arc::new(Chunk {

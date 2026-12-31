@@ -132,6 +132,7 @@ impl Studio {
             )
         });
         let material = MaterialVariant {
+            runtime_id: None,
             version: 1,
             flame: false,
             id: "new_material".into(),
@@ -204,7 +205,10 @@ impl Studio {
                 }
             }
             for path in editor_assets::files(root, "materials") {
-                match editor_assets::read_json::<MaterialVariant>(&path) {
+                match editor_assets::read_json::<MaterialVariant>(&path).and_then(|v| {
+                    v.validate(root)?;
+                    Ok(v)
+                }) {
                     Ok(v) => self.materials.push(v),
                     Err(e) => self.message = format!("{}: {e}", path.display()),
                 }
@@ -243,12 +247,23 @@ impl Studio {
         match result {
             Ok(()) => {
                 self.material_dirty = false;
+                if let Some(root) = &self.root {
+                    if let Ok(saved) = editor_assets::read_json::<MaterialVariant>(
+                        &root
+                            .join("library/materials")
+                            .join(format!("{}.json", self.material.id)),
+                    ) {
+                        self.material = saved;
+                    }
+                }
                 if let Some(index) = self.materials.iter().position(|m| m.id == self.material.id) {
                     self.materials[index] = self.material.clone();
                 } else {
                     self.materials.push(self.material.clone());
                 }
-                self.message = "Вариант материала сохранён в библиотеке".into();
+                self.message =
+                    "Материал сохранён. Новый ID доступен после перезапуска редактора и игры"
+                        .into();
                 true
             }
             Err(e) => {
@@ -1016,6 +1031,21 @@ impl Studio {
                         }
                     });
                 }
+                let pending = self
+                    .materials
+                    .iter()
+                    .filter(|v| {
+                        v.runtime_id
+                            .is_none_or(|id| !strata_native::catalog::get().contains(id))
+                    })
+                    .collect::<Vec<_>>();
+                if !pending.is_empty() {
+                    ui.separator();
+                    ui.label("Новые материалы · после перезапуска");
+                    for v in pending {
+                        ui.add_enabled(false,egui::Button::new(&v.definition.name)).on_hover_text("Сохраните карту и перезапустите редактор: для нового ID компилируются числовые таблицы и GPU-шейдеры.");
+                    }
+                }
             }
             Mode::Scene | Mode::Decoration => {
                 ui.horizontal(|ui| {
@@ -1128,6 +1158,7 @@ impl Studio {
                     definition.glow = strata_native::catalog::get().fire_glow;
                     definition.color = definition.glow.color;
                     self.material = MaterialVariant {
+                        runtime_id: None,
                         version: 1,
                         id: "fire_variant".into(),
                         flame: true,
@@ -1136,7 +1167,7 @@ impl Studio {
                 }
 
                 for &id in &strata_native::catalog::get().palette {
-                    if id != 0 {
+                    if id != 0 && strata_native::catalog::get().definition(id).base.is_none() {
                         let d = strata_native::catalog::get().definition(id);
                         if ui
                             .selectable_label(
@@ -1149,6 +1180,7 @@ impl Studio {
                                 self.message = "Сохраните или сбросьте текущий вариант".into();
                             } else {
                                 self.material = MaterialVariant {
+                                    runtime_id: None,
                                     version: 1,
                                     flame: false,
                                     id: format!("{}_variant", d.key),
@@ -1169,6 +1201,7 @@ impl Studio {
                 if ui.button("Новый вариант").clicked() {
                     if !self.material_dirty {
                         self.material.id = format!("material_{}", self.materials.len() + 1);
+                        self.material.runtime_id = None;
                         self.material.definition.name = "Новый материал".into();
                         self.material_dirty = true;
                     }
@@ -1673,7 +1706,7 @@ impl Studio {
                 }
                 self.material_dirty |= changed;
                 ui.separator();
-                ui.small(format!("Вариант базового типа: {}\nПрименение изменит этот материал во всём проекте. Физические свойства требуют перезапуска.",if m.flame {"огонь / плазма"}else{m.definition.key.as_str()}));
+                ui.small(format!("Основа поведения: {}\nСохранение создаёт самостоятельный материал. Для новых свойств требуется перезапуск. Применение к основе отдельно изменит исходный материал во всём проекте.",if m.flame {"огонь / плазма"}else{m.definition.key.as_str()}));
                 if ui.button("Применить к базовому материалу").clicked()
                 {
                     let result = self

@@ -125,10 +125,14 @@ pub fn validate_checkpoint(v: &[u32]) -> anyhow::Result<()> {
     anyhow::ensure!(
         v.len() == n * 2
             && v[..n].iter().all(|&q| f32::from_bits(q).is_finite())
-            && v[n..].iter().all(|&m| m & !0x3ffff == 0
+            && v[n..].iter().all(|&m| m & !0xff03ffff == 0
+                && ((m >> 24) == 0
+                    || ((64..=254).contains(&(m >> 24))
+                        && crate::catalog::get().contains((m >> 24) as u8)
+                        && crate::catalog::get().is_water((m >> 24) as u8)))
                 && (m & 65535) <= 32768
                 && (m & 131072 == 0 || m & 65535 == 0)
-                && (m == 0 || m & 65535 > 0 || m & 131072 != 0)),
+                && (m & 0xffffff == 0 || m & 65535 > 0 || m & 131072 != 0)),
         "invalid thermal checkpoint"
     );
     Ok(())

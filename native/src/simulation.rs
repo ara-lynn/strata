@@ -1081,6 +1081,49 @@ impl Simulation {
             }
         }
     }
+    fn emit_material_plasma(&mut self) {
+        let room = 256usize.saturating_sub(self.fire.sources.len());
+        if room == 0 || self.world.material_emitters.is_empty() {
+            return;
+        }
+        let mut groups: std::collections::BTreeMap<(i32, i32, u8), (f32, f32, u32)> =
+            Default::default();
+        for _ in 0..self.world.material_emitters.len().min(4096) {
+            let (x, y, id) = self.world.material_emitters.pop_front().unwrap();
+            if (x as f32) < self.camera[0] - 16.0
+                || (x as f32) > self.camera[0] + 416.0
+                || (y as f32) < self.camera[1] - 16.0
+                || (y as f32) > self.camera[1] + 316.0
+            {
+                self.world.material_emitters.push_back((x, y, id));
+                continue;
+            }
+            if self.world.get(x, y) != Some(id) {
+                continue;
+            }
+            let key = (x.div_euclid(4), y.div_euclid(4), id);
+            if groups.len() >= room && !groups.contains_key(&key) {
+                self.world.material_emitters.push_back((x, y, id));
+                continue;
+            }
+            self.world.set(x, y, 0);
+            let group = groups.entry(key).or_default();
+            group.0 += x as f32 + 0.5;
+            group.1 += y as f32 + 0.5;
+            group.2 += 1;
+        }
+        for ((_, _, id), (x, y, n)) in groups {
+            self.fire.sources.push(crate::fire::FireSource {
+                position: [
+                    x / n as f32,
+                    y / n as f32,
+                    (2.0 + (n as f32).sqrt()).min(8.0),
+                    1.4,
+                ],
+                flow: [0.0, -30.0, id as f32, 0.0],
+            });
+        }
+    }
     pub fn step(&mut self, input: &Input, aim: [f32; 2], dt: f32) {
         self.gpu_grains
             .history
@@ -1343,6 +1386,7 @@ impl Simulation {
             [self.player.x, self.player.y + 8.0],
             dt,
         );
+        self.emit_material_plasma();
         self.enemies.emit_effects(
             &mut self.sparks,
             &mut self.fire.sources,

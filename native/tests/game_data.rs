@@ -46,6 +46,18 @@ fn wait(watcher: &Watcher) -> Event {
 #[test]
 fn embedded_and_external_packages_preserve_pixels_layout_and_parameters() {
     let dir = fixture();
+    // The live editor may legitimately modify the shared project while tests run.
+    // Compare the embedded build snapshot with an identical external snapshot.
+    std::fs::write(
+        dir.path().join("catalog/materials.json"),
+        strata_native::catalog::MATERIALS_JSON,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("catalog/objects.json"),
+        strata_native::catalog::OBJECTS_JSON,
+    )
+    .unwrap();
     let embedded = GamePack::load(None, None).unwrap();
     let external = GamePack::load(Some(dir.path()), None).unwrap();
     assert!(embedded.live_compatible(&external));

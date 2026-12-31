@@ -19,6 +19,8 @@ fn default_friction() -> f32 {
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_color: Option<[u8; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub particle_flutter: Option<crate::particle_flutter_data::Definition>,
@@ -177,14 +179,16 @@ pub struct Catalog {
     profiles: [crate::engine::material::MaterialProfile; 256],
     material_library: crate::engine::material_library::MaterialLibrary,
     material_indices: [Option<crate::engine::material_library::MaterialIndex>; 256],
+    definitions: [Option<usize>; 256],
+    bases: [u8; 256],
     bodies: Vec<BodyDef>,
     pub fire_glow: crate::glow::Glow,
 }
 fn key(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 64
+        && s.len() <= 96
         && s.bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
 }
 fn positive(v: f32, max: f32) -> bool {
     v.is_finite() && v > 0.0 && v <= max
@@ -268,9 +272,12 @@ impl Catalog {
         let ids: HashSet<_> = m.materials.iter().map(|v| v.id).collect();
         let keys: HashSet<_> = m.materials.iter().map(|v| &v.key).collect();
         ensure!(
-            m.materials.len() == 23
-                && ids.len() == 23
-                && keys.len() == 23
+            m.materials.len() <= 214
+                && ids.len() == m.materials.len()
+                && keys.len() == m.materials.len()
+                && ids
+                    .iter()
+                    .all(|id| *id < 22 || (64..=254).contains(id) || *id == 255)
                 && (0..22).all(|id| ids.contains(&id))
                 && ids.contains(&255),
             "material IDs 0..21 and water tool 255 must remain stable and unique"
@@ -300,7 +307,7 @@ impl Catalog {
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
             ensure!(
-                d.water_color.is_none() || d.id == 255,
+                d.water_color.is_none() || d.id == 255 || d.base == Some(255),
                 "water color belongs to water profile"
             );
             particle_flutter[d.id as usize] = d
@@ -334,7 +341,10 @@ impl Catalog {
                 "invalid field response for {}",
                 d.key
             );
-            let fallback = original.materials.iter().find(|v| v.id == d.id);
+            let fallback = original
+                .materials
+                .iter()
+                .find(|v| v.id == d.base.unwrap_or(d.id));
             let phase = d
                 .phase
                 .or_else(|| fallback.and_then(|v| v.phase))
@@ -346,10 +356,16 @@ impl Catalog {
                 d.key
             );
             ensure!(
-                original
-                    .materials
-                    .iter()
-                    .any(|v| v.id == d.id && v.key == d.key),
+                if let Some(base) = d.base {
+                    (64..=254).contains(&d.id)
+                        && (original.materials.iter().any(|v| v.id == base && base != 0)
+                            || base == 254 && phase == crate::engine::material::Phase::Plasma)
+                } else {
+                    original
+                        .materials
+                        .iter()
+                        .any(|v| v.id == d.id && v.key == d.key)
+                },
                 "material ID/key remapping: {}",
                 d.key
             );
@@ -360,7 +376,7 @@ impl Catalog {
             ensure!(
                 d.editor_color <= 0xffffff
                     && ids.contains(&d.debris)
-                    && (d.debris != 255 || d.id == 255),
+                    && (d.debris != 255 || d.id == 255 || d.base == Some(255)),
                 "invalid debris or editor color for {}",
                 d.key
             );
@@ -397,7 +413,7 @@ impl Catalog {
             ensure!(d.glow.valid(), "invalid material glow for {}", d.key);
             ensure!(
                 d.liquid.is_none_or(|l| l.valid())
-                    && (matches!(d.id, 18 | 19) == d.liquid.is_some()),
+                    && (matches!(d.base.unwrap_or(d.id), 18 | 19) == d.liquid.is_some()),
                 "invalid liquid parameters for {}",
                 d.key
             );
@@ -446,7 +462,7 @@ impl Catalog {
             p.collision_class = classes[&(p.loose, p.friction.to_bits())];
         }
         ensure!(
-            m.editor_palette.len() <= 24
+            m.editor_palette.len() <= 214
                 && !m.editor_palette.is_empty()
                 && m.editor_palette.iter().all(|id| ids.contains(id))
                 && m.editor_palette
@@ -563,6 +579,12 @@ impl Catalog {
             substance_defs,
             library_defs,
         )?;
+        let mut definitions = [None; 256];
+        let mut bases = [0u8; 256];
+        for (index, d) in m.materials.iter().enumerate() {
+            definitions[d.id as usize] = Some(index);
+            bases[d.id as usize] = d.base.unwrap_or(d.id);
+        }
         let mut material_indices = [None; 256];
         for d in &m.materials {
             material_indices[d.id as usize] = material_library.find_material(&d.key);
@@ -580,6 +602,8 @@ impl Catalog {
             profiles,
             material_library,
             material_indices,
+            definitions,
+            bases,
             bodies: o.bodies,
             fire_glow: o.fire_glow,
             tree_passage: o.tree_passage,
@@ -595,11 +619,32 @@ impl Catalog {
         })
     }
     pub fn load(dir: &Path) -> Result<Self> {
+        let mut file: MaterialFile = crate::editor_assets::read_json(&dir.join("materials.json"))?;
+        if let Some(root) = dir.parent() {
+            if root.join("library/materials").is_dir() {
+                crate::editor_assets::merge_material_library(root, &mut file)?;
+            }
+        }
         Self::parse(
-            &std::fs::read_to_string(dir.join("materials.json")).context("read materials.json")?,
-            &std::fs::read_to_string(dir.join("objects.json")).context("read objects.json")?,
+            &serde_json::to_string(&file)?,
+            &std::fs::read_to_string(dir.join("objects.json"))?,
         )
         .with_context(|| format!("catalog {}", dir.display()))
+    }
+    #[inline]
+    pub fn plasma_material(&self, id: u8) -> bool {
+        id >= 96 && self.profiles[id as usize].phase == crate::engine::material::Phase::Plasma
+    }
+    pub fn contains(&self, id: u8) -> bool {
+        self.definitions[id as usize].is_some()
+    }
+    #[inline]
+    pub fn behavior(&self, id: u8) -> u8 {
+        self.bases[id as usize]
+    }
+    #[inline]
+    pub fn is_water(&self, id: u8) -> bool {
+        id == 255 || self.bases[id as usize] == 255
     }
     pub fn material_library(&self) -> &crate::engine::material_library::MaterialLibrary {
         &self.material_library
@@ -633,10 +678,7 @@ impl Catalog {
         &self.params
     }
     pub fn definition(&self, id: u8) -> &MaterialDef {
-        self.materials
-            .iter()
-            .find(|d| d.id == id)
-            .expect("validated material ID")
+        &self.materials[self.definitions[id as usize].expect("validated material ID")]
     }
     pub fn body(&self, kind: BodyKind) -> &BodyDef {
         &self.bodies[kind.code() as usize]
@@ -654,6 +696,20 @@ impl Catalog {
     }
     /// Shader constants are compiled once, preserving constant-folding in hot pixel code.
     pub fn shader_constants(&self) -> String {
+        let count = self
+            .materials
+            .iter()
+            .filter(|d| d.id != 255)
+            .map(|d| d.id as usize + 1)
+            .max()
+            .unwrap_or(22);
+        let def = |id: u8| {
+            if self.contains(id) {
+                self.definition(id)
+            } else {
+                self.definition(0)
+            }
+        };
         let water_tint = self
             .definition(255)
             .water_color
@@ -661,25 +717,29 @@ impl Catalog {
             .unwrap_or([0.12, 0.42, 0.57]);
         let mut out =
             String::from("const catalog_visual:array<vec4<f32>,22> = array<vec4<f32>,22>(\n");
-        for id in 0..22 {
-            let m = self.definition(id);
+        for id in 0..count {
+            let id = id as u8;
+            let m = def(id);
             out.push_str(&format!(
                 "vec4<f32>({}.0,{}.0,{}.0,{:?}),\n",
                 m.color[0], m.color[1], m.color[2], m.absorption
             ));
         }
         out.push_str(");\nconst catalog_shadow:array<f32,22> = array<f32,22>(");
-        for id in 0..22 {
-            out.push_str(&format!("{:?},", self.definition(id).shadow_opacity));
+        for id in 0..count {
+            let id = id as u8;
+            out.push_str(&format!("{:?},", def(id).shadow_opacity));
         }
         out.push_str(");\nconst catalog_sun_shadow:array<f32,22> = array<f32,22>(");
-        for id in 0..22 {
-            out.push_str(&format!("{:?},", self.definition(id).sun_opacity));
+        for id in 0..count {
+            let id = id as u8;
+            out.push_str(&format!("{:?},", def(id).sun_opacity));
         }
         out.push_str(");\n");
         out.push_str("const catalog_glow:array<vec4<f32>,22> = array<vec4<f32>,22>(");
-        for id in 0..22 {
-            let g = self.definition(id).glow;
+        for id in 0..count {
+            let id = id as u8;
+            let g = def(id).glow;
             let c = g.radiance();
             out.push_str(&format!(
                 "vec4<f32>({:?},{:?},{:?},{:?}),",
@@ -688,8 +748,9 @@ impl Catalog {
         }
         out.push_str(");\n");
         out.push_str("const catalog_cut_texture:array<vec4<f32>,22> = array<vec4<f32>,22>(");
-        for id in 0..22 {
-            let t = self.definition(id).cut_texture;
+        for id in 0..count {
+            let id = id as u8;
+            let t = def(id).cut_texture;
             out.push_str(&format!(
                 "vec4<f32>({:?},{:?},{:?},{:?}),",
                 t.contrast,
@@ -700,11 +761,9 @@ impl Catalog {
         }
         out.push_str(");\n");
         out.push_str("const catalog_cut_cluster:array<f32,22> = array<f32,22>(");
-        for id in 0..22 {
-            out.push_str(&format!(
-                "{:?},",
-                self.definition(id).cut_texture.cluster_threshold
-            ));
+        for id in 0..count {
+            let id = id as u8;
+            out.push_str(&format!("{:?},", def(id).cut_texture.cluster_threshold));
         }
         out.push_str(");\n");
         let g = self.fire_glow;
@@ -721,6 +780,23 @@ impl Catalog {
         let water_glow = self.definition(255).glow;
         let g = water_glow.gpu();
         out.push_str(&format!("const catalog_water_glow=vec4<f32>({:?},{:?},{:?},{:?});\nconst catalog_water_glow_radius:f32={:?};\n",g[0],g[1],g[2],g[3],water_glow.radius));
+        out = out.replace(",22>", &format!(",{count}>"));
+        out.push_str(&format!("const catalog_count:u32={count}u;\nconst catalog_base:array<u32,{count}> = array<u32,{count}>("));
+        for id in 0..count {
+            out.push_str(&format!("{}u,", self.bases[id]));
+        }
+        out.push_str(");\nfn catalog_kind(m:u32)->u32 {if m<catalog_count {return catalog_base[m];}return m;}\nfn catalog_known(m:u32)->bool {return m<22u||(m>=64u&&m<catalog_count&&catalog_base[m]!=0u); }\n");
+        out.push_str(&format!(
+            "const catalog_density:array<f32,{count}> = array<f32,{count}>("
+        ));
+        for id in 0..count {
+            out.push_str(&format!("{:?},", def(id as u8).density));
+        }
+        out.push_str(");\n");
+        out.push_str(&format!(
+            "const catalog_water_density:f32={:?};\n",
+            self.definition(255).density.max(0.001)
+        ));
         out
     }
 }
@@ -733,7 +809,11 @@ pub fn initialize(dir: Option<&Path>) -> Result<()> {
         Some(dir) => Catalog::load(dir)?,
         None => {
             let game = crate::game_data::initial();
-            Catalog::parse(&game.materials, &game.objects)?
+            let mut file: MaterialFile = serde_json::from_str(&game.materials)?;
+            if let Some(root) = &game.root {
+                crate::editor_assets::merge_material_library(root, &mut file)?;
+            }
+            Catalog::parse(&serde_json::to_string(&file)?, &game.objects)?
         }
     };
     CATALOG

@@ -56,6 +56,7 @@ mod landscape_checks;
 mod layer_checks;
 mod leaf_feedback;
 mod leaf_water_checks;
+mod library_material_checks;
 mod light_pass_checks;
 #[cfg(target_os = "macos")]
 mod macos_quit;
@@ -1455,6 +1456,9 @@ fn main() -> Result<()> {
             .nth(i + 1)
             .ok_or_else(|| anyhow::anyhow!("--generate-island requires a new map path"))?;
         return island_checks::run(Some(std::path::Path::new(&path)));
+    }
+    if std::env::args().any(|a| a == "--library-material-test") {
+        return library_material_checks::run();
     }
     if std::env::args().any(|a| a == "--island-scenes") {
         return island_checks::scenes();

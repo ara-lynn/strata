@@ -24,7 +24,12 @@ pub fn height(world: &World, x: i32, top: i32, bottom: i32) -> i32 {
         while y < stop {
             let i = y.rem_euclid(CHUNK) as usize * CHUNK as usize + column;
             let material = chunk.cells[i];
-            if chunk.background[i] != 0 || matches!(material, 1 | 2 | 5 | 6 | 10 | 12) {
+            if chunk.background[i] != 0
+                || matches!(
+                    crate::catalog::get().behavior(material),
+                    1 | 2 | 5 | 6 | 10 | 12
+                )
+            {
                 return y;
             }
             y += 1;
