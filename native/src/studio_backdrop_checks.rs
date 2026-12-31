@@ -42,7 +42,7 @@ fn rgb(app: &App, pixels: &[u8], world: [f32; 2]) -> [u8; 3] {
 fn rectangle(app: &mut App, point: [f32; 2], erase: bool, layer: TerrainLayer) {
     app.editor.tool = MapTool::Rectangle;
     app.editor.material = 2;
-    app.editor.erase_rectangle = erase;
+    app.editor.material = if erase { 0 } else { 2 };
     app.editor.set_terrain_layer(layer);
     app.editor
         .begin(&mut app.sim, [point[0] - 20.0, point[1] - 20.0]);
@@ -219,7 +219,7 @@ fn edited_surface(app: &mut App) -> Result<()> {
     app.editor
         .set_terrain_layer(TerrainLayer::GroundAndBackground);
     app.editor.tool = MapTool::Rectangle;
-    app.editor.erase_rectangle = false;
+
     app.editor.begin(&mut app.sim, [120.0, top as f32]);
     app.editor.drag(&mut app.sim, [280.0, (top + 118) as f32]);
     app.editor.end(&mut app.sim);
@@ -249,7 +249,7 @@ fn edited_surface(app: &mut App) -> Result<()> {
     capture::write_ppm("/tmp/strata-editor-painted-relief.ppm", 1600, 1000, &lit)?;
     app.editor.paused = true;
     app.editor.tool = MapTool::Rectangle;
-    app.editor.erase_rectangle = true;
+    app.editor.material = 0;
     app.editor.begin(&mut app.sim, [120.0, top as f32]);
     app.editor.drag(&mut app.sim, [280.0, (top + 118) as f32]);
     app.editor.end(&mut app.sim);
@@ -289,7 +289,7 @@ fn contour_behind_wall(app: &mut App) -> Result<()> {
     app.sim.camera = [0.0, (top - 40) as f32];
     app.editor.paused = true;
     app.editor.material = 2;
-    app.editor.erase_rectangle = false;
+
     app.editor.set_terrain_layer(TerrainLayer::GroundOnly);
     app.editor.tool = MapTool::Rectangle;
     app.editor.begin(&mut app.sim, [120.0, top as f32]);
@@ -403,7 +403,7 @@ fn contour_behind_wall(app: &mut App) -> Result<()> {
     // Daylight preview of a real overhang: a roof attached to a right-hand pier.
     app.editor.set_terrain_layer(TerrainLayer::BackgroundOnly);
     app.editor.tool = MapTool::Rectangle;
-    app.editor.erase_rectangle = true;
+    app.editor.material = 0;
     app.editor.begin(&mut app.sim, [90.0, (top - 35) as f32]);
     app.editor.drag(&mut app.sim, [310.0, (top + 155) as f32]);
     app.editor.end(&mut app.sim);

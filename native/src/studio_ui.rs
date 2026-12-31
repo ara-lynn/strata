@@ -757,12 +757,10 @@ impl Studio {
                                     && editable
                                     && matches!(
                                         app.editor.tool,
-                                        MapTool::Brush | MapTool::Erase | MapTool::Environment
+                                        MapTool::Brush | MapTool::Environment
                                     )
                                 {
-                                    let color = if app.editor.tool == MapTool::Erase
-                                        || app.editor.material == 0
-                                    {
+                                    let color = if app.editor.material == 0 {
                                         Color32::from_rgb(235, 110, 100)
                                     } else {
                                         Color32::from_rgb(105, 215, 189)
@@ -820,12 +818,11 @@ impl Studio {
                                 );
                                 let painter =
                                     ui.painter().with_clip_rect(self.area.intersect(image));
-                                let color =
-                                    if app.editor.erase_rectangle || app.editor.material == 0 {
-                                        Color32::from_rgb(235, 110, 100)
-                                    } else {
-                                        Color32::from_rgb(105, 215, 189)
-                                    };
+                                let color = if app.editor.material == 0 {
+                                    Color32::from_rgb(235, 110, 100)
+                                } else {
+                                    Color32::from_rgb(105, 215, 189)
+                                };
                                 painter.rect_filled(rect, 0, color.gamma_multiply(0.18));
                                 painter.rect_stroke(
                                     rect,
@@ -955,7 +952,6 @@ impl Studio {
             Mode::Terrain => {
                 for (tool, label) in [
                     (MapTool::Brush, "Кисть · B"),
-                    (MapTool::Erase, "Ластик · E"),
                     (MapTool::Rectangle, "Область · R"),
                     (MapTool::Sample, "Пипетка · I"),
                     (MapTool::Environment, "Окружение · O"),
@@ -1308,24 +1304,29 @@ impl Studio {
                     app.editor.end(&mut app.sim);
                     app.editor.set_terrain_layer(layer);
                 }
-                if app.editor.tool == MapTool::Rectangle {
-                    ui.checkbox(
-                        &mut app.editor.erase_rectangle,
-                        "Стереть прямоугольную область",
+                let erasing = app.editor.material == 0;
+                let liquid = !erasing
+                    && (app.editor.material == 255
+                        || strata_native::catalog::get()
+                            .material_profile(app.editor.material)
+                            .phase
+                            == strata_native::engine::material::Phase::Liquid);
+                if liquid {
+                    ui.label(
+                        "Жидкость заменит грунт в области рисования. Задний фон останется прежним.",
                     );
-                }
-                let erasing = app.editor.tool == MapTool::Erase
-                    || app.editor.tool == MapTool::Rectangle && app.editor.erase_rectangle
-                    || app.editor.material == 0;
-                ui.label(match (layer, erasing) {
+                } else {
+                    ui.label(match (layer, erasing) {
                     (strata_native::editor::TerrainLayer::GroundAndBackground, true) => "Будут удалены грунт и фон внутри области.",
                     (strata_native::editor::TerrainLayer::GroundAndBackground, false) => "Твёрдый материал создаёт грунт и фон. Жидкости заполняют только игровой слой.",
                     (strata_native::editor::TerrainLayer::GroundOnly, true) => "Грунт будет удалён, фон останется — так можно прокладывать пещеры.",
                     (strata_native::editor::TerrainLayer::GroundOnly, false) => "Изменится только грунт. Фон останется прежним.",
                     (strata_native::editor::TerrainLayer::BackgroundOnly, _) => "Изменится только фон. Коллизия грунта сохранится.",
                 });
+                }
                 if layer == strata_native::editor::TerrainLayer::BackgroundOnly
                     && !erasing
+                    && !liquid
                     && strata_native::catalog::get()
                         .material_profile(app.editor.material)
                         .phase
@@ -1336,7 +1337,7 @@ impl Studio {
                         "Для рисования фона выберите твёрдый материал.",
                     );
                 }
-                ui.small("Изменения отменяются Cmd/Ctrl+Z");
+                ui.small("Пустота — удалить выбранный слой · E. Отмена — Cmd/Ctrl+Z");
                 ui.collapsing("Атмосфера и туман", |ui| {
                     let mut fog = app.sim.map_metadata.fog.clone();
                     let mut changed = false;

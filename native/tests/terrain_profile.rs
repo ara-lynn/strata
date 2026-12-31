@@ -43,7 +43,7 @@ fn painted_erased_and_undone_surface_uses_cells_and_backing() {
     );
     assert_eq!(height(&s.world, 127, top - 40, bottom), top);
     e.set_terrain_layer(TerrainLayer::GroundOnly);
-    e.erase_rectangle = true;
+    e.material = 0;
     rect(
         &mut e,
         &mut s,

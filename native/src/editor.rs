@@ -13,7 +13,6 @@ use std::collections::HashMap;
 pub enum MapTool {
     Environment,
     Brush,
-    Erase,
     Rectangle,
     Sample,
     Select,
@@ -347,7 +346,6 @@ pub struct Editor {
     pub square: bool,
     pub background: bool,
     pub linked_background: bool,
-    pub erase_rectangle: bool,
     pub spec: ObjectSpec,
     pub preview: Option<Raster>,
     pub selected: Option<u32>,
@@ -396,7 +394,6 @@ impl Default for Editor {
             square: false,
             background: false,
             linked_background: true,
-            erase_rectangle: false,
             preview: spec.raster([0, 0]),
             spec,
             selected: None,
@@ -853,19 +850,33 @@ impl Editor {
             self.water_edits.push((x, y));
         }
     }
-    fn paint_cell(&mut self, s: &mut Simulation, x: i32, y: i32, erase: bool) {
-        let erase = erase || self.material == 0;
+    fn paint_cell(&mut self, s: &mut Simulation, x: i32, y: i32) {
+        let erase = self.material == 0;
         let solid = self.material != 0
             && crate::catalog::get().material_profile(self.material).phase
                 == crate::engine::material::Phase::Solid;
-        if self.background && !erase && !solid {
+        let liquid = !erase
+            && (self.material == 255
+                || crate::catalog::get().material_profile(self.material).phase
+                    == crate::engine::material::Phase::Liquid);
+        if self.background && !erase && !solid && !liquid {
             return;
         }
         let Some(before) = cell(s, x, y) else {
             return;
         };
         let mut after = before.clone();
-        if self.background {
+        if liquid {
+            // Liquids replace foreground contents, never the geological backing.
+            after.mat = if self.material == 255 {
+                0
+            } else {
+                self.material
+            };
+            after.water = if self.material == 255 { 1.0 } else { 0.0 };
+            after.color = 0;
+            after.anchor = 0;
+        } else if self.background {
             after.back = if erase { 0 } else { self.material };
             after.anchor = if after.back == 0
                 || after.mat == 0
@@ -876,10 +887,6 @@ impl Editor {
             } else {
                 after.mat
             };
-        } else if self.material == 255 && !erase {
-            if before.mat == 0 {
-                after.water = 1.0;
-            }
         } else {
             after.mat = if erase { 0 } else { self.material };
             after.color = 0;
@@ -915,11 +922,10 @@ impl Editor {
     }
     fn dab(&mut self, s: &mut Simulation, point: [i32; 2]) {
         let radius = self.radius as i32;
-        let erase = self.tool == MapTool::Erase;
         for y in point[1] - radius..=point[1] + radius {
             for x in point[0] - radius..=point[0] + radius {
                 if self.square || (x - point[0]).pow(2) + (y - point[1]).pow(2) <= radius * radius {
-                    self.paint_cell(s, x, y, erase);
+                    self.paint_cell(s, x, y);
                 }
             }
         }
@@ -1525,7 +1531,7 @@ impl Editor {
                     root.y = old.y + delta[1] as f32;
                 }
             }
-        } else if matches!(self.tool, MapTool::Brush | MapTool::Erase) {
+        } else if self.tool == MapTool::Brush {
             let from = self.last.unwrap_or(p);
             let steps = (p[0] - from[0]).abs().max((p[1] - from[1]).abs()).max(1);
             for i in 1..=steps {
@@ -1599,7 +1605,7 @@ impl Editor {
             ];
             for y in min[1]..=max[1] {
                 for x in min[0]..=max[0] {
-                    self.paint_cell(s, x, y, self.erase_rectangle);
+                    self.paint_cell(s, x, y);
                 }
             }
         }

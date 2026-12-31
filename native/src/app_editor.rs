@@ -178,7 +178,10 @@ impl App {
             Action::Material(mat) => {
                 self.editor.end(&mut self.sim);
                 self.editor.material = mat;
-                if mat == 255 {
+                if mat == 255
+                    || strata_native::catalog::get().material_profile(mat).phase
+                        == strata_native::engine::material::Phase::Liquid
+                {
                     self.editor.background = false;
                 }
                 if matches!(
@@ -767,7 +770,7 @@ impl App {
                 self.ui_action(Action::Tool(MapTool::Brush), None)
             }
             KeyCode::KeyE if down && !repeat && terrain_tools => {
-                self.ui_action(Action::Tool(MapTool::Erase), None)
+                self.ui_action(Action::Material(0), None)
             }
             KeyCode::KeyR if down && !repeat && terrain_tools => {
                 self.ui_action(Action::Tool(MapTool::Rectangle), None)

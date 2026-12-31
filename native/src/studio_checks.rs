@@ -90,7 +90,7 @@ pub fn run() -> Result<()> {
         app.sim.camera = [0.0, 1000.0];
         app.sim.world.bootstrap(132, 1140);
         app.editor.material = 16;
-        app.editor.erase_rectangle = false;
+
         app.editor_key(KeyCode::KeyR, true, false, None);
         let revision = app.editor.map_revision();
         app.editor.begin(&mut app.sim, [124.0, 1134.0]);
@@ -408,12 +408,12 @@ pub fn run() -> Result<()> {
             .set_terrain_layer(TerrainLayer::GroundAndBackground);
         app.editor.material = 2;
         app.editor.tool = MapTool::Rectangle;
-        app.editor.erase_rectangle = false;
+
         app.editor.begin(&mut app.sim, [120.0, 1130.0]);
         app.editor.drag(&mut app.sim, [145.0, 1150.0]);
         app.editor.end(&mut app.sim);
         app.editor.set_terrain_layer(TerrainLayer::GroundOnly);
-        app.editor.erase_rectangle = true;
+        app.editor.material = 0;
         app.editor.begin(&mut app.sim, [124.0, 1134.0]);
         app.editor.drag(&mut app.sim, [141.0, 1146.0]);
         app.editor.end(&mut app.sim);
@@ -452,7 +452,6 @@ pub fn run() -> Result<()> {
             app.sim.world.chunks[&k].background[i] == 2,
             "paired background undo failed"
         );
-        app.editor.erase_rectangle = false;
     }
     // A real high-DPI frame, in addition to the projection matrix checks above.
     app.renderer.as_mut().unwrap().resize(2560, 1720);

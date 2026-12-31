@@ -441,11 +441,11 @@ pub fn build(
             }
         }
         if vx.contains(mouse) && editor.paused && !editor.waiting {
-            if matches!(editor.tool, MapTool::Brush | MapTool::Erase) {
+            if editor.tool == MapTool::Brush {
                 let r = editor.radius as f32 * layout.scale;
                 f.outline(
                     Rect::new(mouse[0] - r, mouse[1] - r, r * 2.0, r * 2.0),
-                    if editor.tool == MapTool::Erase {
+                    if editor.material == 0 {
                         0xf2a68e
                     } else {
                         ACCENT
@@ -530,7 +530,6 @@ pub fn build(
         f.text(16.0, 78.0, 12, "ИНСТРУМЕНТЫ", MUTED);
         for (i, (tool, label)) in [
             (MapTool::Brush, "Кисть  B"),
-            (MapTool::Erase, "Ластик  E"),
             (MapTool::Rectangle, "Область  R"),
             (MapTool::Select, "Выбор  V"),
         ]
@@ -1039,7 +1038,7 @@ pub fn build(
                 editor.material != 255,
                 mouse,
             );
-            f.text(x, 560.0, 12, "B — кисть    E — ластик", MUTED);
+            f.text(x, 560.0, 12, "B — кисть    E — пустота", MUTED);
             f.text(x, 583.0, 12, "R — прямоугольная область", MUTED);
             f.text(x, 606.0, 12, "V — выбор и перенос объектов", MUTED);
             f.text(x, 629.0, 12, "Колесо — размер кисти", MUTED);

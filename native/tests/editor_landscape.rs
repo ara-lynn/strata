@@ -41,7 +41,7 @@ fn paired_rectangle_crosses_chunks_and_undo_restores_both_layers() {
     assert_eq!(read(&s, [128, 1072]), (16, 16, 16, 0.0));
     let revision = e.map_revision();
     e.mark_map_saved(revision);
-    e.erase_rectangle = true;
+    e.material = 0;
     rectangle(&mut e, &mut s, [126.0, 1071.0], [130.0, 1073.0]);
     assert_eq!(read(&s, [128, 1072]), (0, 0, 0, 0.0));
     assert_eq!(read(&s, [125, 1072]), (16, 16, 16, 0.0));
@@ -60,7 +60,8 @@ fn ground_only_carves_cave_and_keeps_background() {
     e.material = 2;
     rectangle(&mut e, &mut s, [120.0, 1070.0], [124.0, 1074.0]);
     e.set_terrain_layer(TerrainLayer::GroundOnly);
-    e.tool = MapTool::Erase;
+    e.tool = MapTool::Brush;
+    e.material = 0;
     e.radius = 1;
     e.begin(&mut s, [122.0, 1072.0]);
     e.end(&mut s);
@@ -104,7 +105,14 @@ fn water_and_reactive_liquids_never_create_background() {
         e.set_terrain_layer(TerrainLayer::BackgroundOnly);
         e.begin(&mut s, [130.0, 1072.0]);
         e.end(&mut s);
-        assert_eq!(read(&s, [130, 1072]), (0, 0, 0, 0.0));
+        assert_eq!(
+            read(&s, [130, 1072]),
+            if mat == 255 {
+                (0, 0, 0, 1.0)
+            } else {
+                (mat, 0, 0, 0.0)
+            }
+        );
     }
 }
 #[test]
@@ -113,8 +121,8 @@ fn paired_erase_clears_existing_cave_wall_even_without_solid() {
     let mut e = Editor::default();
     let c = s.world.chunks.get_mut(&(0, 8)).unwrap();
     c.background.fill(2);
-    e.tool = MapTool::Erase;
-    e.material = 255;
+    e.tool = MapTool::Brush;
+    e.material = 0;
     e.radius = 1;
     e.begin(&mut s, [122.0, 1072.0]);
     e.end(&mut s);
@@ -198,4 +206,46 @@ fn sampling_at_a_chunk_seam_reads_the_correct_cell() {
     s.world.set(128, 1072, 16);
     assert_eq!(e.sampled_material(&s, [127.99, 1072.0]), Some(6));
     assert_eq!(e.sampled_material(&s, [128.0, 1072.0]), Some(16));
+}
+
+#[test]
+fn liquids_replace_colored_ground_and_water_but_preserve_backing_atomically() {
+    for layer in [
+        TerrainLayer::GroundAndBackground,
+        TerrainLayer::GroundOnly,
+        TerrainLayer::BackgroundOnly,
+    ] {
+        for mat in [255, 18, 19] {
+            let mut s = map();
+            let (key, i) = World::location(122, 1072);
+            s.world.set_colored(122, 1072, 2, 0xaabbcc);
+            let c = s.world.chunks.get_mut(&key).unwrap();
+            c.background[i] = 6;
+            c.anchors[i] = 2;
+            c.water[i] = 0.375;
+            let mut e = Editor::default();
+            e.set_terrain_layer(layer);
+            e.material = mat;
+            rectangle(&mut e, &mut s, [121.0, 1071.0], [123.0, 1073.0]);
+            let expected = if mat == 255 {
+                (0, 6, 0, 1.0)
+            } else {
+                (mat, 6, 0, 0.0)
+            };
+            assert_eq!(
+                read(&s, [122, 1072]),
+                expected,
+                "liquid {mat}, layer {layer:?}"
+            );
+            assert_eq!(s.world.color(122, 1072), 0);
+            e.undo(&mut s);
+            assert_eq!(read(&s, [122, 1072]), (2, 6, 2, 0.375));
+            assert_eq!(s.world.color(122, 1072), 0xaabbcc);
+            assert!(!e.has_unsaved_changes());
+            e.redo(&mut s);
+            assert_eq!(read(&s, [122, 1072]), expected);
+            let restored = Snapshot::capture(&s).unwrap().restore().unwrap();
+            assert_eq!(read(&restored, [122, 1072]), expected);
+        }
+    }
 }
