@@ -10,6 +10,7 @@ pub struct GpuSurface {
     pipelines: [wgpu::ComputePipeline; 2],
     key: Option<Key>,
     pending: bool,
+    heights: [f32; 512],
 }
 impl GpuSurface {
     pub fn new(device: &wgpu::Device, terrain: &wgpu::Texture, tags: &wgpu::Buffer) -> Self {
@@ -153,16 +154,33 @@ impl GpuSurface {
             pipelines,
             key: None,
             pending: false,
+            heights: [0.0; 512],
         }
     }
     pub fn reset(&mut self) {
         self.key = None;
+    }
+    pub fn height(&self, x: f32, fallback: f32) -> f32 {
+        let Some((origin, _, _)) = &self.key else {
+            return fallback;
+        };
+        let q = x.floor() as i32 - origin[0];
+        if (0..512).contains(&q) {
+            self.heights[q as usize]
+        } else {
+            fallback
+        }
     }
     pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation) {
         let origin = [
             (sim.camera[0] as i32).div_euclid(16) * 16 - 48,
             (sim.camera[1] as i32).div_euclid(16) * 16 - 64,
         ];
+        let top = (0..512)
+            .map(|x| sim.world.terrain.surface(origin[0] + x))
+            .min()
+            .unwrap_or(origin[1])
+            .min(origin[1]);
         let mut rev: Vec<_> = sim
             .world
             .chunks
@@ -171,7 +189,7 @@ impl GpuSurface {
                 x * 128 < origin[0] + 512
                     && x * 128 + 128 > origin[0]
                     && y * 128 < origin[1] + 512
-                    && y * 128 + 128 > origin[1]
+                    && y * 128 + 128 > top
             })
             .map(|(&k, c)| (k, c.collision_revision))
             .collect();
@@ -179,9 +197,14 @@ impl GpuSurface {
         let key = (origin, sim.world.terrain.seed, rev);
         self.pending |= self.key.as_ref() != Some(&key);
         if self.pending {
-            let profile: Vec<f32> = (0..512)
-                .map(|x| sim.world.terrain.surface(origin[0] + x) as f32)
-                .collect();
+            self.heights = std::array::from_fn(|x| {
+                strata_native::terrain_profile::height(
+                    &sim.world,
+                    origin[0] + x as i32,
+                    origin[1],
+                    origin[1] + 512,
+                ) as f32
+            });
             let mut bytes = vec![0u8; (STRIDE * PASSES.len() as u64) as usize];
             for (i, &jump) in PASSES.iter().enumerate() {
                 let start = i * STRIDE as usize;
@@ -197,7 +220,8 @@ impl GpuSurface {
                     0.0,
                     0.0,
                 ]));
-                bytes[start + 32..start + 2080].copy_from_slice(bytemuck::cast_slice(&profile));
+                bytes[start + 32..start + 2080]
+                    .copy_from_slice(bytemuck::cast_slice(&self.heights));
             }
             queue.write_buffer(&self.params, 0, &bytes);
             self.key = Some(key);

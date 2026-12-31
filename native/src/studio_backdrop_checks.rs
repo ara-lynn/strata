@@ -74,6 +74,11 @@ pub fn run(app: &mut App) -> Result<()> {
             app.sim.world.chunks.insert((x, y), c);
         }
     }
+    // A real cave retains its roof above the erased wall, unlike an open shaft.
+    for x in 0..512 {
+        let y = app.sim.world.terrain.surface(x);
+        app.sim.world.set(x, y, 2);
+    }
     app.sim.map_metadata.far_plan = FarPlan {
         generated: true,
         revision: 99000,
@@ -168,6 +173,106 @@ pub fn run(app: &mut App) -> Result<()> {
     );
     println!(
         "CAVE PARALLAX PASS: erase both reveals far atlas · backing-only remains opaque · depth darkening · editable cave fog hue · Undo/Redo"
+    );
+    edited_surface(app)?;
+    Ok(())
+}
+
+fn edited_surface(app: &mut App) -> Result<()> {
+    app.editor.clear_history();
+    app.sim.world.chunks.clear();
+    app.sim.world.colors.clear();
+    let original = (0..512)
+        .map(|x| app.sim.world.terrain.surface(x))
+        .min()
+        .unwrap();
+    let top = original - 160;
+    app.sim.camera = [0.0, (top - 40) as f32];
+    for y in (top - 128).div_euclid(128)..=(top + 512).div_euclid(128) {
+        for x in 0..4 {
+            let mut c = app.sim.world.terrain.generate(x, y);
+            c.cells.fill(0);
+            c.background.fill(0);
+            c.anchors.fill(0);
+            c.water.fill(0.0);
+            app.sim.world.chunks.insert((x, y), c);
+        }
+    }
+    app.sim.night = true;
+    app.sim.effects = Default::default();
+    app.sim.effects.flash(
+        [115.0, (top + 50) as f32],
+        180.0,
+        [1.0, 0.85, 0.7],
+        3.0,
+        10.0,
+    );
+    app.renderer.as_mut().unwrap().reset_world(app.sim.tick);
+    app.editor.paused = false;
+    let baseline = frame(app)?;
+    app.editor.paused = true;
+    app.editor.material = 2;
+    app.editor
+        .set_terrain_layer(TerrainLayer::GroundAndBackground);
+    app.editor.tool = MapTool::Rectangle;
+    app.editor.erase_rectangle = false;
+    app.editor.begin(&mut app.sim, [120.0, top as f32]);
+    app.editor.drag(&mut app.sim, [280.0, (top + 118) as f32]);
+    app.editor.end(&mut app.sim);
+    app.editor.tool = MapTool::Select;
+    let albedo = frame(app)?;
+    app.editor.paused = false;
+    let lit = frame(app)?;
+    let h = app
+        .renderer
+        .as_ref()
+        .unwrap()
+        .surface_relief
+        .height(200.0, -1.0);
+    ensure!(
+        h == top as f32,
+        "painted stone still uses original generated surface: {h}, expected {top}"
+    );
+    let energy = |p: [u8; 3]| p.iter().map(|v| *v as f32).sum::<f32>();
+    let edge = [122.0, (top + 50) as f32];
+    let core = [190.0, (top + 50) as f32];
+    let edge_ratio = energy(rgb(app, &lit, edge)) / energy(rgb(app, &albedo, edge));
+    let core_ratio = energy(rgb(app, &lit, core)) / energy(rgb(app, &albedo, core));
+    ensure!(
+        edge_ratio > core_ratio * 1.35,
+        "painted stone lacks relief: edge {edge_ratio}, core {core_ratio}"
+    );
+    capture::write_ppm("/tmp/strata-editor-painted-relief.ppm", 1600, 1000, &lit)?;
+    app.editor.paused = true;
+    app.editor.tool = MapTool::Rectangle;
+    app.editor.erase_rectangle = true;
+    app.editor.begin(&mut app.sim, [120.0, top as f32]);
+    app.editor.drag(&mut app.sim, [280.0, (top + 118) as f32]);
+    app.editor.end(&mut app.sim);
+    app.editor.tool = MapTool::Select;
+    app.editor.paused = false;
+    let erased = frame(app)?;
+    ensure!(
+        app.renderer
+            .as_ref()
+            .unwrap()
+            .surface_relief
+            .height(200.0, -1.0)
+            >= app.sim.camera[1] + 300.0,
+        "erased column retained the old atmospheric silhouette"
+    );
+    for y in (top - 10)..(top + 140) {
+        for x in 100..300 {
+            let point = [x as f32, y as f32];
+            ensure!(
+                rgb(app, &baseline, point) == rgb(app, &erased, point),
+                "erased terrain left a lit ghost at {point:?}"
+            );
+        }
+    }
+    app.editor.paused = true;
+    println!(
+        "EDITED RELIEF PASS: stone above original surface has depth/contour shading · lit erasure matches untouched frame · no stale silhouette"
     );
     Ok(())
 }

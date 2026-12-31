@@ -986,6 +986,7 @@ impl Renderer {
     /// Read-only frame snapshot. Rendering cannot advance or mutate the world.
     pub fn prepare(&mut self, sim: &Simulation, aim: [f32; 2], seconds: f32) -> Result<()> {
         let camera = strata_native::camera::origin(sim.camera);
+        self.surface_relief.prepare(&self.queue, sim);
         if !self.editor_far_editing {
             self.far_layer.prepare(&self.queue, sim);
         }
@@ -1388,7 +1389,12 @@ impl Renderer {
                     } else {
                         0.0
                     },
-                ((sim.player.y - sim.world.terrain.surface(sim.player.x as i32) as f32 + 8.0)
+                ((sim.player.y
+                    - self.surface_relief.height(
+                        sim.player.x,
+                        sim.world.terrain.surface(sim.player.x as i32) as f32,
+                    )
+                    + 8.0)
                     / 24.0)
                     .clamp(0.0, 1.0),
             ],
@@ -1396,7 +1402,6 @@ impl Renderer {
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&p));
         self.sky.prepare(&self.queue, sim);
-        self.surface_relief.prepare(&self.queue, sim);
         self.visible.clear();
         self.visible
             .extend(sim.vegetation.pixels(camera, &sim.world));

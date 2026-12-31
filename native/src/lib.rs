@@ -157,3 +157,4 @@ pub mod gravity_gun;
 pub mod prop_impacts;
 
 pub mod landscape;
+pub mod terrain_profile;

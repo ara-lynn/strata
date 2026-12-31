@@ -174,12 +174,12 @@ fn hash(pos:vec2<i32>)->f32 {
 struct SurfaceParams {origin:vec4<i32>,settings:vec4<f32>,heights:array<vec4<f32>,128>};
 @group(0) @binding(16) var surface_field:texture_2d<u32>;
 @group(0) @binding(17) var<uniform> surface:SurfaceParams;
-fn original_surface(x:f32)->f32 {
+fn terrain_surface(x:f32)->f32 {
     let q=i32(floor(x))-surface.origin.x;
     if q<0||q>=512{return 1180.0;}
     return surface.heights[u32(q)/4u][u32(q)%4u];
 }
-fn cave_depth(world:vec2<f32>)->f32{return smoothstep(-8.0,16.0,world.y-original_surface(world.x));}
+fn cave_depth(world:vec2<f32>)->f32{return smoothstep(-8.0,16.0,world.y-terrain_surface(world.x));}
 struct RockFace {distance:f32,normal:vec2<f32>,backing:f32,source:vec2<i32>,material:u32};
 fn rock_face(ip:vec2<i32>)->RockFace {
     let q=ip-surface.origin.xy;
@@ -277,7 +277,7 @@ fn lamp(world:vec2<f32>,back:bool)->vec3<f32>{return surface_light(world,vec3<f3
 // immediately regains its intrinsic color; no tint is baked into its texture.
 fn scenery_fog(color:vec3<f32>,world:vec2<f32>,layer:f32,illumination:vec3<f32>)->vec3<f32>{
     if abs(layer)<0.5{return color;}
-    let underground=smoothstep(-6.0,64.0,world.y-original_surface(world.x));
+    let underground=smoothstep(-6.0,64.0,world.y-terrain_surface(world.x));
     let profile=mix(p.fog_forest,p.fog_caves,underground);
     let front=layer>0.5;
     let density=select(profile.w,mix(p.fog_front.x,p.fog_front.y,underground),front);
@@ -371,7 +371,7 @@ fn backdrop(world:vec2<f32>,screen:vec2<f32>)->vec3<f32> {
     let ip=vec2<i32>(world);let data=cell(ip);let depth=cave_depth(world);
     // Erased foreground/backing exposes the same parallax plane; only its
     // atmosphere changes with depth, independently of the editable cut lighting.
-    let far_depth=smoothstep(-8.0,96.0,world.y-original_surface(world.x));
+    let far_depth=smoothstep(-8.0,96.0,world.y-terrain_surface(world.x));
     var color=mix(sky_color(screen),p.fog_caves.rgb*0.09,far_depth);
     color=far_objects(screen,color,far_depth);
     let face=rock_face(ip);
@@ -536,7 +536,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
             normal=normalize(mix(normal,vec3<f32>(face.normal*edge,0.85),depth));
         }
         var illumination=relief_light(world,normal,false,edge*depth,0.0);
-        if (rocky||data.r==10u)&&p.actor.z>= -1.5 {
+        if (rocky||data.r==5u||data.r==10u)&&p.actor.z>= -1.5 {
             let hard=0.16+0.84*exp(-max(0.0,distance-1.0)/5.5);
             let soft=0.20+0.80*exp(-max(0.0,distance-1.0)/17.0);
             illumination*=mix(1.0,mix(hard,soft,face.backing*0.95)*0.7,depth);
