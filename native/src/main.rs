@@ -66,7 +66,10 @@ mod skylight;
 mod snow_checks;
 mod snow_load_checks;
 mod spark_checks;
+mod studio_backdrop_checks;
 mod studio_checks;
+mod studio_far;
+mod studio_far_checks;
 mod studio_gizmo;
 mod studio_group;
 mod studio_map;
@@ -276,10 +279,12 @@ impl App {
     }
     fn advance_fixed_ticks(&mut self, dt: f32) -> Result<bool> {
         let mut synchronized = false;
-        self.sim
-            .physics
-            .stream_bodies_in_world(&self.sim.world, self.sim.camera);
-        self.sim.world.stream(self.sim.camera);
+        if !self.far_view_isolated() {
+            self.sim
+                .physics
+                .stream_bodies_in_world(&self.sim.world, self.sim.camera);
+            self.sim.world.stream(self.sim.camera);
+        }
         if let Some(error) = self.sim.world.archive_error.take() {
             self.status = format!("Не удалось прочитать/выгрузить чанк: {error}");
         }
@@ -455,6 +460,9 @@ impl ApplicationHandler for App {
                 self.last = Instant::now();
             }
             WindowEvent::Focused(false) => {
+                if self.studio.as_ref().is_some_and(|s| s.far.active()) {
+                    self.finish_studio_pointer(false);
+                }
                 self.input = Input::default();
                 self.right_down = false;
                 self.editor.end(&mut self.sim);

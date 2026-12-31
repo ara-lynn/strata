@@ -13,13 +13,10 @@ fn warm(gpu: &mut Renderer, s: &mut Simulation) -> Result<()> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(10) {
         gpu.prepare_with_environment(s, [350.0, 250.0], 0.0)?;
-        let center = s.camera.map(|v| (v * 0.78).floor() as i32 / 128);
-        if (center[1]..=center[1] + 2).all(|y| {
-            (center[0]..=center[0] + 3).all(|x| {
-                let slot = (y.rem_euclid(8) * 8 + x.rem_euclid(8)) as usize;
-                gpu.far_layer.tags[slot] == [x, y, 1, 0]
-            })
-        }) {
+        if gpu
+            .far_layer
+            .visible_ready(s.camera, s.map_metadata.far_plan.revision)
+        {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(5));

@@ -83,6 +83,8 @@ pub struct Renderer {
     pub modern_ui_active: bool,
     pub editor_scene_visible: bool,
     pub editor_light: bool,
+    pub editor_far: bool,
+    pub editor_far_editing: bool,
     pub reference_objects: bool,
     pub reference_shading: bool,
     pub(crate) reference_player_shadows: bool,
@@ -728,6 +730,8 @@ impl Renderer {
             modern_ui_active: false,
             editor_scene_visible: true,
             editor_light: false,
+            editor_far: false,
+            editor_far_editing: false,
             reference_objects: false,
             reference_shading: false,
             reference_player_shadows: false,
@@ -982,7 +986,9 @@ impl Renderer {
     /// Read-only frame snapshot. Rendering cannot advance or mutate the world.
     pub fn prepare(&mut self, sim: &Simulation, aim: [f32; 2], seconds: f32) -> Result<()> {
         let camera = strata_native::camera::origin(sim.camera);
-        self.far_layer.prepare(&self.queue, sim);
+        if !self.editor_far_editing {
+            self.far_layer.prepare(&self.queue, sim);
+        }
         let bodies = &self.bodies;
         let mut sources = sim.effects.lights(camera);
         let budget = 16 - sources.len();
@@ -1344,7 +1350,9 @@ impl Renderer {
                 self.actor_animation.frame(&sim.player, sim.tool_animation) as f32,
                 (strata_native::game_data::initial().actors[0].frame[0]
                     * strata_native::game_data::initial().actors[0].frames) as f32,
-                if self.editor_light {
+                if self.editor_far && self.editor_light {
+                    -3.0
+                } else if self.editor_light {
                     -2.0
                 } else if self.ui_visible {
                     -1.0
@@ -1672,12 +1680,14 @@ impl Renderer {
                 .grains
                 .as_ref()
                 .map_or(0, |g| g.render_count());
-            if !self.particle_upload.is_empty() || gpu_count > 0 {
+            if !self.editor_far && (!self.particle_upload.is_empty() || gpu_count > 0) {
                 pass.set_pipeline(&self.particles);
                 pass.draw(0..6, 0..(self.particle_upload.len() + gpu_count) as u32);
             }
-            pass.set_pipeline(&self.splashes);
-            pass.draw(0..6, 0..crate::water::SPLASH_COUNT as u32);
+            if !self.editor_far {
+                pass.set_pipeline(&self.splashes);
+                pass.draw(0..6, 0..crate::water::SPLASH_COUNT as u32);
+            }
         }
         self.bloom.encode(&mut encoder);
         {

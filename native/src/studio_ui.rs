@@ -17,14 +17,16 @@ pub enum Mode {
     Scene,
     Terrain,
     Decoration,
+    Far,
     Material,
     Drawing,
 }
 impl Mode {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Scene,
         Self::Terrain,
         Self::Decoration,
+        Self::Far,
         Self::Material,
         Self::Drawing,
     ];
@@ -33,6 +35,7 @@ impl Mode {
             Self::Scene => "Игровые объекты",
             Self::Terrain => "Ландшафт",
             Self::Decoration => "Декорации",
+            Self::Far => "Дальний фон",
             Self::Material => "Материалы",
             Self::Drawing => "Рисование объектов",
         }
@@ -62,6 +65,7 @@ pub struct Studio {
     pub(super) marquee: Option<crate::studio_group::Marquee>,
     pub(super) gizmo: Option<crate::studio_gizmo::Gesture>,
     pub pending_map: Option<MapAction>,
+    pub(super) far: crate::studio_far::State,
     root: Option<PathBuf>,
     pub objects: Vec<ObjectAsset>,
     materials: Vec<MaterialVariant>,
@@ -151,6 +155,7 @@ impl Studio {
             marquee: None,
             gizmo: None,
             pending_map: None,
+            far: crate::studio_far::State::new(),
             root,
             objects: Vec::new(),
             materials: Vec::new(),
@@ -256,6 +261,9 @@ impl Studio {
         if mode == self.mode {
             return;
         }
+        if self.far.active() {
+            self.far.finish(app, false);
+        }
         app.editor.end(&mut app.sim);
         app.input = Default::default();
         app.pan = None;
@@ -266,6 +274,9 @@ impl Studio {
         self.overview = false;
         self.map = None;
         self.mode = mode;
+        if mode == Mode::Far {
+            app.sim.map_metadata.far_plan.ensure(&app.sim.world.terrain);
+        }
         self.members.clear();
         self.marquee = None;
         self.gizmo = None;
@@ -540,9 +551,15 @@ impl Studio {
                         let header_background = ui.painter().add(egui::Shape::Noop);
                         let header_top = ui.cursor().top();
                         ui.horizontal_wrapped(|ui| {
+                            if self.mode == Mode::Far {
+                                ui.label("Дальний слой ×0.78");
+                            }
                             if ui
                                 .add_enabled(
-                                    app.editor.paused && !app.editor.waiting && !blocked,
+                                    self.mode != Mode::Far
+                                        && app.editor.paused
+                                        && !app.editor.waiting
+                                        && !blocked,
                                     egui::Button::new("Обзор карты").selected(self.overview),
                                 )
                                 .clicked()
@@ -814,6 +831,9 @@ impl Studio {
                             let painter = ui.painter().with_clip_rect(self.area.intersect(image));
                             crate::studio_scene::outline(self, app, &layout, &painter);
                             crate::studio_group::draw(self, app, &layout, &painter);
+                            if self.mode == Mode::Far {
+                                self.far.draw(app, &layout, &painter);
+                            }
                             crate::studio_gizmo::draw(self, app, &layout, &painter);
                         }
                         self.layout = Some(if old_overview && !self.overview {
@@ -920,6 +940,7 @@ impl Studio {
     }
     fn tools(&mut self, ui: &mut Ui, app: &mut App, actions: &mut Vec<Action>) {
         match self.mode {
+            Mode::Far => self.far.left(ui, app),
             Mode::Terrain => {
                 for (tool, label) in [
                     (MapTool::Brush, "Кисть · B"),
@@ -1235,6 +1256,7 @@ impl Studio {
     }
     fn inspector(&mut self, ui: &mut Ui, app: &mut App, actions: &mut Vec<Action>) {
         match self.mode {
+            Mode::Far => self.far.inspector(ui, app),
             Mode::Terrain => {
                 if app.editor.tool == MapTool::Sample {
                     ui.strong("Пипетка материала");

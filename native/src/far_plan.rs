@@ -9,13 +9,22 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 pub const PARALLAX: f32 = 0.78;
-#[derive(Clone, Serialize, Deserialize)]
+pub fn camera_origin(camera: [f32; 2]) -> [f32; 2] {
+    crate::camera::origin(camera).map(|v| (v * PARALLAX).floor())
+}
+/// Convert an ordinary map-pointer coordinate into the independently scrolled plane.
+pub fn map_to_plane(point: [f32; 2], camera: [f32; 2]) -> [f32; 2] {
+    let near = crate::camera::origin(camera);
+    let far = camera_origin(camera);
+    [point[0] - near[0] + far[0], point[1] - near[1] + far[1]]
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct FarObject {
     /// Coordinates on the parallax plane, not on the collision map.
     pub position: [i32; 2],
     pub spec: ObjectSpec,
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FarGround {
     pub points: Vec<[i32; 2]>,
 }
@@ -74,7 +83,7 @@ impl FarGround {
         Self { points }
     }
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FarPlan {
     #[serde(default)]
     pub ground: Option<FarGround>,

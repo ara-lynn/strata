@@ -346,16 +346,20 @@ fn far_objects(screen:vec2<f32>,color:vec3<f32>,depth:f32)->vec3<f32>{
     let pixel=textureLoad(far_atlas,q%1024,0);
     if pixel.a==0u{return color;}
     let albedo=vec3<f32>(pixel.rgb)/255.0;
+    if p.actor.z< -2.5 {return albedo;}
     let luminance=dot(albedo,vec3<f32>(0.25,0.60,0.15));
-    let fog=mix(p.fog_forest.rgb,p.fog_caves.rgb,depth);
-    let ambient=mix(mix(0.9,0.23,p.player.z),0.28,depth);
+    let profile=mix(p.fog_forest,p.fog_caves,depth);
+    let fog=profile.rgb;
+    // Underground distant scenery remains below the night-time surface ambient.
+    let ambient=mix(mix(0.9,0.23,p.player.z),0.14,depth);
     // Preserve broad material values while suppressing small albedo contrasts.
     let peak=max(0.001,max(fog.r,max(fog.g,fog.b)));
     // Far scenery has narrow material value ranges, unlike the nearer rear
     // plane. Keep the fog hue rather than washing the object towards white.
     let softened=vec3<f32>(0.36)+(albedo-vec3<f32>(0.36))*0.3;
     let toned=softened*fog/peak;
-    let tinted=mix(toned,fog*(0.44+luminance*0.24),0.72)*ambient;
+    let haze=mix(0.72,0.8+profile.w*0.1,depth);
+    let tinted=mix(toned,fog*(0.44+luminance*0.24),haze)*ambient;
     return tinted;
 }
 struct ScenePixel { @location(0) color:vec4<f32>, @location(1) emission:vec4<f32> };
@@ -365,9 +369,11 @@ fn scene_pixel(color:vec3<f32>,emission:vec3<f32>,radius:f32,blocked:bool)->Scen
 }
 fn backdrop(world:vec2<f32>,screen:vec2<f32>)->vec3<f32> {
     let ip=vec2<i32>(world);let data=cell(ip);let depth=cave_depth(world);
-    var color=vec3<f32>(0.028,0.023,0.032);
-    if depth<1.0 {color=mix(sky_color(screen),color,depth);}
-    color=far_objects(screen,color,depth);
+    // Erased foreground/backing exposes the same parallax plane; only its
+    // atmosphere changes with depth, independently of the editable cut lighting.
+    let far_depth=smoothstep(-8.0,96.0,world.y-original_surface(world.x));
+    var color=mix(sky_color(screen),p.fog_caves.rgb*0.09,far_depth);
+    color=far_objects(screen,color,far_depth);
     let face=rock_face(ip);
     if data.g!=0u {
         let material=select(data.g,2u,data.g==3u||data.g==4u);
@@ -487,6 +493,9 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);
     let screen=floor((in.pos.xy-offset)/scale);
     if any(screen<vec2<f32>(0))||any(screen>=vec2<f32>(400,300)) {return scene_pixel(vec3<f32>(0.015,0.022,0.027),vec3<f32>(0),0.0,true);}
+    if p.actor.z< -2.5 {
+        return scene_pixel(far_objects(screen,sky_color(screen),0.0),vec3<f32>(0),0.0,false);
+    }
     let tile=vec2<u32>(screen)/16u;
     let tile_header=16777216u+(tile.y*25u+tile.x)*2u;
     let tile_start=16777216u+body_pixels[tile_header];

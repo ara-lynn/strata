@@ -283,6 +283,10 @@ impl MemberState {
 }
 #[derive(Clone)]
 enum Edit {
+    Far {
+        before: Box<crate::far_plan::FarPlan>,
+        after: Box<crate::far_plan::FarPlan>,
+    },
     Group {
         before: Vec<MemberState>,
         after: Vec<MemberState>,
@@ -345,6 +349,8 @@ pub struct Editor {
     pose_dirty: bool,
     group_moving: Vec<MemberState>,
     group_delta: [f32; 2],
+    far_before: Option<Box<crate::far_plan::FarPlan>>,
+    far_dirty: bool,
 }
 impl Default for Editor {
     fn default() -> Self {
@@ -388,6 +394,8 @@ impl Default for Editor {
             pose_dirty: false,
             group_moving: Vec::new(),
             group_delta: [0.0; 2],
+            far_before: None,
+            far_dirty: false,
         }
     }
 }
@@ -718,6 +726,8 @@ impl Editor {
         self.moving_actor = None;
         self.group_moving.clear();
         self.group_delta = [0.0; 2];
+        self.far_before = None;
+        self.far_dirty = false;
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -735,6 +745,7 @@ impl Editor {
         self.map_revision != self.saved_map_revision
             || !self.stroke.is_empty()
             || self.pose_dirty
+            || self.far_dirty
             || (self.moving.is_some() || self.moving_actor.is_some())
                 && self.last != self.stroke_start
     }
@@ -1097,6 +1108,22 @@ impl Editor {
             _ => self.dab(s, p),
         }
     }
+    pub fn begin_far_edit(&mut self, s: &mut Simulation) -> bool {
+        if !self.paused || self.waiting {
+            return false;
+        }
+        self.end(s);
+        s.map_metadata.far_plan.ensure(&s.world.terrain);
+        self.far_before = Some(Box::new(s.map_metadata.far_plan.clone()));
+        self.far_dirty = false;
+        self.dragging = true;
+        true
+    }
+    pub fn far_changed(&mut self) {
+        if self.far_before.is_some() {
+            self.far_dirty = true;
+        }
+    }
     fn capture_group(s: &Simulation, ids: &[EntityId]) -> Option<Vec<MemberState>> {
         ids.iter()
             .map(|id| match *id {
@@ -1346,6 +1373,14 @@ impl Editor {
     }
     /// Cancel only a live move; it must not consume the previous Undo entry.
     pub fn cancel_move(&mut self, s: &mut Simulation) -> bool {
+        if let Some(before) = self.far_before.take() {
+            s.map_metadata.far_plan = *before;
+            self.far_dirty = false;
+            self.dragging = false;
+            self.last = None;
+            self.stroke_start = None;
+            return true;
+        }
         if !self.group_moving.is_empty() {
             if !Self::restore_group(s, &self.group_moving) {
                 return false;
@@ -1441,6 +1476,14 @@ impl Editor {
         self.last = Some(p);
     }
     pub fn end(&mut self, s: &mut Simulation) {
+        if let Some(before) = self.far_before.take() {
+            if *before != s.map_metadata.far_plan {
+                s.map_metadata.far_plan.revision = s.map_metadata.far_plan.revision.wrapping_add(1);
+                let after = Box::new(s.map_metadata.far_plan.clone());
+                self.push(Edit::Far { before, after });
+            }
+            self.far_dirty = false;
+        }
         if !self.group_moving.is_empty() {
             let before = std::mem::take(&mut self.group_moving);
             if self.group_delta != [0.0; 2] {
@@ -1720,6 +1763,11 @@ impl Editor {
     }
     fn playback(&mut self, s: &mut Simulation, edit: &Edit, forward: bool) -> bool {
         match edit {
+            Edit::Far { before, after } => {
+                let revision = s.map_metadata.far_plan.revision.wrapping_add(1);
+                s.map_metadata.far_plan = (if forward { after } else { before }).as_ref().clone();
+                s.map_metadata.far_plan.revision = revision;
+            }
             Edit::Group { before, after } => {
                 if !Self::restore_group(s, if forward { after } else { before }) {
                     return false;

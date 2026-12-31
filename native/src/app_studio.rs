@@ -43,8 +43,14 @@ impl App {
         r.ui_visible = true;
         r.modern_ui_active = true;
         r.editor_light = self.editor.unlit_view();
+        r.editor_far = self.editor.paused && studio.mode == Mode::Far && !studio.far.in_scene;
+        r.editor_far_editing =
+            self.editor.paused && studio.mode == Mode::Far && studio.far.active();
         r.editor_scene_visible = !studio.overview
-            && matches!(studio.mode, Mode::Scene | Mode::Terrain | Mode::Decoration);
+            && matches!(
+                studio.mode,
+                Mode::Scene | Mode::Terrain | Mode::Decoration | Mode::Far
+            );
         if let Some(l) = &studio.layout {
             let dpi = l.dpi;
             r.set_editor_viewport(
@@ -69,7 +75,9 @@ impl App {
     }
     pub(super) fn finish_studio_pointer(&mut self, cancel: bool) {
         let mut studio = self.studio.take().unwrap();
-        if studio.marquee.is_some() {
+        if studio.far.active() {
+            studio.far.finish(self, cancel);
+        } else if studio.marquee.is_some() {
             crate::studio_group::finish(&mut studio, self, cancel);
         } else {
             crate::studio_gizmo::finish(&mut studio, self, cancel);
@@ -77,6 +85,13 @@ impl App {
         self.studio = Some(studio);
     }
     pub(super) fn studio_place(&mut self, point: [f32; 2]) -> bool {
+        if self.studio.as_ref().is_some_and(|s| s.mode == Mode::Far) {
+            let q = strata_native::far_plan::map_to_plane(point, self.sim.camera);
+            let mut studio = self.studio.take().unwrap();
+            studio.far.begin(self, q);
+            self.studio = Some(studio);
+            return true;
+        }
         if self.editor.tool == MapTool::Select
             && self
                 .studio
@@ -192,7 +207,7 @@ impl App {
         if self
             .studio
             .as_ref()
-            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some() || s.far.active())
         {
             return;
         }
@@ -200,7 +215,10 @@ impl App {
             return;
         };
         if !studio.area.contains(egui::pos2(mouse[0], mouse[1]))
-            || !matches!(studio.mode, Mode::Scene | Mode::Terrain | Mode::Decoration)
+            || !matches!(
+                studio.mode,
+                Mode::Scene | Mode::Terrain | Mode::Decoration | Mode::Far
+            )
         {
             return;
         }
@@ -246,7 +264,7 @@ impl App {
                 button: MouseButton::Left,
                 ..
             }
-        ) && (studio.gizmo.is_some() || studio.marquee.is_some())
+        ) && (studio.gizmo.is_some() || studio.marquee.is_some() || studio.far.active())
         {
             self.finish_studio_pointer(false);
             return true;
@@ -255,6 +273,9 @@ impl App {
         let assets = matches!(studio.mode, Mode::Material | Mode::Drawing);
         match event {
             WindowEvent::Resized(_) => {
+                if studio.far.active() {
+                    self.editor.end(&mut self.sim);
+                }
                 studio.marquee = None;
                 if studio.gizmo.take().is_some() {
                     self.editor.end(&mut self.sim);

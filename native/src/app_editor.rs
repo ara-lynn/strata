@@ -107,7 +107,7 @@ impl App {
             && self
                 .studio
                 .as_ref()
-                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some() || s.far.active())
         {
             self.finish_studio_pointer(false);
         }
@@ -420,7 +420,7 @@ impl App {
         if self
             .studio
             .as_ref()
-            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some() || s.far.active())
         {
             if button == MouseButton::Left && !pressed {
                 self.finish_studio_pointer(false);
@@ -525,10 +525,17 @@ impl App {
         if self
             .studio
             .as_ref()
-            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+            .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some() || s.far.active())
         {
             let mut studio = self.studio.take().unwrap();
-            let handled = if studio.marquee.is_some() {
+            let handled = if studio.mode == crate::studio_ui::Mode::Far && studio.far.active() {
+                let q = studio.layout.as_ref().unwrap().world(
+                    mouse,
+                    strata_native::far_plan::camera_origin(self.sim.camera),
+                );
+                studio.far.motion(self, q);
+                true
+            } else if studio.marquee.is_some() {
                 crate::studio_group::motion(&mut studio, self, mouse)
             } else {
                 crate::studio_gizmo::motion(&mut studio, self, mouse)
@@ -596,7 +603,7 @@ impl App {
             && self
                 .studio
                 .as_ref()
-                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some() || s.far.active())
         {
             self.finish_studio_pointer(true);
             return true;
@@ -656,6 +663,47 @@ impl App {
                 return true;
             }
             return !matches!(key, KeyCode::KeyS | KeyCode::KeyO);
+        }
+        if self.editor.paused
+            && self
+                .studio
+                .as_ref()
+                .is_some_and(|s| s.mode == crate::studio_ui::Mode::Far)
+            && down
+            && !repeat
+        {
+            let mut studio = self.studio.take().unwrap();
+            let handled = match key {
+                KeyCode::KeyP => {
+                    studio.far.choose_objects();
+                    true
+                }
+                KeyCode::KeyV => {
+                    studio.far.choose_select();
+                    true
+                }
+                KeyCode::KeyB => {
+                    studio.far.choose_ground();
+                    true
+                }
+                KeyCode::Escape => {
+                    studio.far.clear_selection();
+                    true
+                }
+                KeyCode::Delete | KeyCode::Backspace => {
+                    studio.far.delete(self);
+                    true
+                }
+                KeyCode::KeyF => {
+                    studio.far.focus(self);
+                    true
+                }
+                _ => false,
+            };
+            self.studio = Some(studio);
+            if handled {
+                return true;
+            }
         }
         let terrain_tools = self.editor.paused
             && self
@@ -775,7 +823,7 @@ impl App {
             && !self
                 .studio
                 .as_ref()
-                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some())
+                .is_some_and(|s| s.gizmo.is_some() || s.marquee.is_some() || s.far.active())
         {
             let speed = if self.modifiers.shift_key() {
                 900.0
@@ -824,8 +872,20 @@ impl App {
         self.accumulator = 0.0;
         true
     }
+    pub(super) fn far_view_isolated(&self) -> bool {
+        self.editor.enabled
+            && self.editor.paused
+            && self
+                .studio
+                .as_ref()
+                .is_some_and(|s| s.mode == crate::studio_ui::Mode::Far && !s.far.in_scene)
+    }
     pub(super) fn prepare_edit_region(&mut self) {
-        if !self.editor.enabled || !self.editor.paused || self.editor.waiting {
+        if !self.editor.enabled
+            || !self.editor.paused
+            || self.editor.waiting
+            || self.far_view_isolated()
+        {
             return;
         }
         let key = (
@@ -900,6 +960,8 @@ impl App {
         let r = self.renderer.as_mut().unwrap();
         r.ui_visible = true;
         r.editor_light = self.editor.unlit_view();
+        r.editor_far = false;
+        r.editor_far_editing = false;
         r.set_viewport([
             layout.area.x * layout.dpi,
             layout.area.y * layout.dpi,

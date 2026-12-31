@@ -397,7 +397,7 @@ impl App {
         self.status = format!("{message}: {error}");
     }
 
-    fn replace_map(&mut self, sim: Simulation) {
+    pub(super) fn replace_map(&mut self, sim: Simulation) {
         self.sim = sim;
         self.test_snapshot = None;
         self.pending_test = false;
@@ -413,6 +413,11 @@ impl App {
         if let Some(studio) = &mut self.studio {
             self.editor.spec = spec;
             studio.selected_actor = None;
+            studio.members.clear();
+            studio.gizmo = None;
+            studio.marquee = None;
+            studio.transform = None;
+            studio.far.reset_document();
             studio.map = None;
             self.editor.tool = if studio.mode == crate::studio_ui::Mode::Terrain {
                 strata_native::editor::MapTool::Brush

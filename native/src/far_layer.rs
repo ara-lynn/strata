@@ -3,10 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::mpsc::{self, Receiver, Sender},
 };
-use strata_native::{
-    far_plan::{Baker, PARALLAX},
-    simulation::Simulation,
-};
+use strata_native::{far_plan::Baker, simulation::Simulation};
 struct Tile {
     key: [i32; 2],
     pixels: Vec<u32>,
@@ -20,6 +17,7 @@ pub struct FarLayer {
     pub tags: [[i32; 4]; 64],
     worker: Option<Worker>,
     revision: u64,
+    slot_revisions: [u64; 64],
     window: Option<[i32; 2]>,
     wanted: HashSet<[i32; 2]>,
 }
@@ -45,6 +43,7 @@ impl FarLayer {
             tags: [[0; 4]; 64],
             worker: None,
             revision: 0,
+            slot_revisions: [0; 64],
             window: None,
             wanted: HashSet::new(),
         }
@@ -53,11 +52,29 @@ impl FarLayer {
         self.worker = None;
         self.window = None;
         self.tags = [[0; 4]; 64];
+        self.slot_revisions = [0; 64];
+    }
+    pub fn visible_ready(&self, camera: [f32; 2], revision: u64) -> bool {
+        let origin = strata_native::far_plan::camera_origin(camera).map(|v| v as i32);
+        let first = origin.map(|v| v.div_euclid(128).max(0));
+        let last = [
+            (origin[0] + 399).div_euclid(128),
+            (origin[1] + 299).div_euclid(128),
+        ];
+        (first[1]..=last[1]).all(|y| {
+            (first[0]..=last[0]).all(|x| {
+                let slot = (y.rem_euclid(8) * 8 + x.rem_euclid(8)) as usize;
+                self.tags[slot] == [x, y, 1, 0] && self.slot_revisions[slot] == revision
+            })
+        })
     }
     pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation) {
         let plan = &sim.map_metadata.far_plan;
         if self.worker.is_none() || self.revision != plan.revision {
-            self.reset();
+            // Keep the last committed image while replacement tiles are baked.
+            self.worker = None;
+            self.window = None;
+            self.wanted.clear();
             self.revision = plan.revision;
             let plan = plan.clone();
             let (request, rx) = mpsc::channel::<Vec<[i32; 2]>>();
@@ -96,7 +113,7 @@ impl FarLayer {
                 .expect("far scenery worker");
             self.worker = Some(Worker { request, result });
         }
-        let center = sim.camera.map(|v| (v * PARALLAX).floor() as i32 / 128);
+        let center = strata_native::far_plan::camera_origin(sim.camera).map(|v| v as i32 / 128);
         if self.window != Some(center) {
             self.window = Some(center);
             let mut keys = Vec::new();
@@ -109,7 +126,8 @@ impl FarLayer {
                     let k = [x, y];
                     self.wanted.insert(k);
                     let slot = (y.rem_euclid(8) * 8 + x.rem_euclid(8)) as usize;
-                    if self.tags[slot] != [x, y, 1, 0] {
+                    if self.tags[slot] != [x, y, 1, 0] || self.slot_revisions[slot] != self.revision
+                    {
                         keys.push(k);
                     }
                 }
@@ -151,6 +169,7 @@ impl FarLayer {
                 },
             );
             self.tags[slot] = [x, y, 1, 0];
+            self.slot_revisions[slot] = self.revision;
         }
     }
 }
