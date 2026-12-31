@@ -216,7 +216,8 @@ impl GpuSurface {
                 ]));
                 bytes[start + 16..start + 32].copy_from_slice(bytemuck::cast_slice(&[
                     jump as f32,
-                    0.0,
+                    sim.world.terrain.surface_profile().base_height as f32
+                        + strata_native::terrain::SKY as f32,
                     0.0,
                     0.0,
                 ]));

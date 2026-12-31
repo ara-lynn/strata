@@ -32,7 +32,7 @@ fn frame(app: &mut App) -> Result<Vec<u8>> {
 }
 fn rgb(app: &App, pixels: &[u8], world: [f32; 2]) -> [u8; 3] {
     let l = app.layout();
-    let p = l.point(world, app.sim.camera);
+    let p = l.point([world[0] + 0.5, world[1] + 0.5], app.sim.camera);
     let x = (p[0] * l.dpi) as usize;
     let y = (p[1] * l.dpi) as usize;
     let i = (y * app.renderer.as_ref().unwrap().config.width as usize + x) * 3;
@@ -77,7 +77,9 @@ pub fn run(app: &mut App) -> Result<()> {
     // A real cave retains its roof above the erased wall, unlike an open shaft.
     for x in 0..512 {
         let y = app.sim.world.terrain.surface(x);
-        app.sim.world.set(x, y, 2);
+        for roof_y in y..y + 12 {
+            app.sim.world.set(x, roof_y, 2);
+        }
     }
     app.sim.map_metadata.far_plan = FarPlan {
         generated: true,
@@ -175,6 +177,7 @@ pub fn run(app: &mut App) -> Result<()> {
         "CAVE PARALLAX PASS: erase both reveals far atlas · backing-only remains opaque · depth darkening · editable cave fog hue · Undo/Redo"
     );
     edited_surface(app)?;
+    contour_behind_wall(app)?;
     Ok(())
 }
 
@@ -273,6 +276,148 @@ fn edited_surface(app: &mut App) -> Result<()> {
     app.editor.paused = true;
     println!(
         "EDITED RELIEF PASS: stone above original surface has depth/contour shading · lit erasure matches untouched frame · no stale silhouette"
+    );
+    Ok(())
+}
+
+fn contour_behind_wall(app: &mut App) -> Result<()> {
+    let top = app.sim.camera[1] as i32 + 40;
+    app.sim.effects = Default::default();
+    app.sim.teleport(30.0, (top - 20) as f32);
+    // Keep the test viewport fixed while positioning the player away from the cut.
+    app.sim.camera = [0.0, (top - 40) as f32];
+    app.editor.paused = true;
+    app.editor.material = 2;
+    app.editor.erase_rectangle = false;
+    app.editor.set_terrain_layer(TerrainLayer::GroundOnly);
+    app.editor.tool = MapTool::Rectangle;
+    app.editor.begin(&mut app.sim, [120.0, top as f32]);
+    app.editor.drag(&mut app.sim, [280.0, (top + 118) as f32]);
+    app.editor.end(&mut app.sim);
+    app.editor.tool = MapTool::Select;
+    let mut field = None;
+    let mut reference_image: Option<Vec<u8>> = None;
+    for (case, bounds) in [None, Some([120, 0, 280, 118]), Some([90, -35, 310, 155])]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some([x0, y0, x1, y1]) = bounds {
+            app.editor.set_terrain_layer(TerrainLayer::BackgroundOnly);
+            app.editor.tool = MapTool::Rectangle;
+            app.editor
+                .begin(&mut app.sim, [x0 as f32, (top + y0) as f32]);
+            app.editor
+                .drag(&mut app.sim, [x1 as f32, (top + y1) as f32]);
+            app.editor.end(&mut app.sim);
+            app.editor.tool = MapTool::Select;
+        }
+        let albedo = frame(app)?;
+        app.editor.paused = false;
+        let lit = frame(app)?;
+        let current = crate::surface_checks::read_field(app.renderer.as_ref().unwrap())?;
+        if let Some(reference) = &field {
+            ensure!(
+                *reference == current,
+                "background changed foreground distance/normal field in case {case}"
+            );
+        } else {
+            field = Some(current);
+        }
+        let ratio = |area: [i32; 4]| {
+            let mut a = 0.0;
+            let mut b = 0.0;
+            for y in area[1]..=area[3] {
+                for x in area[0]..=area[2] {
+                    a += rgb(app, &lit, [x as f32, (top + y) as f32])
+                        .iter()
+                        .map(|v| *v as f32)
+                        .sum::<f32>();
+                    b += rgb(app, &albedo, [x as f32, (top + y) as f32])
+                        .iter()
+                        .map(|v| *v as f32)
+                        .sum::<f32>();
+                }
+            }
+            a / b.max(1.0)
+        };
+        for (side, edge, inner) in [
+            ("top", [165, 1, 235, 4], [165, 22, 235, 25]),
+            ("bottom", [165, 114, 235, 117], [165, 93, 235, 96]),
+            ("left", [121, 40, 124, 78], [142, 40, 145, 78]),
+            ("right", [276, 40, 279, 78], [255, 40, 258, 78]),
+        ] {
+            let e = ratio(edge);
+            let i = ratio(inner);
+            ensure!(
+                e > i * 1.12,
+                "foreground {side} contour lost behind background case {case}: edge {e}, inner {i}"
+            );
+        }
+        capture::write_ppm(
+            &format!("/tmp/strata-contour-case-{case}.ppm"),
+            1600,
+            1000,
+            &lit,
+        )?;
+        if let Some(reference) = &reference_image {
+            // Background walls do not project an ambient/fog column through the
+            // foreground, or into empty air below the wall (an overhang).
+            for y in 0..=118 {
+                for x in 120..=280 {
+                    let p = [x as f32, (top + y) as f32];
+                    ensure!(
+                        app.sim.world.get(x, top + y) == Some(2),
+                        "missing foreground test cell at {p:?}"
+                    );
+                    ensure!(
+                        rgb(app, reference, p) == rgb(app, &lit, p),
+                        "background projected a lighting column into foreground at {p:?}, case {case}: {:?} -> {:?}",
+                        rgb(app, reference, p),
+                        rgb(app, &lit, p)
+                    );
+                }
+            }
+            for y in 165..205 {
+                for x in 75..325 {
+                    let p = [x as f32, (top + y) as f32];
+                    ensure!(
+                        rgb(app, reference, p) == rgb(app, &lit, p),
+                        "background projected a vertical fog stripe below overhang at {p:?}, case {case}"
+                    );
+                }
+            }
+        } else {
+            reference_image = Some(lit.clone());
+        }
+        if case == 2 {
+            capture::write_ppm(
+                "/tmp/strata-editor-foreground-contour.ppm",
+                1600,
+                1000,
+                &lit,
+            )?;
+        }
+        app.editor.paused = true;
+    }
+    // Daylight preview of a real overhang: a roof attached to a right-hand pier.
+    app.editor.set_terrain_layer(TerrainLayer::BackgroundOnly);
+    app.editor.tool = MapTool::Rectangle;
+    app.editor.erase_rectangle = true;
+    app.editor.begin(&mut app.sim, [90.0, (top - 35) as f32]);
+    app.editor.drag(&mut app.sim, [310.0, (top + 155) as f32]);
+    app.editor.end(&mut app.sim);
+    app.editor.set_terrain_layer(TerrainLayer::GroundOnly);
+    app.editor.begin(&mut app.sim, [120.0, (top + 40) as f32]);
+    app.editor.drag(&mut app.sim, [240.0, (top + 118) as f32]);
+    app.editor.end(&mut app.sim);
+    app.editor.tool = MapTool::Select;
+    app.editor.paused = false;
+    app.sim.night = false;
+    let day = frame(app)?;
+    capture::write_ppm("/tmp/strata-editor-overhang-day.ppm", 1600, 1000, &day)?;
+    app.editor.paused = true;
+    println!(
+        "FOREGROUND CONTOUR PASS: all four edges · no wall / matching wall / oversized wall · unchanged foreground distance and normals · no projected lighting/fog columns below overhang"
     );
     Ok(())
 }

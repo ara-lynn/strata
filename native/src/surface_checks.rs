@@ -2,7 +2,7 @@ use crate::{capture, renderer::Renderer};
 use anyhow::{Result, ensure};
 use strata_native::{physics::Physics, simulation::Simulation, world::World};
 use wgpu::util::DeviceExt;
-fn read_field(gpu: &Renderer) -> Result<Vec<[u32; 2]>> {
+pub(super) fn read_field(gpu: &Renderer) -> Result<Vec<[u32; 2]>> {
     let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("diagnostic surface field"),
         size: 512 * 512 * 8,

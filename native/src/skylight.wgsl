@@ -23,7 +23,9 @@ fn columns(@builtin(global_invocation_id) id:vec3<u32>){
         let local=vec2<i32>(x,y-sky.origin.y);let p=position(local);
         light*=exp(-solid(p,height)*0.82);
         if local.y>=0 {
-            let depth=max(0.0,f32(y)-height);let energy=light*exp(-depth/190.0);
+            // Loaded cells determine occlusion. A removed geological horizon must
+            // not leave a height-based attenuation mask in otherwise open air.
+            let energy=light;
             textureStore(output,local,vec4<f32>(energy,energy,0,0));
         }
     }

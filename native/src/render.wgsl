@@ -22,11 +22,12 @@ struct Lighting {info:vec4<f32>,sources:array<PointLight,16>};
 struct SkyParams {origin:vec4<i32>,sun:vec4<f32>};
 @group(0) @binding(14) var skylight:texture_2d<f32>;
 @group(0) @binding(15) var<uniform> sky:SkyParams;
-fn sky_at(world:vec2<f32>)->vec2<f32>{
+fn sky_visibility(world:vec2<f32>)->vec2<f32>{
     let d=world-vec2<f32>(sky.origin.xy);let q=vec2<i32>(floor(vec2<f32>(d.x-floor(d.y*sky.sun.y),d.y)));
     if any(q<vec2<i32>(0))||any(q>=vec2<i32>(512)){return vec2<f32>(0);}
-    return textureLoad(skylight,q,0).xy*sky.sun.x;
+    return textureLoad(skylight,q,0).xy;
 }
+fn sky_at(world:vec2<f32>)->vec2<f32>{return sky_visibility(world)*sky.sun.x;}
 fn display_to_linear(color:vec3<f32>)->vec3<f32>{
     let c=clamp(color,vec3<f32>(0),vec3<f32>(1));
     return select(pow((c+0.055)/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));
@@ -174,12 +175,21 @@ fn hash(pos:vec2<i32>)->f32 {
 struct SurfaceParams {origin:vec4<i32>,settings:vec4<f32>,heights:array<vec4<f32>,128>};
 @group(0) @binding(16) var surface_field:texture_2d<u32>;
 @group(0) @binding(17) var<uniform> surface:SurfaceParams;
-fn terrain_surface(x:f32)->f32 {
-    let q=i32(floor(x))-surface.origin.x;
-    if q<0||q>=512{return 1180.0;}
-    return surface.heights[u32(q)/4u][u32(q)%4u];
+// Two-dimensional diffuse sky visibility, independent of the height of a
+// foreground column or the silhouette of the editable background wall.
+fn cave_depth(world:vec2<f32>)->f32 {
+    let m=cell(vec2<i32>(floor(world))).r;
+    // Opaque cuts keep a broad biome ambient. Sampling their own shadow, or
+    // switching probes at nearest-face boundaries, produces black/faceted cuts.
+    // Direct skylight and point-light occlusion remain geometry-dependent.
+    if m==1u||m==2u||m==5u||m==6u||m==10u||m==12u {return atmosphere_depth(world);}
+    return 1.0-smoothstep(0.02,0.65,sky_visibility(world).y);
 }
-fn cave_depth(world:vec2<f32>)->f32{return smoothstep(-8.0,16.0,world.y-terrain_surface(world.x));}
+// Distant haze is a broad biome/depth field, not a shadow projected from
+// foreground rocks onto another parallax plane.
+fn atmosphere_depth(world:vec2<f32>)->f32 {
+    return smoothstep(-32.0,192.0,world.y-surface.settings.y);
+}
 struct RockFace {distance:f32,normal:vec2<f32>,backing:f32,source:vec2<i32>,material:u32};
 fn rock_face(ip:vec2<i32>)->RockFace {
     let q=ip-surface.origin.xy;
@@ -277,7 +287,7 @@ fn lamp(world:vec2<f32>,back:bool)->vec3<f32>{return surface_light(world,vec3<f3
 // immediately regains its intrinsic color; no tint is baked into its texture.
 fn scenery_fog(color:vec3<f32>,world:vec2<f32>,layer:f32,illumination:vec3<f32>)->vec3<f32>{
     if abs(layer)<0.5{return color;}
-    let underground=smoothstep(-6.0,64.0,world.y-terrain_surface(world.x));
+    let underground=atmosphere_depth(world);
     let profile=mix(p.fog_forest,p.fog_caves,underground);
     let front=layer>0.5;
     let density=select(profile.w,mix(p.fog_front.x,p.fog_front.y,underground),front);
@@ -371,7 +381,7 @@ fn backdrop(world:vec2<f32>,screen:vec2<f32>)->vec3<f32> {
     let ip=vec2<i32>(world);let data=cell(ip);let depth=cave_depth(world);
     // Erased foreground/backing exposes the same parallax plane; only its
     // atmosphere changes with depth, independently of the editable cut lighting.
-    let far_depth=smoothstep(-8.0,96.0,world.y-terrain_surface(world.x));
+    let far_depth=atmosphere_depth(world);
     var color=mix(sky_color(screen),p.fog_caves.rgb*0.09,far_depth);
     color=far_objects(screen,color,far_depth);
     let face=rock_face(ip);
@@ -535,17 +545,20 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
             color=mix(color,inclusions,depth);
             normal=normalize(mix(normal,vec3<f32>(face.normal*edge,0.85),depth));
         }
-        var illumination=relief_light(world,normal,false,edge*depth,0.0);
-        if (rocky||data.r==5u||data.r==10u)&&p.actor.z>= -1.5 {
-            let hard=0.16+0.84*exp(-max(0.0,distance-1.0)/5.5);
+        var illumination=relief_light(world,normal,false,edge,0.0);
+        // The exposed cut belongs to foreground geometry. Geological atmosphere
+        // (which also sees background walls) must not gate its contour shading.
+        if depth<0.1 {illumination=max(illumination,vec3<f32>(mix(0.55,0.12,p.player.z)));}
+        if (rocky||data.r==5u||data.r==10u||data.r==12u)&&p.actor.z>= -1.5 {
             let soft=0.20+0.80*exp(-max(0.0,distance-1.0)/17.0);
-            illumination*=mix(1.0,mix(hard,soft,face.backing*0.95)*0.7,depth);
+            // One smooth falloff for every foreground edge. Rear-shoulder
+            // metadata can jump at nearest-edge regions and belongs to the back.
+            illumination*=soft*0.7;
             let readability=vec3<f32>(0.32,0.35,0.34)*smoothstep(0.0,1.0,p.motion.w)*depth*(0.72+0.28*exp(-distance/20.0));
             illumination=max(illumination,readability);
         }
         color*=illumination;
         if data.r==21u {color=snow_color(world,illumination);}
-        if depth<0.1 {color=max(color,palette(data.r)*mix(0.55,0.12,p.player.z));}
     }
     for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let data=textureLoad(buildings,q,i32(n),0);if data.r!=0u{color=construction_color(data.r,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}if data.a!=0u{color=construction_color(8u,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}}}
     if data.r==0u&&depth>0.5&&p.actor.z>= -1.5 {
