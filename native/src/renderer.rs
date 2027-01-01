@@ -625,12 +625,13 @@ impl Renderer {
             label: Some("native pixel world"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
                     strata_native::catalog::get().shader_constants(),
                     include_str!("body-common.wgsl"),
                     include_str!("rock.wgsl"),
                     include_str!("cloud.wgsl"),
                     include_str!("background.wgsl"),
+                    include_str!("engine/light-profile.wgsl"),
                     include_str!("render.wgsl")
                 )
                 .into(),

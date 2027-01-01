@@ -74,3 +74,24 @@ fn cave_relief_parameters_are_bounded_and_legacy_compatible() {
         assert!(Appearance::parse(&v.to_string()).is_err());
     }
 }
+
+#[test]
+fn radial_light_and_cut_profiles_are_bounded_and_have_defaults() {
+    let mut value: serde_json::Value = serde_json::from_str(CURRENT).unwrap();
+    value.as_object_mut().unwrap().remove("player_light");
+    value.as_object_mut().unwrap().remove("terrain_cut");
+    let defaults = Appearance::parse(&value.to_string()).unwrap();
+    let shipped = Appearance::parse(CURRENT).unwrap();
+    assert_eq!(defaults.player_light, shipped.player_light);
+    assert_eq!(defaults.terrain_cut, shipped.terrain_cut);
+    for (section, key, bad) in [
+        ("player_light", "radius", 0.0),
+        ("player_light", "intensity", -1.0),
+        ("terrain_cut", "depth", 128.0),
+        ("terrain_cut", "edge_gain", 0.0),
+    ] {
+        let mut v: serde_json::Value = serde_json::from_str(CURRENT).unwrap();
+        v[section][key] = bad.into();
+        assert!(Appearance::parse(&v.to_string()).is_err());
+    }
+}

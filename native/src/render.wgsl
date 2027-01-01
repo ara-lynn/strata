@@ -186,7 +186,7 @@ fn cave_depth(world:vec2<f32>)->f32 {
     // Opaque cuts keep a broad biome ambient. Sampling their own shadow, or
     // switching probes at nearest-face boundaries, produces black/faceted cuts.
     // Direct skylight and point-light occlusion remain geometry-dependent.
-    if m==1u||m==2u||m==5u||m==6u||m==10u||m==12u {return atmosphere_depth(world);}
+    if catalog_terrain_cut(m) {return atmosphere_depth(world);}
     return 1.0-smoothstep(0.02,0.65,sky_visibility(world).y);
 }
 // A cached coarse environment field, independent of direct shadow projection.
@@ -262,13 +262,11 @@ fn relief_light(world:vec2<f32>,normal:vec3<f32>,back:bool,contour:f32,shoulder:
     // Paused editing displays albedo; testing and gameplay use physical lighting.
     if p.actor.z< -1.5 {return vec3<f32>(1.0);}
     let source=p.player.xy+vec2<f32>(0,8);let delta=world-source;let distance=length(delta);
-    let aim=normalize(p.aim.xy-source+vec2<f32>(0.001));
-    let cone=smoothstep(0.78,0.96,dot(normalize(delta+vec2<f32>(0.001)),aim));
-    var strength=exp(-distance/72.0)*0.95+cone*exp(-distance/145.0)*1.5;
+    var strength=PLAYER_LIGHT_INTENSITY*smooth_light_weight(distance,PLAYER_LIGHT.w);
     let cave=cave_depth(world);let player_depth=smoothstep(0.0,1.0,p.motion.w);
     // Above ground the player's cave light has exactly zero contribution.
     // Diagnostic flag (motion.z >= 2) retains the original 24-sample path.
-    if player_depth>0.0||p.motion.z>=2.0 {
+    if (player_depth>0.0&&strength>0.0)||p.motion.z>=2.0 {
         var blocked=0.0;
         for(var i=1;i<25;i++){let probe=vec2<i32>(source+delta*f32(i)/25.0);blocked+=optical_density(probe)*distance/25.0;}
         strength*=exp(-blocked)*player_depth;
@@ -282,7 +280,7 @@ fn relief_light(world:vec2<f32>,normal:vec3<f32>,back:bool,contour:f32,shoulder:
     let player_axis=normalize(vec3<f32>(-delta,20));
     let player_facing=max(0.0,dot(normal,player_axis));
     let player_spec=pow(max(0.0,dot(normal,normalize(player_axis+vec3<f32>(0,0,1)))),9.0);
-    result+=vec3<f32>(1,0.86,0.64)*strength*select(1.0,0.45,back)
+    result+=PLAYER_LIGHT.rgb*strength*select(1.0,0.45,back)
         *(0.78+0.28*player_facing+contour*player_facing*1.3
         +shoulder*(0.28*player_facing+0.85*player_spec)*min(1.0,strength)*smoothstep(0.15,0.65,strength));
     var firelight=max(0.0,gas_at(vec2<i32>(world)).y)*1.8;
@@ -546,6 +544,8 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     let tile_count=tile_flags&0x7fffffffu;
     let world=floor(p.camera.xy)+screen;
     let ip=vec2<i32>(world);let data=cell(ip);
+    // GPU phase changes can precede the CPU-derived contour/skin snapshot.
+    let contour_valid=p.enemy_info.y<0.5||data.r==0u||textureLoad(terrain,ip%vec2<i32>(1024),0).r==data.r;
     var emission=vec3<f32>(0);var emit_radius=0.0;
     var blocked=terrain_material(ip)!=0u;
     let depth=cave_depth(world);
@@ -554,6 +554,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     let rear_screen=clamp(screen+bend,vec2<f32>(0),vec2<f32>(399,299));
     let rear_world=floor(p.camera.xy)+rear_screen;let rear_ip=vec2<i32>(rear_world);
     var color=backdrop(rear_world,rear_screen);
+    var terrain_illumination=vec3<f32>(1.0);
     let face=rock_face(ip);
     if data.r!=0u {
         color=palette(data.r)*(0.78+hash(ip)*0.16+hash(ip/vec2<i32>(9,3))*0.14);
@@ -561,7 +562,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         let structure=material_catalog.entries[data.r].cluster.yzw;
         var stone_blend=0.0;
         var stone_bevel=0.0;
-        if p.fx.w!= -2.0&&p.fx.w!= -3.0&&kind!=254u {
+        if contour_valid&&p.fx.w!= -2.0&&p.fx.w!= -3.0&&kind!=254u {
             if structure.x>0.0||structure.x== -3.0 {stone_blend=1.0-smoothstep(structure.y*0.6,structure.y,face.distance);}
             else if structure.x== -1.0||structure.x== -2.0 {stone_blend=1.0;}
         }
@@ -607,14 +608,11 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         // The exposed cut belongs to foreground geometry. Geological atmosphere
         // (which also sees background walls) must not gate its contour shading.
         if depth<0.1 {illumination=max(illumination,vec3<f32>(mix(0.55,0.12,p.player.z)));}
-        if (rocky||data.r==5u||data.r==10u||data.r==12u)&&p.actor.z>= -1.5 {
-            let soft=0.20+0.80*exp(-max(0.0,distance-1.0)/17.0);
-            // One smooth falloff for every foreground edge. Rear-shoulder
-            // metadata can jump at nearest-edge regions and belongs to the back.
-            illumination*=soft*0.7;
-            let readability=vec3<f32>(0.32,0.35,0.34)*smoothstep(0.0,1.0,p.motion.w)*depth*(0.72+0.28*exp(-distance/20.0));
-            illumination=max(illumination,readability);
+        if contour_valid&&catalog_terrain_cut(data.r)&&p.actor.z>= -1.5 {
+            // Attenuate from the foreground contour, independent of rear walls and world height.
+            illumination*=TERRAIN_CUT.y*smooth_light_weight(face.distance,TERRAIN_CUT.x);
         }
+        terrain_illumination=illumination;
         color*=illumination;
         if data.r==21u {color=snow_color(world,illumination);}
         if catalog_known(data.r) {let g=catalog_glow_at(data.r);emission+=g.rgb;emit_radius=max(emit_radius,g.w);}
@@ -627,7 +625,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     }
     if data.r!=0u&&data.b!=0u {
         let rgb=vec3<f32>(f32((data.b>>16u)&255u),f32((data.b>>8u)&255u),f32(data.b&255u))/255.0;
-        color=rgb*max(vec3<f32>(0.06),surface_light(world,rock_normal(data.r,world),false));
+        color=rgb*terrain_illumination;
     }
     if catalog_kind(data.r)==18u||catalog_kind(data.r)==19u {
         let m=data.r;let t=p.player.w;let lava=catalog_kind(m)==18u;
@@ -1065,7 +1063,7 @@ fn facade_covers(world:vec2<i32>)->bool {
     if in.leaf==19u||in.leaf==20u {let world=vec2<i32>(floor(p.camera.xy)+floor(in.pos.xy));if terrain_material(world)!=0u||facade_covers(world){discard;}}
     if foreground_covers_except(in.pos.xy,in.owner){discard;}
     // Light surviving weather pixels, not all six quad vertices. Shared lamp()
-    // includes the cave flashlight, colored sources, skylight and occlusion.
+    // includes the radial player light, colored sources, skylight and occlusion.
     if in.leaf>=12u&&in.leaf<=14u {
         let scale=max(1.0,floor(min(p.camera.z/400.0,p.camera.w/300.0)));
         let offset=floor((p.camera.zw-vec2<f32>(400,300)*scale)*0.5);

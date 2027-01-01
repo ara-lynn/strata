@@ -1,5 +1,7 @@
 {
   "version": 1,
+  "player_light": {"radius": 180.0, "intensity": 1.45, "color": [1.0, 0.9, 0.73]},
+  "terrain_cut": {"depth": 40.0, "edge_gain": 0.95},
   "stone_tones": [[80,85,120],[150,155,185],[205,205,230],[256,256,256],[306,300,284]],
   "cave_relief": {
     "shoulder_width": 18.0,

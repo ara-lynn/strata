@@ -25,12 +25,13 @@ fn water_shader_is_valid() {
 #[test]
 fn render_shader_is_valid() {
     validate(format!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}",
         strata_native::catalog::get().shader_constants(),
         include_str!("../src/body-common.wgsl"),
         include_str!("../src/rock.wgsl"),
         include_str!("../src/cloud.wgsl"),
         include_str!("../src/background.wgsl"),
+        include_str!("../src/engine/light-profile.wgsl"),
         include_str!("../src/render.wgsl")
     ));
 }

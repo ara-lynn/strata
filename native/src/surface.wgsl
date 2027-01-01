@@ -11,7 +11,7 @@ fn cells(q:vec2<i32>)->vec2<u32> {
     return textureLoad(materials,q%1024,0).rg;
 }
 fn mat(q:vec2<i32>)->u32 {return cells(q).r;}
-fn rock(material:u32)->bool{let m=catalog_kind(material);return m==1u||m==2u||m==5u||m==6u||m==10u||m==12u||(m!=254u&&(material_catalog.entries[material].cluster.y!=0.0&&material_catalog.entries[material].cluster.y> -4.0));}
+fn rock(material:u32)->bool{return catalog_terrain_cut(material)||catalog_kind(material)==13u; }
 @compute @workgroup_size(8,8)
 fn seed(@builtin(global_invocation_id) id:vec3<u32>) {
     if any(id.xy>=vec2<u32>(512)){return;}

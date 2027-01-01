@@ -13,6 +13,10 @@ struct File {
     fog: FogSettings,
     #[serde(default)]
     cave_relief: CaveRelief,
+    #[serde(default)]
+    player_light: PlayerLight,
+    #[serde(default)]
+    terrain_cut: TerrainCut,
     #[serde(default = "stone_tones_default")]
     stone_tones: [[u16; 3]; 5],
 }
@@ -92,12 +96,44 @@ impl Default for CaveRelief {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PlayerLight {
+    pub radius: f32,
+    pub intensity: f32,
+    pub color: [f32; 3],
+}
+impl Default for PlayerLight {
+    fn default() -> Self {
+        Self {
+            radius: 180.0,
+            intensity: 1.45,
+            color: [1.0, 0.9, 0.73],
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerrainCut {
+    pub depth: f32,
+    pub edge_gain: f32,
+}
+impl Default for TerrainCut {
+    fn default() -> Self {
+        Self {
+            depth: 40.0,
+            edge_gain: 0.95,
+        }
+    }
+}
 #[derive(Clone, Serialize, PartialEq)]
 pub struct Appearance {
     pub foliage: Foliage,
     pub grass: GrassColors,
     pub fog: FogSettings,
     pub cave_relief: CaveRelief,
+    pub player_light: PlayerLight,
+    pub terrain_cut: TerrainCut,
     pub stone_tones: [[u16; 3]; 5],
     /// Current and historical colors; old saved foliage keeps its needle style.
     pub needle_colors: Vec<u32>,
@@ -149,6 +185,26 @@ pub fn legacy() -> &'static Appearance {
 }
 fn compile(file: &File) -> Result<Appearance> {
     ensure!(file.version == 1, "unsupported appearance version");
+    let light = file.player_light;
+    let cut = file.terrain_cut;
+    ensure!(
+        light.radius.is_finite()
+            && (32.0..=320.0).contains(&light.radius)
+            && light.intensity.is_finite()
+            && (0.0..=4.0).contains(&light.intensity)
+            && light
+                .color
+                .iter()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+        "invalid player light"
+    );
+    ensure!(
+        cut.depth.is_finite()
+            && (8.0..=64.0).contains(&cut.depth)
+            && cut.edge_gain.is_finite()
+            && (0.1..=1.5).contains(&cut.edge_gain),
+        "invalid terrain cut"
+    );
     let r = file.cave_relief;
     ensure!(
         [
@@ -242,6 +298,8 @@ fn compile(file: &File) -> Result<Appearance> {
         grass,
         fog: file.fog.clone(),
         cave_relief: file.cave_relief,
+        player_light: file.player_light,
+        terrain_cut: file.terrain_cut,
         stone_tones: file.stone_tones,
         needle_colors,
     })
@@ -268,6 +326,9 @@ impl Appearance {
             self.cave_relief.relief_scale,
             self.cave_relief.shoulder_power
         );
+        out.push_str(&format!("const PLAYER_LIGHT:vec4<f32>=vec4<f32>({:?},{:?},{:?},{:?});\nconst PLAYER_LIGHT_INTENSITY:f32={:?};\nconst TERRAIN_CUT:vec2<f32>=vec2<f32>({:?},{:?});\n",
+            self.player_light.color[0],self.player_light.color[1],self.player_light.color[2],self.player_light.radius,
+            self.player_light.intensity,self.terrain_cut.depth,self.terrain_cut.edge_gain));
         let tones = self
             .stone_tones
             .iter()

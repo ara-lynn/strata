@@ -867,6 +867,7 @@ impl Catalog {
             "const fire_glow=vec4<f32>({:?},{:?},{:?},{:?});\nconst fire_glow_radius:f32={:?};\n",
             c[0], c[1], c[2], c[3], g.radius
         ));
+        out.push_str("fn catalog_terrain_cut(m:u32)->bool {let k=catalog_kind(m);return k>0u&&k<254u&&k!=13u&&k!=18u&&k!=19u;}\n");
         out.push_str(&crate::game_data::shader_constants());
         out.push_str(&format!(
             "const catalog_water_tint=vec3<f32>({:?},{:?},{:?});\n",

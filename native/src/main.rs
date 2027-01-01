@@ -66,6 +66,7 @@ mod material_model_checks;
 mod material_pattern_preview;
 mod motion_checks;
 mod outcrop_checks;
+mod player_light_checks;
 mod reactive_checks;
 mod renderer;
 mod skylight;
@@ -1644,6 +1645,9 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--glow-test") {
         return glow_checks::run();
+    }
+    if std::env::args().any(|a| a == "--player-light-test") {
+        return player_light_checks::run();
     }
     if std::env::args().any(|a| a == "--light-pass-test") {
         return light_pass_checks::run();
