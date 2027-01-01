@@ -561,9 +561,13 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         let structure=material_catalog.entries[data.r].cluster.yzw;
         var stone_blend=0.0;
         var stone_bevel=0.0;
-        if p.fx.w!= -2.0&&p.fx.w!= -3.0&&kind!=254u&&structure.x>0.0 {stone_blend=1.0-smoothstep(structure.y*0.6,structure.y,face.distance);}
+        if p.fx.w!= -2.0&&p.fx.w!= -3.0&&kind!=254u {
+            if structure.x>0.0||structure.x== -3.0 {stone_blend=1.0-smoothstep(structure.y*0.6,structure.y,face.distance);}
+            else if structure.x== -1.0||structure.x== -2.0 {stone_blend=1.0;}
+        }
+        if structure.x== -4.0 {color=palette(data.r)*0.92;}
 
-        if rocky&&stone_blend<0.999 {color=rock_albedo(data.r,world);}
+        if rocky&&stone_blend<0.999&&structure.x!= -4.0 {color=rock_albedo(data.r,world);}
         let distance=face.distance+1.0;
         let edge=1.0-smoothstep(1.0,7.0,distance);
         var normal=normalize(vec3<f32>(face.normal*edge,0.85));
@@ -577,7 +581,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         }
         // Discrete embedded stones on a quiet matrix; no fine grain overlay.
         let texture=catalog_cut_texture_at(min(data.r,catalog_count-1u));
-        if texture.x>0.0&&depth>0.0&&stone_blend<0.999 {
+        if texture.x>0.0&&depth>0.0&&stone_blend<0.999&&structure.x==0.0 {
             let inclusions=cut_stone_albedo(data.r,ip,texture);
             color=mix(color,inclusions,depth);
             normal=normalize(mix(normal,vec3<f32>(face.normal*edge,0.85),depth));
@@ -586,7 +590,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
             let at=ip-surface.origin.xy;
             if all(at>=vec2<i32>(1))&&all(at<vec2<i32>(511)) {
                 let skin=textureLoad(stone_surface,at,0);
-                let blend=1.0-smoothstep(structure.y*0.6,structure.y,face.distance);
+                let blend=stone_blend;
                 color=mix(color,skin.rgb,blend);
                 if p.actor.z>= -1.5 {
                     let mapped=textureLoad(stone_normals,at,0);

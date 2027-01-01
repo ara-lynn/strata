@@ -93,3 +93,5 @@ pub mod block_partition;
 pub mod grid_ring;
 
 pub mod gpu_normal;
+
+pub mod grain_texture;

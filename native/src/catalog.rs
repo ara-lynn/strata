@@ -424,7 +424,12 @@ impl Catalog {
                 "invalid stone structure for {}",
                 d.key
             );
-            ensure!(d.cut_texture.valid(), "invalid cut texture for {}", d.key);
+            ensure!(
+                d.cut_texture.valid()
+                    && (!d.cut_texture.active() || phase == crate::engine::material::Phase::Solid),
+                "invalid cut texture for {}",
+                d.key
+            );
             ensure!(
                 d.blast_residue.valid(),
                 "invalid blast residue for {}",
@@ -503,7 +508,7 @@ impl Catalog {
                 field_response: d.field_response,
             };
             params[d.id as usize] = MaterialParams {
-                structured_stone: d.stone_structure.is_some_and(|p| p.enabled),
+                structured_stone: d.stone_structure.is_some_and(|p| p.fracture_enabled),
                 friction: d.friction,
                 collision_class: 1,
                 liquid: d.liquid,
@@ -675,7 +680,7 @@ impl Catalog {
             definitions[i].and_then(|index| {
                 m.materials[index]
                     .stone_structure
-                    .filter(|p| p.enabled)
+                    .filter(|p| p.enabled || p.fracture_enabled)
                     .map(|p| p.compile())
             })
         });
@@ -843,7 +848,7 @@ impl Catalog {
             let t = def(id).cut_texture;
             out.push_str(&format!(
                 "vec4<f32>({:?},{:?},{:?},{:?}),",
-                t.contrast,
+                t.gpu_contrast(),
                 t.scale,
                 t.coverage,
                 f32::from(t.max_size)

@@ -15,6 +15,8 @@ pub struct Profile {
     pub joint_width: f32,
     #[serde(default = "enabled_default")]
     pub enabled: bool,
+    #[serde(default = "enabled_default")]
+    pub fracture_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<f32>,
     #[serde(default)]
@@ -46,6 +48,7 @@ impl Default for Profile {
             joint_strength: 0.7,
             joint_width: 1.0,
             enabled: true,
+            fracture_enabled: true,
             size: None,
             rotation: 0.0,
             width: 1.0,
@@ -193,6 +196,10 @@ pub fn impact(
     let catalog = crate::catalog::get();
     let mut candidates = std::collections::BTreeMap::new();
     let seed = world.terrain.seed;
+    // Only opt-in non-Voronoi chip colours need terrain-edge queries. Memoize per chip,
+    // use eight bounded rays; never read the GPU or scan a patch per render frame.
+    let edge_cache =
+        std::cell::RefCell::new(std::collections::BTreeMap::<([i32; 2], u8), f32>::new());
     let r = radius.max(1.0);
     // Fine textures can have one cell per world pixel. Keep both allocation
     // and selection work bounded, without preferring the top edge of a blast.
@@ -206,6 +213,9 @@ pub fn impact(
                 continue;
             };
             let profile = pattern.profile;
+            if !profile.fracture_enabled {
+                continue;
+            }
             let d = (x as f32 + 0.5 - point[0]).hypot(y as f32 + 0.5 - point[1]);
             if 1.0 - d / r < m.blast_resistance * profile.joint_strength {
                 continue;
@@ -278,7 +288,57 @@ pub fn impact(
                         .get(&World::location(p[0], p[1]).0)
                         .map_or(0, |c| c[World::location(p[0], p[1]).1]);
                     if raster.colors[i] == 0 {
-                        raster.colors[i] = pattern.color(p, seed, base);
+                        let definition = catalog.definition(mat);
+                        raster.colors[i] = if profile.enabled {
+                            pattern.color(p, seed, base)
+                        } else if definition.cut_texture.active() {
+                            let texture = definition.cut_texture;
+                            texture
+                                .surface(
+                                    p,
+                                    seed ^ u32::from(mat) * 31,
+                                    base,
+                                    |center| {
+                                        if let Some(d) = edge_cache.borrow().get(&(center, mat)) {
+                                            return *d;
+                                        }
+                                        let mut best = texture.edge_width;
+                                        for direction in [
+                                            [1, 0],
+                                            [-1, 0],
+                                            [0, 1],
+                                            [0, -1],
+                                            [1, 1],
+                                            [-1, 1],
+                                            [1, -1],
+                                            [-1, -1],
+                                        ] {
+                                            for d in 1..=texture.edge_width.ceil() as i32 {
+                                                let delta = [direction[0] * d, direction[1] * d];
+                                                let distance =
+                                                    (delta[0] as f32).hypot(delta[1] as f32);
+                                                if distance >= best {
+                                                    break;
+                                                }
+                                                if world
+                                                    .get(center[0] + delta[0], center[1] + delta[1])
+                                                    == Some(0)
+                                                {
+                                                    best = distance;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        edge_cache.borrow_mut().insert((center, mat), best);
+                                        best
+                                    },
+                                    |q| world.get(q[0], q[1]) == Some(mat),
+                                )
+                                .0
+                        } else {
+                            let c = base.map(|v| (f32::from(v) * 0.92).round().max(1.0) as u32);
+                            (c[0] << 16) | (c[1] << 8) | c[2]
+                        };
                     }
                 }
             }

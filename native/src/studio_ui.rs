@@ -1616,14 +1616,140 @@ impl Studio {
                     | u32::from(m.definition.color[2]);
                 if m.definition.phase == Some(strata_native::engine::material::Phase::Solid) {
                     ui.separator();
-                    egui::CollapsingHeader::new("Каменный паттерн · Cellular / Voronoi").default_open(true).show(ui, |ui| {
-                        let mut enabled=m.definition.stone_structure.is_some_and(|p|p.enabled);
-                        if ui.checkbox(&mut enabled,"Использовать паттерн").changed() {
-                            m.definition.stone_structure.get_or_insert_with(Default::default).enabled=enabled;
-                            changed=true;
+                    use strata_native::cut_texture::{CutTexture, Kind};
+                    let mut kind = if m.definition.stone_structure.is_some_and(|p| p.enabled) {
+                        Kind::Stone
+                    } else {
+                        m.definition.cut_texture.kind
+                    };
+                    let previous_kind = kind;
+                    egui::ComboBox::from_id_salt("material-texture-kind")
+                        .selected_text(kind.label())
+                        .show_ui(ui, |ui| {
+                            for k in [Kind::Stone, Kind::Sand, Kind::Gravel, Kind::Inclusions] {
+                                ui.selectable_value(&mut kind, k, k.label());
+                            }
+                        });
+                    if previous_kind != kind {
+                        m.definition.cut_texture = CutTexture::preset(kind);
+                        if let Some(p) = &mut m.definition.stone_structure {
+                            p.enabled = kind == Kind::Stone;
+                        } else if kind == Kind::Stone {
+                            m.definition.stone_structure =
+                                Some(strata_native::stone_structure::Profile {
+                                    fracture_enabled: false,
+                                    ..Default::default()
+                                });
                         }
+                        changed = true;
+                    }
+                    let mut texture_enabled = if kind == Kind::Stone {
+                        m.definition.stone_structure.is_some_and(|p| p.enabled)
+                    } else {
+                        m.definition.cut_texture.active()
+                    };
+                    if ui
+                        .checkbox(&mut texture_enabled, "Фактура включена")
+                        .changed()
+                    {
+                        m.definition.cut_texture.kind = kind;
+                        m.definition.cut_texture.enabled = Some(texture_enabled);
+                        if texture_enabled && m.definition.cut_texture.contrast == 0.0 {
+                            m.definition.cut_texture = CutTexture::preset(kind);
+                        }
+                        if kind == Kind::Stone {
+                            m.definition
+                                .stone_structure
+                                .get_or_insert(strata_native::stone_structure::Profile {
+                                    enabled: false,
+                                    fracture_enabled: false,
+                                    ..Default::default()
+                                })
+                                .enabled = texture_enabled;
+                        }
+                        changed = true;
+                    }
+                    if kind != Kind::Stone {
+                        ui.add_enabled_ui(texture_enabled, |ui| {
+                            let t = &mut m.definition.cut_texture;
+                            let before = *t;
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut t.scale, 0.02..=1.0)
+                                        .text("Мелкость рисунка"),
+                                )
+                                .changed();
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut t.contrast, 0.0..=0.6)
+                                        .text("Контраст фактуры"),
+                                )
+                                .changed();
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut t.relief, 0.0..=2.0)
+                                        .text("Рельеф / normal map"),
+                                )
+                                .changed();
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut t.coverage, 0.0..=0.8)
+                                        .text("Количество зерна / камней"),
+                                )
+                                .changed();
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut t.max_size, 2..=7)
+                                        .text("Размер камушков, px"),
+                                )
+                                .changed();
+                            changed |= ui
+                                .add(
+                                    egui::Slider::new(&mut t.cluster_threshold, 0.0..=0.7)
+                                        .text("Редкость скоплений"),
+                                )
+                                .changed();
+                            if kind == Kind::Inclusions {
+                                changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut t.edge_width, 8.0..=48.0)
+                                            .text("Полоса у кромки, px"),
+                                    )
+                                    .changed();
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label("Вариант / seed");
+                                changed |= ui
+                                    .add(egui::DragValue::new(&mut t.seed).range(0..=65535))
+                                    .changed();
+                            });
+                            if *t != before {
+                                t.enabled = Some(true);
+                            }
+                        });
+                    }
+                    let mut fracture = m
+                        .definition
+                        .stone_structure
+                        .is_some_and(|p| p.fracture_enabled);
+                    if ui
+                        .checkbox(&mut fracture, "Разрушение по рисунку камней")
+                        .changed()
+                    {
+                        m.definition
+                            .stone_structure
+                            .get_or_insert(strata_native::stone_structure::Profile {
+                                enabled: false,
+                                fracture_enabled: false,
+                                ..Default::default()
+                            })
+                            .fracture_enabled = fracture;
+                        changed = true;
+                    }
+                    ui.small("Разрушение — отдельная настройка. Оно использует геометрию Cellular / Voronoi ниже, даже при другой видимой фактуре. Без галочки — обычное разрушение материала.");
+                    egui::CollapsingHeader::new("Геометрия каменного рисунка · Cellular / Voronoi").default_open(kind==Kind::Stone).show(ui, |ui| {
                         if let Some(p)=&mut m.definition.stone_structure {
-                            ui.add_enabled_ui(p.enabled,|ui| {
+                            ui.add_enabled_ui(p.enabled||p.fracture_enabled,|ui| {
                                 let mut size=p.size();
                                 let max_size=(2.0/p.width.max(p.height)).min(2.0);
                                 if ui.add(egui::Slider::new(&mut size,0.1..=max_size).text("Размер камней")).changed(){p.size=Some(size);changed=true;}
@@ -1638,7 +1764,7 @@ impl Studio {
                                 changed|=ui.add(egui::Slider::new(&mut p.edge_width,8..=48).text("Зона паттерна")).changed();
                                 changed|=ui.add(egui::Slider::new(&mut p.joint_strength,0.1..=1.0).text("Прочность швов")).changed();
                                 ui.horizontal(|ui|{ui.label("Вариант / seed");changed|=ui.add(egui::DragValue::new(&mut p.seed).range(0..=65535)).changed();});
-                                if ui.button("Сбросить настройки паттерна").clicked(){*p=Default::default();changed=true;}
+                                if ui.button("Сбросить настройки паттерна").clicked(){let (enabled,fracture_enabled)=(p.enabled,p.fracture_enabled);*p=strata_native::stone_structure::Profile{enabled,fracture_enabled,..Default::default()};changed=true;}
                             });
                         }
                         ui.small("Прожилки — швы между камнями. Вращение и размер также меняют линии откалывания. Скругление меняет вид кромок.");
@@ -1974,6 +2100,7 @@ impl Studio {
         let key = crate::material_pattern_preview::Key {
             color: self.material.definition.color,
             pattern: self.material.definition.stone_structure,
+            texture: self.material.definition.cut_texture,
         };
         self.material_texture
             .as_ref()
@@ -1986,6 +2113,7 @@ impl Studio {
         let key = crate::material_pattern_preview::Key {
             color: self.material.definition.color,
             pattern: self.material.definition.stone_structure,
+            texture: self.material.definition.cut_texture,
         };
         if let Some(colors) = self
             .material_preview_worker

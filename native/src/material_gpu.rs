@@ -66,12 +66,17 @@ impl GpuCatalog {
             let mut plasma = d
                 .plasma_palette
                 .map_or([0.0; 3], |p| [pack(p[0]), pack(p[1]), 1.0]);
+            if t.active() {
+                plasma = [t.kind.code(), t.edge_width, t.relief];
+            } else if t.enabled == Some(false) {
+                plasma = [-4.0, 0.0, 0.0];
+            }
             if let Some(s) = d.stone_structure.filter(|s| s.enabled) {
                 plasma = [s.size(), s.edge_width as f32, s.joint_width];
             }
             let pattern = d.stone_structure.filter(|s| s.enabled).map(|s| s.compile());
             let matrix = pattern.map_or([0; 4], |s| s.transform.matrix);
-            let shape = pattern.map_or([0.0; 4], |s| {
+            let shape = pattern.map_or([0.0, 0.0, 0.0, t.seed as f32], |s| {
                 [
                     s.profile.rounding,
                     s.contrast as f32,
@@ -92,7 +97,7 @@ impl GpuCatalog {
                 g[1],
                 g[2],
                 d.glow.radius,
-                t.contrast,
+                t.gpu_contrast(),
                 t.scale,
                 t.coverage,
                 t.max_size as f32,

@@ -58,8 +58,27 @@ fn independent_pattern_settings_reload_disable_and_restore_without_touching_pres
     stone.definition.stone_structure.as_mut().unwrap().enabled = false;
     stone.save_live(root.path()).unwrap();
     let disabled = catalog::get();
-    assert!(!disabled.material(2).structured_stone);
-    assert!(disabled.stone_pattern(2).is_none());
+    assert!(disabled.material(2).structured_stone);
+    assert!(disabled.stone_pattern(2).is_some());
+    stone
+        .definition
+        .stone_structure
+        .as_mut()
+        .unwrap()
+        .fracture_enabled = false;
+    stone.save_live(root.path()).unwrap();
+    assert!(!catalog::get().material(2).structured_stone);
+    assert!(catalog::get().stone_pattern(2).is_none());
+    stone.definition.stone_structure.as_mut().unwrap().enabled = true;
+    stone.save_live(root.path()).unwrap();
+    assert!(!catalog::get().material(2).structured_stone);
+    assert!(catalog::get().stone_pattern(2).is_some());
+    stone
+        .definition
+        .stone_structure
+        .as_mut()
+        .unwrap()
+        .fracture_enabled = true;
     assert!(disabled.stone_pattern(other.definition.id).is_some());
     assert_eq!(
         disabled.definition(2).stone_structure.unwrap().rotation,

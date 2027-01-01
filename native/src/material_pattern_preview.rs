@@ -4,6 +4,7 @@ use strata_native::stone_structure::Profile;
 pub struct Key {
     pub color: [u8; 3],
     pub pattern: Option<Profile>,
+    pub texture: strata_native::cut_texture::CutTexture,
 }
 pub struct Preview {
     tx: Option<std::sync::mpsc::SyncSender<Key>>,
@@ -25,6 +26,14 @@ impl Default for Preview {
                             (0..120).map(move |x| {
                                 if let Some(p) = pattern {
                                     p.surface([x, y], 137, key.color)
+                                } else if key.texture.active() {
+                                    key.texture.surface(
+                                        [x, y],
+                                        137,
+                                        key.color,
+                                        |_| 8.0,
+                                        |p| p[0] >= 0 && p[0] < 120 && p[1] >= 0 && p[1] < 80,
+                                    )
                                 } else {
                                     let noise = ((x * 37 + y * 53 + x * y * 11) % 17) as i16 - 8;
                                     let c = key
@@ -45,7 +54,7 @@ impl Default for Preview {
                             let x = i % 120;
                             let y = i / 120;
                             let c = samples[i].0;
-                            let light = if pattern.is_some() {
+                            let light = if pattern.is_some() || key.texture.active() {
                                 let dx = samples[y * 120 + (x + 1).min(119)].1
                                     - samples[y * 120 + x.saturating_sub(1)].1;
                                 let dy = samples[(y + 1).min(79) * 120 + x].1
@@ -112,6 +121,7 @@ mod tests {
         let mut key = Key {
             color: [90, 120, 100],
             pattern: Some(Profile::default()),
+            texture: Default::default(),
         };
         for seed in 0..30 {
             key.pattern.as_mut().unwrap().seed = seed;

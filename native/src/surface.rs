@@ -13,7 +13,7 @@ pub struct GpuSurface {
     normal_pending: bool,
     normal_enabled: bool,
     skin_enabled: bool,
-    has_stone_materials: bool,
+    has_surface_materials: bool,
     pub skin_builds: u64,
     pub normal_builds: u64,
     pub rear: strata_native::engine::gpu_relief::GpuRelief,
@@ -153,9 +153,10 @@ impl GpuSurface {
             label: Some("platform depth and rounded cave shoulders"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}",
                     strata_native::catalog::get().shader_constants(),
                     include_str!("engine/block-partition.wgsl"),
+                    include_str!("engine/grain-texture.wgsl"),
                     include_str!("surface.wgsl")
                 )
                 .into(),
@@ -231,10 +232,10 @@ impl GpuSurface {
             normal_pending: true,
             normal_enabled: true,
             skin_enabled: true,
-            has_stone_materials: strata_native::catalog::get()
+            has_surface_materials: strata_native::catalog::get()
                 .materials
                 .iter()
-                .any(|m| m.stone_structure.is_some_and(|p| p.enabled)),
+                .any(|m| m.stone_structure.is_some_and(|p| p.enabled) || m.cut_texture.active()),
             skin_builds: 0,
             normal_builds: 0,
             rear,
@@ -257,7 +258,7 @@ impl GpuSurface {
         self.environment.reset();
     }
     pub fn enable_skin(&mut self, enabled: bool) {
-        let enabled = enabled && self.has_stone_materials;
+        let enabled = enabled && self.has_surface_materials;
         if enabled && !self.skin_enabled {
             self.skin_pending = true;
         }
@@ -286,10 +287,10 @@ impl GpuSurface {
     pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation, editing: bool) {
         self.normal_enabled = !editing;
         if self.materials.refresh(queue) {
-            self.has_stone_materials = strata_native::catalog::get()
+            self.has_surface_materials = strata_native::catalog::get()
                 .materials
                 .iter()
-                .any(|m| m.stone_structure.is_some_and(|p| p.enabled));
+                .any(|m| m.stone_structure.is_some_and(|p| p.enabled) || m.cut_texture.active());
             self.key = None;
         }
         let environment_changed = self.environment.prepare(sim, editing);

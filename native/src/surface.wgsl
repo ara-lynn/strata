@@ -11,7 +11,7 @@ fn cells(q:vec2<i32>)->vec2<u32> {
     return textureLoad(materials,q%1024,0).rg;
 }
 fn mat(q:vec2<i32>)->u32 {return cells(q).r;}
-fn rock(material:u32)->bool{let m=catalog_kind(material);return m==1u||m==2u||m==5u||m==6u||m==10u||m==12u||(m!=254u&&material_catalog.entries[material].cluster.y>0.0);}
+fn rock(material:u32)->bool{let m=catalog_kind(material);return m==1u||m==2u||m==5u||m==6u||m==10u||m==12u||(m!=254u&&(material_catalog.entries[material].cluster.y!=0.0&&material_catalog.entries[material].cluster.y> -4.0));}
 @compute @workgroup_size(8,8)
 fn seed(@builtin(global_invocation_id) id:vec3<u32>) {
     if any(id.xy>=vec2<u32>(512)){return;}
@@ -79,6 +79,37 @@ fn height_seed(@builtin(global_invocation_id) id:vec3<u32>) {
     textureStore(rear_height,q,vec4<f32>(h));
 }
 
+fn grain_edge_distance(world:vec2<i32>)->f32 {
+ let q=clamp(world-p.origin.xy,vec2<i32>(0),vec2<i32>(511));let seed=textureLoad(previous,q,0).x;
+ if seed==0xffffffffu{return 64.0;}
+ return length(vec2<f32>(vec2<i32>(i32(seed&65535u),i32(seed>>16u))-q));
+}
+fn grain_surface(world:vec2<i32>,m:u32,profile:vec3<f32>)->vec4<f32> {
+ let kind=u32(-profile.x);let cut=material_catalog.entries[m].cut;
+ let seed=bitcast<u32>(p.origin.z)^u32(material_catalog.entries[m].pattern_shape.w)^(m*31u);
+ let base=vec3<f32>(catalog_visual_at(m).rgb)/255.0;
+ let matrix=max(base*select(0.9,0.74,kind==3u),vec3<f32>(1.0/255.0));
+ let floor_height=select(0.80,0.72,kind==3u);
+ var value=vec4<f32>(matrix,1.0+(floor_height-1.0)*profile.z);
+ let chip=grain_sample(world,kind,cut.y,cut.z,i32(cut.w),material_catalog.entries[m].cluster.x,seed);
+ if !chip.valid{return value;}
+ var fade=1.0;
+ if kind==3u {
+  let center=chip.origin+chip.size/2;
+  fade=1.0-smoothstep(6.0,profile.y,grain_edge_distance(center)+1.0);
+  // Entire chip must belong to the same material: never clip a stone at the edge.
+  if fade<=0.0{return value;}
+  for(var y=0;y<chip.size.y;y++){for(var x=0;x<chip.size.x;x++){
+   if grain_contains(vec2<i32>(x,y),chip.size,chip.seed)&&mat(chip.origin+vec2<i32>(x,y))!=m{return value;}
+  }}
+ }
+ var color=base*(1.0+cut.x*(chip.variation*1.3-0.35));
+ if kind==3u {color=mix(base,vec3<f32>(0.39,0.43,0.49),0.38)*(1.0+cut.x*(0.65+chip.variation));}
+ if chip.shape.y< -0.45 {color*=1.08;}
+ if chip.shape.y>0.45||chip.shape.x>0.65 {color*=0.78;}
+ value=vec4<f32>(mix(matrix,color,fade),1.0+(mix(floor_height,chip.height,fade)-1.0)*profile.z);
+ return vec4<f32>(clamp(value.rgb,vec3<f32>(1.0/255.0),vec3<f32>(1.0)),clamp(value.a,0.0,1.0));
+}
 @group(0) @binding(6) var stone_surface:texture_storage_2d<rgba8unorm,write>;
 @compute @workgroup_size(8,8)
 fn stone_skin(@builtin(global_invocation_id) id:vec3<u32>) {
@@ -86,6 +117,10 @@ fn stone_skin(@builtin(global_invocation_id) id:vec3<u32>) {
  let q=vec2<i32>(id.xy);let world=q+p.origin.xy;let m=mat(world);
  var value=vec4<f32>(0,0,0,select(1.0,0.0,m==0u));
  let profile=material_catalog.entries[m].cluster.yzw;
+ if m!=0u&&catalog_kind(m)!=254u&&profile.x<0.0&&profile.x> -4.0 {
+  let d=grain_edge_distance(world);
+  if profile.x> -3.0||d<profile.y+2.0 {value=grain_surface(world,m,profile);}
+ }
  if m!=0u&&catalog_kind(m)!=254u&&profile.x>0.0 {
   let seed=textureLoad(previous,q,0).x;var distance=64.0;
   if seed!=0xffffffffu {distance=length(vec2<f32>(vec2<i32>(i32(seed&65535u),i32(seed>>16u))-q));}

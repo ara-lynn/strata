@@ -273,7 +273,14 @@
       "particle_flutter": {
         "model": "disabled"
       },
-      "simulation_profile": 3
+      "simulation_profile": 3,
+      "cut_texture": {
+        "kind": "sand",
+        "contrast": 0.22,
+        "scale": 0.8,
+        "coverage": 0.8,
+        "relief": 0.45
+      }
     },
     {
       "id": 4,
@@ -337,7 +344,14 @@
       "particle_flutter": {
         "model": "disabled"
       },
-      "simulation_profile": 4
+      "simulation_profile": 4,
+      "cut_texture": {
+        "kind": "gravel",
+        "contrast": 0.38,
+        "scale": 0.42,
+        "coverage": 0.8,
+        "relief": 1.0
+      }
     },
     {
       "id": 5,

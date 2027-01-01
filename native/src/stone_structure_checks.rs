@@ -195,9 +195,14 @@ fn skin_bytes(gpu: &Renderer) -> Result<Vec<u8>> {
     cached_bytes(gpu, &gpu.surface_relief.skin)
 }
 fn cached_bytes(gpu: &Renderer, texture: &wgpu::Texture) -> Result<Vec<u8>> {
+    let bpp = if texture.format() == wgpu::TextureFormat::Rg32Uint {
+        8
+    } else {
+        4
+    };
     let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("skin readback"),
-        size: 512 * 512 * 4,
+        size: 512 * 512 * bpp,
         usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -213,7 +218,7 @@ fn cached_bytes(gpu: &Renderer, texture: &wgpu::Texture) -> Result<Vec<u8>> {
             buffer: &read,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(2048),
+                bytes_per_row: Some(512 * bpp as u32),
                 rows_per_image: Some(512),
             },
         },
@@ -224,7 +229,7 @@ fn cached_bytes(gpu: &Renderer, texture: &wgpu::Texture) -> Result<Vec<u8>> {
         },
     );
     gpu.queue.submit([e.finish()]);
-    capture::read_storage(&gpu.device, &gpu.queue, &read, 512 * 512 * 4)
+    capture::read_storage(&gpu.device, &gpu.queue, &read, 512 * 512 * bpp)
 }
 fn normal_map_check(gpu: &Renderer) -> Result<()> {
     let heights = skin_bytes(gpu)?;
@@ -527,6 +532,7 @@ pub fn run() -> Result<()> {
         "CELLULAR STONE GPU PASS: {checked} cached pixels match CPU colors · exact cells become bodies · source UV/colors preserved · save/restore · second impact gravel · conserved volume"
     );
     pattern_edits(&mut gpu)?;
+    texture_edits(&mut gpu)?;
     Ok(())
 }
 
@@ -588,16 +594,15 @@ fn pattern_edits(gpu: &mut Renderer) -> Result<()> {
             "off",
             Profile {
                 enabled: false,
+                fracture_enabled: false,
                 ..Default::default()
             },
         ),
         ("restored", Profile::default()),
     ] {
-        file.materials
-            .iter_mut()
-            .find(|m| m.id == 2)
-            .unwrap()
-            .stone_structure = Some(profile);
+        let material = file.materials.iter_mut().find(|m| m.id == 2).unwrap();
+        material.stone_structure = Some(profile);
+        material.cut_texture.enabled = Some(profile.enabled);
         let next = catalog::Catalog::parse(&serde_json::to_string(&file)?, catalog::OBJECTS_JSON)?;
         catalog::validate_update(&next)?;
         catalog::install(next);
@@ -880,6 +885,154 @@ pub fn bench() -> Result<()> {
             "CHIP CPU radius {radius}: p50 {:.3} p95 {:.3} ms, max removed {max} pixels",
             p(&mut times, 0.5),
             p(&mut times, 0.95)
+        );
+    }
+    Ok(())
+}
+
+fn texture_edits(gpu: &mut Renderer) -> Result<()> {
+    use strata_native::{
+        catalog,
+        cut_texture::{CutTexture, Kind},
+        stone_structure::Profile,
+    };
+    let previous = catalog::get();
+    let mut file: catalog::MaterialFile = serde_json::from_str(catalog::MATERIALS_JSON)?;
+    file.materials = previous.materials.clone();
+    let mut s = scene();
+    gpu.reset_world(s.tick);
+    for kind in [Kind::Sand, Kind::Gravel, Kind::Inclusions] {
+        let t = CutTexture {
+            seed: 731,
+            ..CutTexture::preset(kind)
+        };
+        let m = file.materials.iter_mut().find(|m| m.id == 2).unwrap();
+        m.stone_structure = Some(Profile {
+            enabled: false,
+            fracture_enabled: true,
+            ..Default::default()
+        });
+        m.cut_texture = t;
+        catalog::install(catalog::Catalog::parse(
+            &serde_json::to_string(&file)?,
+            catalog::OBJECTS_JSON,
+        )?);
+        let frame = capture::read_frame(gpu, &mut s, [170.0, 1400.0])?;
+        capture::write_ppm(
+            &format!("/tmp/strata-texture-{kind:?}.ppm"),
+            800,
+            600,
+            &frame,
+        )?;
+        let bytes = skin_bytes(gpu)?;
+        let field = cached_bytes(gpu, &gpu.surface_relief.field)?;
+        let origin = gpu.surface_relief.origin();
+        let distance = |p: [i32; 2]| {
+            let q = [
+                (p[0] - origin[0]).clamp(0, 511),
+                (p[1] - origin[1]).clamp(0, 511),
+            ];
+            let i = (q[1] * 512 + q[0]) as usize * 8;
+            let seed = u32::from_ne_bytes(field[i..i + 4].try_into().unwrap());
+            if seed == u32::MAX {
+                64.0
+            } else {
+                ((seed & 65535) as f32 - q[0] as f32).hypot((seed >> 16) as f32 - q[1] as f32)
+            }
+        };
+        let base = catalog::get().definition(2).color;
+        let mut count = 0;
+        for y in 1290..1550 {
+            for x in 10..390 {
+                if s.world.get(x, y) != Some(2) {
+                    continue;
+                }
+                let i = ((y - origin[1]) * 512 + x - origin[0]) as usize * 4;
+                if bytes[i..i + 3] == [0, 0, 0] {
+                    continue;
+                }
+                let (rgb, h) = t.surface([x, y], 137 ^ (2 * 31), base, distance, |p| {
+                    s.world.get(p[0], p[1]) == Some(2)
+                });
+                let expected = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+                for c in 0..3 {
+                    ensure!(
+                        bytes[i + c].abs_diff(expected[c]) <= 1,
+                        "grain colour mismatch {kind:?} at{x},{y}: {:?}/{expected:?}",
+                        &bytes[i..i + 3]
+                    );
+                }
+                ensure!(
+                    (bytes[i + 3] as f32 - h * 255.0).abs() <= 1.1,
+                    "grain height mismatch {kind:?} at{x},{y}"
+                );
+                count += 1;
+            }
+        }
+        ensure!(count > 1000, "missing cached grain texture");
+        normal_map_check(gpu)?;
+        normal_lighting_check(gpu, &mut s, [170.0, 1400.0])?;
+        // Fracture is independent of the chosen appearance, including hidden Voronoi.
+        let pieces =
+            strata_native::stone_structure::impact(&s.world, [180.0, 1400.0], 32.0, true, 1);
+        ensure!(!pieces.is_empty(), "hidden fracture pattern is disabled");
+        if kind != Kind::Inclusions {
+            for piece in pieces {
+                for v in piece.voxels() {
+                    let index = (v.y - piece.origin[1]) as usize * piece.width
+                        + (v.x - piece.origin[0]) as usize;
+                    let expected = t
+                        .surface([v.x, v.y], 137 ^ (2 * 31), base, |_| 0.0, |_| true)
+                        .0;
+                    ensure!(
+                        piece.colors[index] == expected,
+                        "fracture replaces selected grain texture with hidden Voronoi"
+                    );
+                }
+            }
+        }
+        let before = skin_bytes(gpu)?;
+        file.materials
+            .iter_mut()
+            .find(|m| m.id == 2)
+            .unwrap()
+            .stone_structure
+            .as_mut()
+            .unwrap()
+            .fracture_enabled = false;
+        catalog::install(catalog::Catalog::parse(
+            &serde_json::to_string(&file)?,
+            catalog::OBJECTS_JSON,
+        )?);
+        capture::read_frame(gpu, &mut s, [170.0, 1400.0])?;
+        ensure!(
+            skin_bytes(gpu)? == before,
+            "fracture checkbox changed visual texture"
+        );
+        ensure!(
+            strata_native::stone_structure::impact(&s.world, [180.0, 1400.0], 32.0, true, 1)
+                .is_empty(),
+            "disabled fracture still chips cells"
+        );
+        file.materials
+            .iter_mut()
+            .find(|m| m.id == 2)
+            .unwrap()
+            .cut_texture
+            .enabled = Some(false);
+        catalog::install(catalog::Catalog::parse(
+            &serde_json::to_string(&file)?,
+            catalog::OBJECTS_JSON,
+        )?);
+        capture::read_frame(gpu, &mut s, [170.0, 1400.0])?;
+        ensure!(
+            skin_bytes(gpu)?
+                .chunks_exact(4)
+                .all(|p| p[..3] == [0, 0, 0]),
+            "disabled texture remains visible"
+        );
+        println!(
+            "GRAIN TEXTURE GPU PASS {kind:?}: {count} CPU/GPU colours/heights · normal map · lighting · off · independent fracture"
         );
     }
     Ok(())
