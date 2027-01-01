@@ -192,6 +192,9 @@ fn volume(s: &Simulation) -> usize {
         + s.physics.released_pixels.len()
 }
 fn skin_bytes(gpu: &Renderer) -> Result<Vec<u8>> {
+    cached_bytes(gpu, &gpu.surface_relief.skin)
+}
+fn cached_bytes(gpu: &Renderer, texture: &wgpu::Texture) -> Result<Vec<u8>> {
     let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("skin readback"),
         size: 512 * 512 * 4,
@@ -201,7 +204,7 @@ fn skin_bytes(gpu: &Renderer) -> Result<Vec<u8>> {
     let mut e = gpu.device.create_command_encoder(&Default::default());
     e.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
-            texture: &gpu.surface_relief.skin,
+            texture,
             mip_level: 0,
             origin: Default::default(),
             aspect: wgpu::TextureAspect::All,
@@ -223,6 +226,173 @@ fn skin_bytes(gpu: &Renderer) -> Result<Vec<u8>> {
     gpu.queue.submit([e.finish()]);
     capture::read_storage(&gpu.device, &gpu.queue, &read, 512 * 512 * 4)
 }
+fn normal_map_check(gpu: &Renderer) -> Result<()> {
+    let heights = skin_bytes(gpu)?;
+    let normals = cached_bytes(gpu, &gpu.surface_relief.normal.field)?;
+    let mut tilted = 0;
+    for y in 0usize..512 {
+        for x in 0usize..512 {
+            let i = (y * 512 + x) * 4;
+            let mut expected = [128.0, 128.0, 255.0, 0.0];
+            if heights[i..i + 3] != [0, 0, 0] {
+                let h = |x: usize, y: usize| {
+                    let at = (y * 512 + x) * 4;
+                    f32::from(if heights[at..at + 3] == [0, 0, 0] {
+                        heights[i + 3]
+                    } else {
+                        heights[at + 3]
+                    }) / 255.0
+                };
+                let dx = (h((x + 1).min(511), y) - h(x.saturating_sub(1), y)) * 4.0;
+                let dy = (h(x, (y + 1).min(511)) - h(x, y.saturating_sub(1))) * 4.0;
+                let len = (dx * dx + dy * dy + 1.0).sqrt();
+                expected = [
+                    (-dx / len * 0.5 + 0.5) * 255.0,
+                    (-dy / len * 0.5 + 0.5) * 255.0,
+                    (0.5 / len + 0.5) * 255.0,
+                    ((dx * dx + dy * dy).sqrt() * 0.8).min(1.0) * 255.0,
+                ];
+                if dx.abs() + dy.abs() > 0.2 {
+                    tilted += 1;
+                }
+            }
+            for c in 0..4 {
+                ensure!(
+                    (f32::from(normals[i + c]) - expected[c]).abs() <= 1.1,
+                    "normal map differs from masked height oracle at {x},{y}, channel{c}"
+                );
+            }
+        }
+    }
+    ensure!(
+        tilted > 1000,
+        "stone normal map has no visible relief: {tilted}"
+    );
+    let rgb: Vec<_> = normals
+        .chunks_exact(4)
+        .flat_map(|n| n[..3].iter().copied())
+        .collect();
+    capture::write_ppm("/tmp/strata-stone-normal-map.ppm", 512, 512, &rgb)?;
+    println!(
+        "STONE NORMAL PASS: 262144 texels match CPU height oracle; {tilted} tilted stone pixels; invalid mask neutral"
+    );
+    Ok(())
+}
+fn normal_lighting_check(gpu: &mut Renderer, s: &mut Simulation, aim: [f32; 2]) -> Result<()> {
+    let normals = cached_bytes(gpu, &gpu.surface_relief.normal.field)?;
+    let flat: Vec<u8> = (0..512 * 512).flat_map(|_| [128, 128, 255, 0]).collect();
+    let write = |bytes: &[u8]| {
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &gpu.surface_relief.normal.field,
+                mip_level: 0,
+                origin: Default::default(),
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(2048),
+                rows_per_image: Some(512),
+            },
+            wgpu::Extent3d {
+                width: 512,
+                height: 512,
+                depth_or_array_layers: 1,
+            },
+        )
+    };
+    write(&flat);
+    let flat_image = capture::read_frame(gpu, s, aim)?;
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &gpu.surface_relief.normal.field,
+            mip_level: 0,
+            origin: Default::default(),
+            aspect: wgpu::TextureAspect::All,
+        },
+        &normals,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(2048),
+            rows_per_image: Some(512),
+        },
+        wgpu::Extent3d {
+            width: 512,
+            height: 512,
+            depth_or_array_layers: 1,
+        },
+    );
+    let mapped_image = capture::read_frame(gpu, s, aim)?;
+    let mut changed = 0;
+    for y in 0..300usize {
+        for x in 0..400usize {
+            if s.world.get(x as i32, y as i32 + 1280) != Some(2) {
+                continue;
+            }
+            let i = (y * 2 * 800 + x * 2) * 3;
+            if (0..3)
+                .map(|c| flat_image[i + c].abs_diff(mapped_image[i + c]) as u32)
+                .sum::<u32>()
+                > 8
+            {
+                changed += 1;
+            }
+        }
+    }
+    ensure!(
+        changed > 300,
+        "normal map has no visible lighting response: {changed}"
+    );
+    capture::write_ppm("/tmp/strata-stone-flat-normal.ppm", 800, 600, &flat_image)?;
+    capture::write_ppm("/tmp/strata-stone-lit-normal.ppm", 800, 600, &mapped_image)?;
+    let builds = gpu.surface_relief.skin_builds;
+    gpu.editor_light = true;
+    let editing = capture::read_frame(gpu, s, aim)?;
+    s.effects.flashes[0].position[0] += 80.0;
+    let moved = capture::read_frame(gpu, s, aim)?;
+    let mut changed_edit = 0;
+    for y in 0..300usize {
+        for x in 0..400usize {
+            if s.world.get(x as i32, y as i32 + 1280) != Some(2) {
+                continue;
+            }
+            let i = (y * 2 * 800 + x * 2) * 3;
+            if editing[i..i + 3] != moved[i..i + 3] {
+                changed_edit += 1;
+            }
+        }
+    }
+    ensure!(
+        changed_edit == 0,
+        "editing albedo changes with light: {changed_edit}"
+    );
+    ensure!(
+        gpu.surface_relief.skin_builds == builds,
+        "editing/moving light rebakes normal cache"
+    );
+    s.effects.flashes[0].position[0] -= 80.0;
+    let normal_builds = gpu.surface_relief.normal_builds;
+    let old = s.world.get(250, 1520).unwrap();
+    s.world.set(250, 1520, if old == 2 { 0 } else { 2 });
+    capture::read_frame(gpu, s, aim)?;
+    s.world.set(250, 1520, old);
+    capture::read_frame(gpu, s, aim)?;
+    ensure!(
+        gpu.surface_relief.normal_builds == normal_builds,
+        "unlit editing builds unused normals"
+    );
+    gpu.editor_light = false;
+    capture::read_frame(gpu, s, aim)?;
+    ensure!(
+        gpu.surface_relief.normal_builds == normal_builds + 1,
+        "Test does not flush deferred normal map"
+    );
+    println!(
+        "STONE LIGHTING PASS: {changed} stone pixels react to normal map; editing albedo independent of light; no cache rebuild"
+    );
+    Ok(())
+}
 pub fn run() -> Result<()> {
     let mut gpu = pollster::block_on(Renderer::new(None))?;
     gpu.resize(800, 600);
@@ -231,12 +401,19 @@ pub fn run() -> Result<()> {
     let aim = [170.0, 1400.0];
     let image = capture::read_frame(&mut gpu, &mut s, aim)?;
     capture::write_ppm("/tmp/strata-cellular-before.ppm", 800, 600, &image)?;
+    normal_map_check(&gpu)?;
+    normal_lighting_check(&mut gpu, &mut s, aim)?;
+    let cached_normals = cached_bytes(&gpu, &gpu.surface_relief.normal.field)?;
     let builds = gpu.surface_relief.skin_builds;
     s.effects.flashes[0].position[0] += 15.0;
     capture::read_frame(&mut gpu, &mut s, aim)?;
     ensure!(
         gpu.surface_relief.skin_builds == builds,
         "moving light rebakes stone skin"
+    );
+    ensure!(
+        cached_bytes(&gpu, &gpu.surface_relief.normal.field)? == cached_normals,
+        "moving light changes normal map"
     );
     s.effects.flashes[0].position[0] -= 15.0;
     let data = skin_bytes(&gpu)?;

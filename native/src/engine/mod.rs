@@ -91,3 +91,5 @@ pub mod gpu_relief;
 pub mod block_partition;
 
 pub mod grid_ring;
+
+pub mod gpu_normal;

@@ -282,6 +282,16 @@ impl Renderer {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
+                    binding: 22,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
                     binding: 21,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
@@ -487,6 +497,12 @@ impl Renderer {
             label: Some("world"),
             layout: &layout,
             entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 22,
+                    resource: wgpu::BindingResource::TextureView(
+                        &surface_relief.normal.field.create_view(&Default::default()),
+                    ),
+                },
                 wgpu::BindGroupEntry {
                     binding: 21,
                     resource: wgpu::BindingResource::TextureView(

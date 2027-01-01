@@ -50,8 +50,8 @@ impl Default for Preview {
                                     - samples[y * 120 + x.saturating_sub(1)].1;
                                 let dy = samples[(y + 1).min(79) * 120 + x].1
                                     - samples[y.saturating_sub(1) * 120 + x].1;
-                                let nx = -dx * 1.6;
-                                let ny = -dy * 1.6;
+                                let nx = -dx * 4.0;
+                                let ny = -dy * 4.0;
                                 let dot = (nx * (-0.45) + ny * (-0.6) + 0.66)
                                     / (nx * nx + ny * ny + 1.0).sqrt();
                                 0.65 + 0.5 * dot.max(0.0)

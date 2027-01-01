@@ -158,3 +158,8 @@ fn gpu_cell_release_shader_is_valid() {
 fn masked_relief_filter_is_valid() {
     validate(include_str!("../src/engine/relief-filter.wgsl").into());
 }
+
+#[test]
+fn cached_normal_shader_is_valid() {
+    validate(include_str!("../src/engine/height-normal.wgsl").into());
+}

@@ -175,6 +175,7 @@ fn hash(pos:vec2<i32>)->f32 {
 }
 struct SurfaceParams {origin:vec4<i32>,settings:vec4<f32>,regions:array<vec4<u32>,128>};
 @group(0) @binding(21) var stone_surface:texture_2d<f32>;
+@group(0) @binding(22) var stone_normals:texture_2d<f32>;
 @group(0) @binding(20) var rear_height:texture_2d<f32>;
 @group(0) @binding(16) var surface_field:texture_2d<u32>;
 @group(0) @binding(17) var<uniform> surface:SurfaceParams;
@@ -559,6 +560,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         let kind=catalog_kind(data.r);let rocky=kind==1u||kind==2u||kind==6u;
         let structure=material_catalog.entries[data.r].cluster.yzw;
         var stone_blend=0.0;
+        var stone_bevel=0.0;
         if p.fx.w!= -2.0&&p.fx.w!= -3.0&&kind!=254u&&structure.x>0.0 {stone_blend=1.0-smoothstep(structure.y*0.6,structure.y,face.distance);}
 
         if rocky&&stone_blend<0.999 {color=rock_albedo(data.r,world);}
@@ -586,12 +588,18 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
                 let skin=textureLoad(stone_surface,at,0);
                 let blend=1.0-smoothstep(structure.y*0.6,structure.y,face.distance);
                 color=mix(color,skin.rgb,blend);
-                let dx=textureLoad(stone_surface,at+vec2<i32>(1,0),0).a-textureLoad(stone_surface,at-vec2<i32>(1,0),0).a;
-                let dy=textureLoad(stone_surface,at+vec2<i32>(0,1),0).a-textureLoad(stone_surface,at-vec2<i32>(0,1),0).a;
-                normal=normalize(mix(normal,normalize(vec3<f32>(-dx*1.6,-dy*1.6,1.0)),blend*0.8));
+                if p.actor.z>= -1.5 {
+                    let mapped=textureLoad(stone_normals,at,0);
+                    let detail=mapped.xyz*2.0-1.0;
+                    // Add slopes instead of flattening the terrain rim with a front-facing micro normal.
+                    let rim=face.normal*(1.0-smoothstep(0.0,5.0,face.distance))*1.15;
+                    let slopes=detail.xy/max(0.15,detail.z);
+                    normal=normalize(mix(normal,normalize(vec3<f32>(rim+slopes,1.0)),blend));
+                    stone_bevel=mapped.a*blend;
+                }
             }
         }
-        var illumination=relief_light(world,normal,false,edge,0.0);
+        var illumination=relief_light(world,normal,false,edge+stone_bevel*0.65,stone_bevel*0.5);
         // The exposed cut belongs to foreground geometry. Geological atmosphere
         // (which also sees background walls) must not gate its contour shading.
         if depth<0.1 {illumination=max(illumination,vec3<f32>(mix(0.55,0.12,p.player.z)));}

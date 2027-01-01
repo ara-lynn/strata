@@ -8,10 +8,14 @@ pub struct GpuSurface {
     pub environment: crate::environment_view::EnvironmentView,
     pub field: wgpu::Texture,
     pub skin: wgpu::Texture,
+    pub normal: strata_native::engine::gpu_normal::GpuNormal,
     skin_pending: bool,
+    normal_pending: bool,
+    normal_enabled: bool,
     skin_enabled: bool,
     has_stone_materials: bool,
     pub skin_builds: u64,
+    pub normal_builds: u64,
     pub rear: strata_native::engine::gpu_relief::GpuRelief,
     pub rear_builds: u64,
     pub contour_builds: u64,
@@ -65,6 +69,7 @@ impl GpuSurface {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
+        let normal = strata_native::engine::gpu_normal::GpuNormal::new(device, &skin, 4.0);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("surface origin, jumps and geological profile"),
             size: STRIDE * PASSES.len() as u64,
@@ -221,13 +226,17 @@ impl GpuSurface {
             environment: crate::environment_view::EnvironmentView::new(),
             field: scratch,
             skin,
+            normal,
             skin_pending: true,
+            normal_pending: true,
+            normal_enabled: true,
             skin_enabled: true,
             has_stone_materials: strata_native::catalog::get()
                 .materials
                 .iter()
                 .any(|m| m.stone_structure.is_some_and(|p| p.enabled)),
             skin_builds: 0,
+            normal_builds: 0,
             rear,
             rear_pending: true,
             rear_enabled: true,
@@ -275,6 +284,7 @@ impl GpuSurface {
         }
     }
     pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation, editing: bool) {
+        self.normal_enabled = !editing;
         if self.materials.refresh(queue) {
             self.has_stone_materials = strata_native::catalog::get()
                 .materials
@@ -367,8 +377,15 @@ impl GpuSurface {
             p.set_bind_group(0, &self.bind[PASSES.len()], &[]);
             p.set_bind_group(1, &self.materials.bind, &[]);
             p.dispatch_workgroups(64, 64, 1);
+            drop(p);
+            self.normal_pending = true;
             self.skin_pending = false;
             self.skin_builds += 1;
+        }
+        if self.skin_enabled && self.normal_enabled && self.normal_pending {
+            self.normal.encode(e);
+            self.normal_pending = false;
+            self.normal_builds += 1;
         }
         if self.rear_enabled && self.rear_pending {
             {
