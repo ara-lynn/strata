@@ -174,6 +174,7 @@ fn hash(pos:vec2<i32>)->f32 {
     h=(h^(h>>13u))*1274126177u;return f32(h^(h>>16u))/4294967295.0;
 }
 struct SurfaceParams {origin:vec4<i32>,settings:vec4<f32>,regions:array<vec4<u32>,128>};
+@group(0) @binding(21) var stone_surface:texture_2d<f32>;
 @group(0) @binding(20) var rear_height:texture_2d<f32>;
 @group(0) @binding(16) var surface_field:texture_2d<u32>;
 @group(0) @binding(17) var<uniform> surface:SurfaceParams;
@@ -414,7 +415,7 @@ fn backdrop(world:vec2<f32>,screen:vec2<f32>)->vec3<f32> {
         let fixed=rock_albedo(material,world)*0.52;
         if p.actor.z< -1.5 {
             color=fixed;
-        } else if p.fx.w< -0.5 {
+        } else if p.fx.w== -1.0||p.fx.w== -3.0 {
             // Diagnostic reference: former nearest-seed backing and noisy normals.
             let face=rock_face(ip);
             let distant_point=floor(world-p.camera.xy*vec2<f32>(0.1,0.05));
@@ -556,7 +557,11 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
     if data.r!=0u {
         color=palette(data.r)*(0.78+hash(ip)*0.16+hash(ip/vec2<i32>(9,3))*0.14);
         let kind=catalog_kind(data.r);let rocky=kind==1u||kind==2u||kind==6u;
-        if rocky {color=rock_albedo(data.r,world);}
+        let structure=material_catalog.entries[data.r].cluster.yzw;
+        var stone_blend=0.0;
+        if p.fx.w!= -2.0&&p.fx.w!= -3.0&&kind!=254u&&structure.x>0.0 {stone_blend=1.0-smoothstep(structure.y*0.6,structure.y,face.distance);}
+
+        if rocky&&stone_blend<0.999 {color=rock_albedo(data.r,world);}
         let distance=face.distance+1.0;
         let edge=1.0-smoothstep(1.0,7.0,distance);
         var normal=normalize(vec3<f32>(face.normal*edge,0.85));
@@ -570,10 +575,21 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         }
         // Discrete embedded stones on a quiet matrix; no fine grain overlay.
         let texture=catalog_cut_texture_at(min(data.r,catalog_count-1u));
-        if texture.x>0.0&&depth>0.0 {
+        if texture.x>0.0&&depth>0.0&&stone_blend<0.999 {
             let inclusions=cut_stone_albedo(data.r,ip,texture);
             color=mix(color,inclusions,depth);
             normal=normalize(mix(normal,vec3<f32>(face.normal*edge,0.85),depth));
+        }
+        if stone_blend>0.0 {
+            let at=ip-surface.origin.xy;
+            if all(at>=vec2<i32>(1))&&all(at<vec2<i32>(511)) {
+                let skin=textureLoad(stone_surface,at,0);
+                let blend=1.0-smoothstep(structure.y*0.6,structure.y,face.distance);
+                color=mix(color,skin.rgb,blend);
+                let dx=textureLoad(stone_surface,at+vec2<i32>(1,0),0).a-textureLoad(stone_surface,at-vec2<i32>(1,0),0).a;
+                let dy=textureLoad(stone_surface,at+vec2<i32>(0,1),0).a-textureLoad(stone_surface,at-vec2<i32>(0,1),0).a;
+                normal=normalize(mix(normal,normalize(vec3<f32>(-dx*1.6,-dy*1.6,1.0)),blend*0.8));
+            }
         }
         var illumination=relief_light(world,normal,false,edge,0.0);
         // The exposed cut belongs to foreground geometry. Geological atmosphere

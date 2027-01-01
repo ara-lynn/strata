@@ -128,7 +128,13 @@
       "particle_flutter": {
         "model": "disabled"
       },
-      "simulation_profile": 1
+      "simulation_profile": 1,
+      "stone_structure": {
+        "scale": 1,
+        "edge_width": 28,
+        "joint_strength": 0.7,
+        "joint_width": 1.0
+      }
     },
     {
       "id": 2,
@@ -197,7 +203,13 @@
       "particle_flutter": {
         "model": "disabled"
       },
-      "simulation_profile": 2
+      "simulation_profile": 2,
+      "stone_structure": {
+        "scale": 1,
+        "edge_width": 28,
+        "joint_strength": 0.7,
+        "joint_width": 1.0
+      }
     },
     {
       "id": 3,

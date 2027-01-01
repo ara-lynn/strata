@@ -455,6 +455,16 @@ impl Simulation {
             self.forest.shake(id, 0.04);
         }
         let Some(hit) = hit else { return };
+        if pick
+            && self
+                .world
+                .get(hit[0].floor() as i32, hit[1].floor() as i32)
+                .is_some_and(|m| crate::catalog::get().material(m).stone_structure.is_some())
+        {
+            self.chip_stones(hit, 5.0, true);
+            self.release_detached();
+            return;
+        }
         let radius = if pick { 4 } else { 5 };
         let mut count = 0;
         for y in hit[1] as i32 - radius..=hit[1] as i32 + radius {
@@ -468,7 +478,11 @@ impl Simulation {
                 let Some(mat) = self.world.get(x, y) else {
                     continue;
                 };
-                if !crate::reactive_liquids::solid_material(mat)
+                if crate::catalog::get()
+                    .material(mat)
+                    .stone_structure
+                    .is_some()
+                    || !crate::reactive_liquids::solid_material(mat)
                     || (!pick && matches!(mat, 1 | 2 | 6 | 8 | 9 | 20))
                 {
                     continue;
@@ -873,6 +887,7 @@ impl Simulation {
             vy: p.vy,
             mat: p.mat,
         }));
+        self.chip_stones([x, y], radius, false);
         let mut rock = Vec::new();
         let noise = Noise(self.world.terrain.seed);
         let catalog_lease = crate::catalog::get();
@@ -891,6 +906,9 @@ impl Simulation {
                 if let Some(mat) = self.world.get(xx, yy)
                     && crate::reactive_liquids::solid_material(mat)
                 {
+                    if material_table[mat as usize].stone_structure.is_some() {
+                        continue;
+                    }
                     let resistance = material_table[mat as usize].blast_resistance;
                     if 1.0 - d / radius < resistance {
                         continue;
@@ -959,6 +977,40 @@ impl Simulation {
         }
         self.blood_trails.ignite_new(&mut self.fire);
         residue.finish()
+    }
+    /// Commit complete block fragments transactionally; unavailable budgets leave matter in place.
+    pub fn chip_stones(&mut self, point: [f32; 2], radius: f32, pick: bool) -> usize {
+        let pieces = crate::stone_structure::impact(
+            &self.world,
+            point,
+            radius,
+            pick,
+            if pick { 1 } else { 24 },
+        );
+        let mut changed = 0;
+        for r in pieces {
+            let count = r.count();
+            if let Some(id) = (count >= 8)
+                .then(|| self.physics.spawn_raster(r.clone()))
+                .flatten()
+            {
+                let p = self.physics.props.iter_mut().find(|p| p.id == id).unwrap();
+                p.kind = BodyKind::StoneFragment;
+                p.fracture_cooldown = 0.12;
+                for v in r.voxels() {
+                    self.world.set(v.x, v.y, 0);
+                }
+                self.physics.kick_fragment(id, point);
+                changed += count;
+            } else if count <= 24000usize.saturating_sub(self.grains.len()) {
+                for v in r.voxels() {
+                    self.world.set(v.x, v.y, 0);
+                }
+                self.raster_debris(&r, point);
+                changed += count;
+            }
+        }
+        changed
     }
     fn raster_debris(&mut self, r: &Raster, source: [f32; 2]) {
         for p in r.voxels() {

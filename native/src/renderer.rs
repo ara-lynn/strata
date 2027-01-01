@@ -92,6 +92,7 @@ pub struct Renderer {
     pub reference_shading: bool,
     pub(crate) reference_player_shadows: bool,
     pub(crate) reference_cave_relief: bool,
+    pub(crate) reference_stone_texture: bool,
     virtual_view: wgpu::TextureView,
     bind: wgpu::BindGroup,
     uniform: wgpu::Buffer,
@@ -275,6 +276,16 @@ impl Renderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 21,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -476,6 +487,12 @@ impl Renderer {
             label: Some("world"),
             layout: &layout,
             entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 21,
+                    resource: wgpu::BindingResource::TextureView(
+                        &surface_relief.skin.create_view(&Default::default()),
+                    ),
+                },
                 wgpu::BindGroupEntry {
                     binding: 20,
                     resource: wgpu::BindingResource::TextureView(
@@ -767,6 +784,7 @@ impl Renderer {
             reference_shading: false,
             reference_player_shadows: false,
             reference_cave_relief: false,
+            reference_stone_texture: std::env::args().any(|a| a == "--reference-stone-texture"),
             device,
             queue,
             surface,
@@ -1035,6 +1053,8 @@ impl Renderer {
             .enable_rear(!self.reference_cave_relief && !self.editor_light);
         self.surface_relief
             .prepare(&self.queue, sim, self.editor_light);
+        self.surface_relief
+            .enable_skin(!self.reference_stone_texture);
         if !self.editor_far_editing {
             self.far_layer.prepare(&self.queue, sim);
         }
@@ -1382,6 +1402,12 @@ impl Renderer {
                 f32::from(u8::from(self.disable_water_refraction || self.editor_light)),
                 if self.debug_water_coverage {
                     1.0
+                } else if self.reference_stone_texture {
+                    if self.reference_cave_relief {
+                        -3.0
+                    } else {
+                        -2.0
+                    }
                 } else if self.reference_cave_relief {
                     -1.0
                 } else {

@@ -61,7 +61,7 @@ fn world_raster(r: &Raster, pose: &Pose, world: &World) -> Option<Raster> {
     if maxx - minx > 500 || maxy - miny > 500 {
         return None;
     }
-    let mut values: HashMap<(i32, i32), u32> = HashMap::new();
+    let mut values: HashMap<(i32, i32), (u8, u32)> = HashMap::new();
     for y in miny..maxy {
         for x in minx..maxx {
             if world.get(x, y) != Some(0) {
@@ -69,14 +69,15 @@ fn world_raster(r: &Raster, pose: &Pose, world: &World) -> Option<Raster> {
             }
             let local =
                 pose.inverse_transform_point(Vector::new(x as f32 + 0.5, y as f32 + 0.5) / PX) * PX;
-            if r.at(local.x, local.y) != 2 {
+            let mat = r.at(local.x, local.y);
+            if mat == 0 || mat == 14 {
                 continue;
             }
             let xx = (local.x + r.width as f32 * 0.5).floor() as usize;
             let yy = (local.y + r.height as f32 * 0.5).floor() as usize;
             values.insert(
                 (x, y),
-                r.colors.get(yy * r.width + xx).copied().unwrap_or(0),
+                (mat, r.colors.get(yy * r.width + xx).copied().unwrap_or(0)),
             );
         }
     }
@@ -119,12 +120,12 @@ fn world_raster(r: &Raster, pose: &Pose, world: &World) -> Option<Raster> {
         return None;
     }
     let voxels: Vec<_> = values
-        .keys()
-        .map(|&(x, y)| Voxel { x, y, mat: 2 })
+        .iter()
+        .map(|(&(x, y), &(mat, _))| Voxel { x, y, mat })
         .collect();
     let mut baked = Raster::from_full_voxels(&voxels)?;
     baked.colors = vec![0; baked.cells.len()];
-    for ((x, y), color) in values {
+    for ((x, y), (_, color)) in values {
         baked.colors
             [(y - baked.origin[1]) as usize * baked.width + (x - baked.origin[0]) as usize] = color;
     }
@@ -170,7 +171,7 @@ impl Physics {
             if let Some(r) = baked {
                 for v in r.voxels() {
                     let j = (v.y - r.origin[1]) as usize * r.width + (v.x - r.origin[0]) as usize;
-                    world.set_colored(v.x, v.y, 2, r.colors[j]);
+                    world.set_colored(v.x, v.y, v.mat, r.colors[j]);
                 }
                 let bucket = key(r.origin[0] as f32, r.origin[1] as f32);
                 self.debris_store.rocks.entry(bucket).or_default().push(r);
@@ -197,7 +198,7 @@ impl Physics {
                         y: pos.y * PX,
                         vx: speed.x,
                         vy: speed.y,
-                        mat: 4,
+                        mat: crate::fracture::debris(v.mat),
                         color: r.colors.get(j).copied().unwrap_or(0),
                     });
                 }
@@ -248,7 +249,7 @@ impl Physics {
                 if self.props.len() + groups.len() > MAX_BODIES - 16 {
                     for group in groups {
                         for v in group {
-                            world.set(v.x, v.y, 4);
+                            world.set(v.x, v.y, crate::fracture::debris(v.mat));
                         }
                     }
                     continue;
@@ -265,7 +266,7 @@ impl Physics {
                         p.fracture_cooldown = if force { 0.0 } else { 0.25 };
                     } else {
                         for v in group {
-                            world.set(v.x, v.y, 4);
+                            world.set(v.x, v.y, crate::fracture::debris(v.mat));
                         }
                     }
                 }

@@ -9,6 +9,7 @@ pub struct BodyPixelCache {
     pub uploads: Vec<(usize, Vec<u32>)>,
 }
 struct Entry {
+    extended: bool,
     offset: usize,
     capacity: usize,
     cells: Vec<u8>,
@@ -54,6 +55,7 @@ impl BodyPixelCache {
             self.entries.insert(
                 key,
                 Entry {
+                    extended: false,
                     offset,
                     capacity: len,
                     cells: Vec::new(),
@@ -69,6 +71,7 @@ impl BodyPixelCache {
         let e = self.entry((id, false), r.cells.len());
         let offset = e.offset;
         if e.cells != r.cells || e.colors != r.colors || e.trunk != r.trunk {
+            e.extended = r.cells.iter().any(|m| *m >= 32);
             e.cells.clone_from(&r.cells);
             e.colors.clone_from(&r.colors);
             e.trunk.clone_from(&r.trunk);
@@ -81,6 +84,9 @@ impl BodyPixelCache {
             self.uploads.push((offset, pixels));
         }
         offset
+    }
+    pub fn extended(&self, id: u32) -> bool {
+        self.entries.get(&(id, false)).is_some_and(|e| e.extended)
     }
     pub fn grid(&mut self, id: u32, grid: &[[f32; 2]]) -> usize {
         let e = self.entry((id, true), grid.len() * 2);

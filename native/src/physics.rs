@@ -2428,6 +2428,8 @@ impl Physics {
         radius: f32,
         mut debris_budget: usize,
     ) -> Vec<ReleasedPixel> {
+        let catalog = crate::catalog::get();
+        let materials = catalog.material_table();
         let ids: Vec<_> = self
             .props
             .iter()
@@ -2436,9 +2438,12 @@ impl Physics {
                     && !p.passable
                     && p.kind != BodyKind::Outcrop
                     && p.fracture_cooldown <= 0.0
-                    && p.raster
-                        .as_ref()
-                        .is_some_and(|r| r.cells.iter().any(|m| matches!(m, 1 | 2 | 6 | 10)))
+                    && p.raster.as_ref().is_some_and(|r| {
+                        r.cells.iter().any(|m| {
+                            matches!(m, 1 | 2 | 6 | 10)
+                                || materials[*m as usize].stone_structure.is_some()
+                        })
+                    })
             })
             .filter(|p| {
                 let b = &self.scene.bodies[p.handle];
@@ -2452,7 +2457,14 @@ impl Physics {
             let i = self.props.iter().position(|p| p.id == id).unwrap();
             let p = &self.props[i];
             let raster = p.raster.as_ref().unwrap();
-            let pieces = if raster.count() > 32 {
+            let patterned = p.kind == BodyKind::StoneFragment
+                && raster.colors.len() == raster.cells.len()
+                && raster
+                    .cells
+                    .iter()
+                    .filter(|m| **m != 0)
+                    .all(|m| materials[*m as usize].stone_structure.is_some());
+            let pieces = if raster.count() > 32 && !patterned {
                 raster.split()
             } else {
                 Vec::new()
@@ -3675,7 +3687,19 @@ impl Physics {
                         pixels.extend((0..r.cells.len()).map(|i| r.packed_pixel(i)));
                         offset
                     };
-                    [offset as f32, r.width as f32, r.height as f32, 1.0]
+                    [
+                        offset as f32,
+                        r.width as f32,
+                        r.height as f32,
+                        if cache
+                            .as_deref()
+                            .map_or_else(|| r.cells.iter().any(|m| *m >= 32), |c| c.extended(p.id))
+                        {
+                            2.0
+                        } else {
+                            1.0
+                        },
+                    ]
                 } else {
                     [0.0; 4]
                 };

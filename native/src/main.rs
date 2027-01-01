@@ -71,6 +71,7 @@ mod skylight;
 mod snow_checks;
 mod snow_load_checks;
 mod spark_checks;
+mod stone_structure_checks;
 mod studio_backdrop_checks;
 mod studio_checks;
 mod studio_environment;
@@ -1512,6 +1513,12 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--cave-relief-bench") {
         return cave_relief_checks::bench();
+    }
+    if std::env::args().any(|a| a == "--stone-structure-bench") {
+        return stone_structure_checks::bench();
+    }
+    if std::env::args().any(|a| a == "--stone-structure-test") {
+        return stone_structure_checks::run();
     }
     if std::env::args().any(|a| a == "--surface-test") {
         return surface_checks::run();

@@ -63,9 +63,12 @@ impl GpuCatalog {
             let t = d.cut_texture;
             let pack =
                 |c: [u8; 3]| f32::from(c[0]) * 65536.0 + f32::from(c[1]) * 256.0 + f32::from(c[2]);
-            let plasma = d
+            let mut plasma = d
                 .plasma_palette
                 .map_or([0.0; 3], |p| [pack(p[0]), pack(p[1]), 1.0]);
+            if let Some(s) = d.stone_structure {
+                plasma = [s.scale as f32, s.edge_width as f32, s.joint_width];
+            }
             [
                 d.color[0] as f32,
                 d.color[1] as f32,

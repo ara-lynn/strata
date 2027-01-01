@@ -231,3 +231,35 @@ fn excess_released_gravel_waits_in_chunk_storage_instead_of_stopping_destruction
             .all(|g| g.color == 0x657b82 && g.vx == 25.0)
     );
 }
+
+#[test]
+fn sandstone_fragment_keeps_material_when_compacted_and_reactivated() {
+    let mut s = arena();
+    let id = fragment(&mut s, 110, 110, 13, 9);
+    let p = s.physics.props.iter_mut().find(|p| p.id == id).unwrap();
+    let h = p.handle;
+    p.raster.as_mut().unwrap().cells.fill(1);
+    s.physics.scene.bodies[h].set_rotation(rapier2d::prelude::Rotation::new(0.61), false);
+    s.physics.scene.bodies[h].sleep();
+    assert_eq!(s.physics.compact_rocks(&mut s.world, 0, false), 1);
+    assert_eq!(stone_cells(&s), 0);
+    let count = s
+        .world
+        .chunks
+        .values()
+        .flat_map(|c| &c.cells)
+        .filter(|m| **m == 1)
+        .count();
+    assert_eq!(count, 117);
+    s.physics
+        .wake_rocks(&mut s.world, [116.0, 114.0], 40.0, true);
+    assert_eq!(s.physics.mineral_units(), 117);
+    assert!(s.physics.props.iter().all(|p| {
+        p.raster
+            .as_ref()
+            .unwrap()
+            .cells
+            .iter()
+            .all(|m| *m == 0 || *m == 1)
+    }));
+}

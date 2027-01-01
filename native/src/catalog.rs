@@ -46,6 +46,8 @@ pub struct MaterialDef {
     pub field_response: crate::engine::material::FieldResponse,
     #[serde(default)]
     pub cut_texture: crate::cut_texture::CutTexture,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stone_structure: Option<crate::stone_structure::Profile>,
     #[serde(default)]
     pub liquid: Option<crate::reactive_liquids::LiquidParams>,
     #[serde(default)]
@@ -77,6 +79,7 @@ pub struct MaterialDef {
 pub struct MaterialParams {
     pub friction: f32,
     pub collision_class: u8,
+    pub stone_structure: Option<crate::stone_structure::Profile>,
     pub liquid: Option<crate::reactive_liquids::LiquidParams>,
     pub spark_contact: crate::spark_physics::SparkContact,
     pub density: f32,
@@ -348,6 +351,7 @@ impl Catalog {
         let mut params = std::array::from_fn(|i| MaterialParams {
             friction: default_friction(),
             collision_class: 1,
+            stone_structure: None,
             liquid: None,
             spark_contact: crate::spark_physics::SparkContact::for_material(i as u8),
             density: 45.0,
@@ -413,6 +417,12 @@ impl Catalog {
                     254 => crate::engine::material::Phase::Plasma,
                     _ => crate::engine::material::Phase::Solid,
                 });
+            ensure!(
+                d.stone_structure
+                    .is_none_or(|p| p.valid() && phase == crate::engine::material::Phase::Solid),
+                "invalid stone structure for {}",
+                d.key
+            );
             ensure!(d.cut_texture.valid(), "invalid cut texture for {}", d.key);
             ensure!(
                 d.blast_residue.valid(),
@@ -492,6 +502,7 @@ impl Catalog {
                 field_response: d.field_response,
             };
             params[d.id as usize] = MaterialParams {
+                stone_structure: d.stone_structure,
                 friction: d.friction,
                 collision_class: 1,
                 liquid: d.liquid,

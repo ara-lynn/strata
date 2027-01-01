@@ -162,3 +162,5 @@ pub mod terrain_profile;
 pub mod environment_regions;
 
 pub mod island;
+
+pub mod stone_structure;

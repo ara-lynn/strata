@@ -7,6 +7,11 @@ pub struct GpuSurface {
     materials: crate::material_gpu::GpuCatalog,
     pub environment: crate::environment_view::EnvironmentView,
     pub field: wgpu::Texture,
+    pub skin: wgpu::Texture,
+    skin_pending: bool,
+    skin_enabled: bool,
+    has_stone_materials: bool,
+    pub skin_builds: u64,
     pub rear: strata_native::engine::gpu_relief::GpuRelief,
     pub rear_builds: u64,
     pub contour_builds: u64,
@@ -14,7 +19,7 @@ pub struct GpuSurface {
     rear_enabled: bool,
     pub params: wgpu::Buffer,
     bind: Vec<wgpu::BindGroup>,
-    pipelines: [wgpu::ComputePipeline; 3],
+    pipelines: [wgpu::ComputePipeline; 4],
     key: Option<Key>,
     pending: bool,
     heights: [f32; 512],
@@ -43,6 +48,23 @@ impl GpuSurface {
         let rear = strata_native::engine::gpu_relief::GpuRelief::new(device, [512, 512]);
         let field = texture("cached platform distance and shoulder metadata");
         let scratch = texture("surface jump flood scratch");
+        let skin = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cached stone surface"),
+            size: wgpu::Extent3d {
+                width: 512,
+                height: 512,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("surface origin, jumps and geological profile"),
             size: STRIDE * PASSES.len() as u64,
@@ -63,6 +85,16 @@ impl GpuSurface {
             label: Some("surface distance compute"),
             entries: &[
                 tex(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -116,14 +148,15 @@ impl GpuSurface {
             label: Some("platform depth and rounded cave shoulders"),
             source: wgpu::ShaderSource::Wgsl(
                 format!(
-                    "{}\n{}",
+                    "{}\n{}\n{}",
                     strata_native::catalog::get().shader_constants(),
+                    include_str!("engine/block-partition.wgsl"),
                     include_str!("surface.wgsl")
                 )
                 .into(),
             ),
         });
-        let pipelines = ["seed", "jump", "height_seed"].map(|entry| {
+        let pipelines = ["seed", "jump", "height_seed", "stone_skin"].map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pl),
@@ -139,12 +172,17 @@ impl GpuSurface {
             scratch.create_view(&Default::default()),
         ];
         let rear_view = rear.field.create_view(&Default::default());
+        let skin_view = skin.create_view(&Default::default());
         let bind = (0..=PASSES.len())
             .map(|i| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("surface jump phase"),
                     layout: &layout,
                     entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(&skin_view),
+                        },
                         wgpu::BindGroupEntry {
                             binding: 5,
                             resource: wgpu::BindingResource::TextureView(&rear_view),
@@ -182,6 +220,14 @@ impl GpuSurface {
             materials,
             environment: crate::environment_view::EnvironmentView::new(),
             field: scratch,
+            skin,
+            skin_pending: true,
+            skin_enabled: true,
+            has_stone_materials: strata_native::catalog::get()
+                .materials
+                .iter()
+                .any(|m| m.stone_structure.is_some()),
+            skin_builds: 0,
             rear,
             rear_pending: true,
             rear_enabled: true,
@@ -198,7 +244,15 @@ impl GpuSurface {
     pub fn reset(&mut self) {
         self.key = None;
         self.rear_pending = true;
+        self.skin_pending = true;
         self.environment.reset();
+    }
+    pub fn enable_skin(&mut self, enabled: bool) {
+        let enabled = enabled && self.has_stone_materials;
+        if enabled && !self.skin_enabled {
+            self.skin_pending = true;
+        }
+        self.skin_enabled = enabled;
     }
     pub fn enable_rear(&mut self, enabled: bool) {
         if enabled && !self.rear_enabled {
@@ -222,6 +276,10 @@ impl GpuSurface {
     }
     pub fn prepare(&mut self, queue: &wgpu::Queue, sim: &Simulation, editing: bool) {
         if self.materials.refresh(queue) {
+            self.has_stone_materials = strata_native::catalog::get()
+                .materials
+                .iter()
+                .any(|m| m.stone_structure.is_some());
             self.key = None;
         }
         let environment_changed = self.environment.prepare(sim, editing);
@@ -250,6 +308,7 @@ impl GpuSurface {
         let key = (origin, sim.world.terrain.seed, rev);
         self.pending |= self.key.as_ref() != Some(&key);
         self.rear_pending |= self.pending;
+        self.skin_pending |= self.pending;
         if self.pending {
             self.heights = std::array::from_fn(|x| {
                 strata_native::terrain_profile::height(
@@ -298,6 +357,18 @@ impl GpuSurface {
             }
             self.pending = false;
             self.contour_builds += 1;
+        }
+        if self.skin_enabled && self.skin_pending {
+            let mut p = e.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cached stone structure skin"),
+                timestamp_writes: None,
+            });
+            p.set_pipeline(&self.pipelines[3]);
+            p.set_bind_group(0, &self.bind[PASSES.len()], &[]);
+            p.set_bind_group(1, &self.materials.bind, &[]);
+            p.dispatch_workgroups(64, 64, 1);
+            self.skin_pending = false;
+            self.skin_builds += 1;
         }
         if self.rear_enabled && self.rear_pending {
             {

@@ -78,3 +78,39 @@ fn height_seed(@builtin(global_invocation_id) id:vec3<u32>) {
     }
     textureStore(rear_height,q,vec4<f32>(h));
 }
+
+@group(0) @binding(6) var stone_surface:texture_storage_2d<rgba8unorm,write>;
+@compute @workgroup_size(8,8)
+fn stone_skin(@builtin(global_invocation_id) id:vec3<u32>) {
+ if any(id.xy>=vec2<u32>(512)){return;}
+ let q=vec2<i32>(id.xy);let world=q+p.origin.xy;let m=mat(world);
+ var value=vec4<f32>(0,0,0,select(1.0,0.0,m==0u));
+ let profile=material_catalog.entries[m].cluster.yzw;
+ if m!=0u&&catalog_kind(m)!=254u&&profile.x>0.0 {
+  let seed=textureLoad(previous,q,0).x;var distance=64.0;
+  if seed!=0xffffffffu {distance=length(vec2<f32>(vec2<i32>(i32(seed&65535u),i32(seed>>16u))-q));}
+  if distance<profile.y+2.0 {
+   let c=block_sample(world,u32(p.origin.z),i32(profile.x));
+   let jitter=block_hash(world,u32(p.origin.z)^317u);
+   let raw_y=world.y*256+128+i32((jitter>>8u)&127u)-64;
+   let q_y=block_div(raw_y,i32(profile.x));
+   let center_y=f32(c.bounds.y)/profile.x+21.0;
+   let local_y=(f32(q_y)/256.0-center_y)/14.0;
+   let edge=c.edge/(profile.x*18.0*profile.z);
+   var tone=select(3u,2u,(block_hash(world,u32(p.origin.z)^c.hash)&1023u)>880u);
+   if edge<0.14&&local_y> -0.05 {tone=2u;}
+   if edge<0.09&&local_y>0.05 {tone=1u;}
+   if edge>=0.04&&edge<0.095&&local_y< -0.12 {tone=4u;}
+   if edge<0.045 {tone=0u;}
+   let base=vec3<u32>(catalog_visual_at(m).rgb);
+   let rgb=vec3<f32>(clamp(base*STONE_TONES[tone]/256u,vec3<u32>(1u),vec3<u32>(255u)))/255.0;
+   let fade=1.0-smoothstep(profile.y*0.6,profile.y,distance);
+   let center=vec2<f32>(c.bounds.xy)/profile.x+vec2<f32>(21);
+   let local=vec2<f32>(world)/profile.x-center;
+   let slope=vec2<f32>(f32((c.hash>>10u)&7u)-3.0,f32((c.hash>>16u)&7u)-3.0);
+   let face=clamp(0.94-dot(local,local)*0.0008+dot(local,slope)*0.003,0.65,1.0);
+   value=vec4<f32>(rgb,mix(1.0,smoothstep(0.2*profile.z,2.2*profile.z,c.edge)*face,fade));
+  }
+ }
+ textureStore(stone_surface,q,value);
+}

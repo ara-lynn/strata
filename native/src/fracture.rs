@@ -46,6 +46,9 @@ impl Raster {
         if mat == 0 {
             return 0;
         }
+        if mat >= 32 {
+            return mat as u32 | (self.colors.get(i).copied().unwrap_or(0) << 8);
+        }
         let soft = !self.trunk.is_empty() && self.trunk[i] == 0;
         let bridge = if mat == 8 {
             let q = [

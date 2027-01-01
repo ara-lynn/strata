@@ -13,6 +13,8 @@ struct File {
     fog: FogSettings,
     #[serde(default)]
     cave_relief: CaveRelief,
+    #[serde(default = "stone_tones_default")]
+    stone_tones: [[u16; 3]; 5],
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,8 +98,18 @@ pub struct Appearance {
     pub grass: GrassColors,
     pub fog: FogSettings,
     pub cave_relief: CaveRelief,
+    pub stone_tones: [[u16; 3]; 5],
     /// Current and historical colors; old saved foliage keeps its needle style.
     pub needle_colors: Vec<u32>,
+}
+fn stone_tones_default() -> [[u16; 3]; 5] {
+    [
+        [80, 85, 120],
+        [150, 155, 185],
+        [205, 205, 230],
+        [256, 256, 256],
+        [306, 300, 284],
+    ]
 }
 fn rgb(value: &str) -> Result<u32> {
     ensure!(
@@ -154,6 +166,10 @@ fn compile(file: &File) -> Result<Appearance> {
             && (0.0..=2.0).contains(&r.relief_amplitude)
             && (0.005..=0.1).contains(&r.relief_scale),
         "invalid cave relief"
+    );
+    ensure!(
+        file.stone_tones.iter().flatten().all(|v| *v <= 512),
+        "invalid stone tone gains"
     );
     let f = &file.foliage;
     ensure!(
@@ -226,6 +242,7 @@ fn compile(file: &File) -> Result<Appearance> {
         grass,
         fog: file.fog.clone(),
         cave_relief: file.cave_relief,
+        stone_tones: file.stone_tones,
         needle_colors,
     })
 }
@@ -240,7 +257,7 @@ impl Appearance {
             .map(|c| format!("rgb==0x{c:06x}u"))
             .collect::<Vec<_>>()
             .join("||");
-        format!(
+        let mut out = format!(
             "fn catalog_is_needle(rgb:u32)->bool{{return {predicate};}}\nconst ALGAE_MIN_HEIGHT:f32={}.0;\nconst ALGAE_HEIGHT_COUNT:f32={}.0;\nconst ALGAE_WIDTH:f32={}.0;\nconst CAVE_RELIEF:vec4<f32>=vec4<f32>({:?},{:?},{:?},{:?});\nconst CAVE_SHOULDER_POWER:f32={:?};\n",
             self.grass.algae_height[0],
             self.grass.algae_height[1] - self.grass.algae_height[0] + 1,
@@ -250,6 +267,16 @@ impl Appearance {
             self.cave_relief.relief_amplitude,
             self.cave_relief.relief_scale,
             self.cave_relief.shoulder_power
-        )
+        );
+        let tones = self
+            .stone_tones
+            .iter()
+            .map(|c| format!("vec3<u32>({}u,{}u,{}u)", c[0], c[1], c[2]))
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push_str(&format!(
+            "const STONE_TONES:array<vec3<u32>,5>=array<vec3<u32>,5>({tones});\n"
+        ));
+        out
     }
 }

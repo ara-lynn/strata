@@ -87,3 +87,5 @@ pub mod scalar_grid;
 pub mod brush_noise;
 
 pub mod gpu_relief;
+
+pub mod block_partition;
