@@ -91,6 +91,7 @@ pub struct Renderer {
     pub reference_objects: bool,
     pub reference_shading: bool,
     pub(crate) reference_player_shadows: bool,
+    pub(crate) reference_cave_relief: bool,
     virtual_view: wgpu::TextureView,
     bind: wgpu::BindGroup,
     uniform: wgpu::Buffer,
@@ -274,6 +275,16 @@ impl Renderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 20,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -465,6 +476,12 @@ impl Renderer {
             label: Some("world"),
             layout: &layout,
             entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(
+                        &surface_relief.rear.field.create_view(&Default::default()),
+                    ),
+                },
                 wgpu::BindGroupEntry {
                     binding: 19,
                     resource: environment.water.hydro.as_entire_binding(),
@@ -749,6 +766,7 @@ impl Renderer {
             reference_objects: false,
             reference_shading: false,
             reference_player_shadows: false,
+            reference_cave_relief: false,
             device,
             queue,
             surface,
@@ -1013,6 +1031,8 @@ impl Renderer {
     /// Read-only frame snapshot. Rendering cannot advance or mutate the world.
     pub fn prepare(&mut self, sim: &Simulation, aim: [f32; 2], seconds: f32) -> Result<()> {
         let camera = strata_native::camera::origin(sim.camera);
+        self.surface_relief
+            .enable_rear(!self.reference_cave_relief && !self.editor_light);
         self.surface_relief
             .prepare(&self.queue, sim, self.editor_light);
         if !self.editor_far_editing {
@@ -1360,7 +1380,13 @@ impl Renderer {
                     })
                     .count() as f32,
                 f32::from(u8::from(self.disable_water_refraction || self.editor_light)),
-                f32::from(u8::from(self.debug_water_coverage)),
+                if self.debug_water_coverage {
+                    1.0
+                } else if self.reference_cave_relief {
+                    -1.0
+                } else {
+                    0.0
+                },
             ],
             far_tags: self.far_layer.tags,
             fog_forest: fog.forest.color_gpu(),

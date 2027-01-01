@@ -85,3 +85,5 @@ pub mod environment;
 pub mod scalar_grid;
 
 pub mod brush_noise;
+
+pub mod gpu_relief;

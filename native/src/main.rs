@@ -10,6 +10,7 @@ mod body_checks;
 mod bubble_checks;
 mod canopy_checks;
 mod capture;
+mod cave_relief_checks;
 mod chain_checks;
 mod cloud_checks;
 mod content_checks;
@@ -1505,6 +1506,12 @@ fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--actor-test") {
         return actor_checks::run();
+    }
+    if std::env::args().any(|a| a == "--cave-relief-test") {
+        return cave_relief_checks::run();
+    }
+    if std::env::args().any(|a| a == "--cave-relief-bench") {
+        return cave_relief_checks::bench();
     }
     if std::env::args().any(|a| a == "--surface-test") {
         return surface_checks::run();

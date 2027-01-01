@@ -152,3 +152,8 @@ fn gpu_contact_workgroup_fits_portable_shared_memory() {
 fn gpu_cell_release_shader_is_valid() {
     validate(include_str!("../src/engine/gpu_cell_release.wgsl").into());
 }
+
+#[test]
+fn masked_relief_filter_is_valid() {
+    validate(include_str!("../src/engine/relief-filter.wgsl").into());
+}

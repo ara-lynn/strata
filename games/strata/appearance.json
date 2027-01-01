@@ -1,5 +1,12 @@
 {
   "version": 1,
+  "cave_relief": {
+    "shoulder_width": 18.0,
+    "shoulder_height": 9.0,
+    "shoulder_power": 1.0,
+    "relief_amplitude": 0.3,
+    "relief_scale": 0.035
+  },
   "foliage": {
     "green": [
       "#1b3428",

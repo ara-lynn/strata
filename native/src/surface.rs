@@ -7,9 +7,14 @@ pub struct GpuSurface {
     materials: crate::material_gpu::GpuCatalog,
     pub environment: crate::environment_view::EnvironmentView,
     pub field: wgpu::Texture,
+    pub rear: strata_native::engine::gpu_relief::GpuRelief,
+    pub rear_builds: u64,
+    pub contour_builds: u64,
+    rear_pending: bool,
+    rear_enabled: bool,
     pub params: wgpu::Buffer,
     bind: Vec<wgpu::BindGroup>,
-    pipelines: [wgpu::ComputePipeline; 2],
+    pipelines: [wgpu::ComputePipeline; 3],
     key: Option<Key>,
     pending: bool,
     heights: [f32; 512],
@@ -35,6 +40,7 @@ impl GpuSurface {
                 texture_binding_view_dimension: None,
             })
         };
+        let rear = strata_native::engine::gpu_relief::GpuRelief::new(device, [512, 512]);
         let field = texture("cached platform distance and shoulder metadata");
         let scratch = texture("surface jump flood scratch");
         let params = device.create_buffer(&wgpu::BufferDescriptor {
@@ -57,6 +63,16 @@ impl GpuSurface {
             label: Some("surface distance compute"),
             entries: &[
                 tex(0),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::R32Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -107,7 +123,7 @@ impl GpuSurface {
                 .into(),
             ),
         });
-        let pipelines = ["seed", "jump"].map(|entry| {
+        let pipelines = ["seed", "jump", "height_seed"].map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pl),
@@ -122,12 +138,17 @@ impl GpuSurface {
             field.create_view(&Default::default()),
             scratch.create_view(&Default::default()),
         ];
-        let bind = (0..PASSES.len())
+        let rear_view = rear.field.create_view(&Default::default());
+        let bind = (0..=PASSES.len())
             .map(|i| {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("surface jump phase"),
                     layout: &layout,
                     entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&rear_view),
+                        },
                         wgpu::BindGroupEntry {
                             binding: 0,
                             resource: wgpu::BindingResource::TextureView(&tv),
@@ -148,7 +169,7 @@ impl GpuSurface {
                             binding: 4,
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &params,
-                                offset: i as u64 * STRIDE,
+                                offset: i.min(PASSES.len() - 1) as u64 * STRIDE,
                                 size: std::num::NonZeroU64::new(2080),
                             }),
                         },
@@ -161,6 +182,11 @@ impl GpuSurface {
             materials,
             environment: crate::environment_view::EnvironmentView::new(),
             field: scratch,
+            rear,
+            rear_pending: true,
+            rear_enabled: true,
+            rear_builds: 0,
+            contour_builds: 0,
             params,
             bind,
             pipelines,
@@ -171,7 +197,17 @@ impl GpuSurface {
     }
     pub fn reset(&mut self) {
         self.key = None;
+        self.rear_pending = true;
         self.environment.reset();
+    }
+    pub fn enable_rear(&mut self, enabled: bool) {
+        if enabled && !self.rear_enabled {
+            self.rear_pending = true;
+        }
+        self.rear_enabled = enabled;
+    }
+    pub fn origin(&self) -> [i32; 2] {
+        self.key.as_ref().map_or([0; 2], |k| k.0)
     }
     pub fn height(&self, x: f32, fallback: f32) -> f32 {
         let Some((origin, _, _)) = &self.key else {
@@ -213,6 +249,7 @@ impl GpuSurface {
         rev.sort_unstable_by_key(|(k, _)| *k);
         let key = (origin, sim.world.terrain.seed, rev);
         self.pending |= self.key.as_ref() != Some(&key);
+        self.rear_pending |= self.pending;
         if self.pending {
             self.heights = std::array::from_fn(|x| {
                 strata_native::terrain_profile::height(
@@ -248,19 +285,34 @@ impl GpuSurface {
         }
     }
     pub fn encode(&mut self, e: &mut wgpu::CommandEncoder) {
-        if !self.pending {
-            return;
+        if self.pending {
+            for i in 0..PASSES.len() {
+                let mut p = e.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("cached platform depth"),
+                    timestamp_writes: None,
+                });
+                p.set_pipeline(&self.pipelines[usize::from(i > 0)]);
+                p.set_bind_group(0, &self.bind[i], &[]);
+                p.set_bind_group(1, &self.materials.bind, &[]);
+                p.dispatch_workgroups(64, 64, 1);
+            }
+            self.pending = false;
+            self.contour_builds += 1;
         }
-        for i in 0..PASSES.len() {
-            let mut p = e.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("cached platform depth"),
-                timestamp_writes: None,
-            });
-            p.set_pipeline(&self.pipelines[usize::from(i > 0)]);
-            p.set_bind_group(0, &self.bind[i], &[]);
-            p.set_bind_group(1, &self.materials.bind, &[]);
-            p.dispatch_workgroups(64, 64, 1);
+        if self.rear_enabled && self.rear_pending {
+            {
+                let mut p = e.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("rear scalar height"),
+                    timestamp_writes: None,
+                });
+                p.set_pipeline(&self.pipelines[2]);
+                p.set_bind_group(0, &self.bind[PASSES.len()], &[]);
+                p.set_bind_group(1, &self.materials.bind, &[]);
+                p.dispatch_workgroups(64, 64, 1);
+            }
+            self.rear.encode(e);
+            self.rear_pending = false;
+            self.rear_builds += 1;
         }
-        self.pending = false;
     }
 }

@@ -53,3 +53,24 @@ fn changing_needles_retains_historical_styles_without_growing_the_default_shader
         8
     );
 }
+
+#[test]
+fn cave_relief_parameters_are_bounded_and_legacy_compatible() {
+    let mut v: serde_json::Value = serde_json::from_str(CURRENT).unwrap();
+    v.as_object_mut().unwrap().remove("cave_relief");
+    assert_eq!(
+        Appearance::parse(&v.to_string()).unwrap().cave_relief,
+        Appearance::parse(CURRENT).unwrap().cave_relief
+    );
+    for (key, value) in [
+        ("shoulder_width", 200.0),
+        ("shoulder_height", -1.0),
+        ("shoulder_power", 0.0),
+        ("relief_scale", 0.0),
+        ("relief_amplitude", 5.0),
+    ] {
+        let mut v: serde_json::Value = serde_json::from_str(CURRENT).unwrap();
+        v["cave_relief"][key] = value.into();
+        assert!(Appearance::parse(&v.to_string()).is_err());
+    }
+}

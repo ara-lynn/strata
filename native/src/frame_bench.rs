@@ -64,6 +64,7 @@ pub fn run() -> Result<()> {
     let _content_watcher = strata_native::content_reload::Watcher::start();
     let profile = std::env::args().any(|a| a == "--profile-frames");
     let mut gpu = pollster::block_on(Renderer::new(None))?;
+    gpu.reference_cave_relief = std::env::args().any(|a| a == "--reference-cave-relief");
     let reference_all = std::env::args().any(|a| a == "--reference-frame-work");
     let reference_water =
         reference_all || std::env::args().any(|a| a == "--reference-water-passes");

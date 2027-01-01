@@ -11,6 +11,8 @@ struct File {
     foliage: FoliageFile,
     grass: GrassFile,
     fog: FogSettings,
+    #[serde(default)]
+    cave_relief: CaveRelief,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,11 +70,32 @@ pub struct GrassColors {
     pub flower_center: u32,
     pub charred_flower: u32,
 }
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaveRelief {
+    pub shoulder_width: f32,
+    pub shoulder_height: f32,
+    pub shoulder_power: f32,
+    pub relief_amplitude: f32,
+    pub relief_scale: f32,
+}
+impl Default for CaveRelief {
+    fn default() -> Self {
+        Self {
+            shoulder_width: 18.0,
+            shoulder_height: 9.0,
+            shoulder_power: 1.0,
+            relief_amplitude: 0.3,
+            relief_scale: 0.035,
+        }
+    }
+}
 #[derive(Clone, Serialize, PartialEq)]
 pub struct Appearance {
     pub foliage: Foliage,
     pub grass: GrassColors,
     pub fog: FogSettings,
+    pub cave_relief: CaveRelief,
     /// Current and historical colors; old saved foliage keeps its needle style.
     pub needle_colors: Vec<u32>,
 }
@@ -114,6 +137,24 @@ pub fn legacy() -> &'static Appearance {
 }
 fn compile(file: &File) -> Result<Appearance> {
     ensure!(file.version == 1, "unsupported appearance version");
+    let r = file.cave_relief;
+    ensure!(
+        [
+            r.shoulder_width,
+            r.shoulder_height,
+            r.shoulder_power,
+            r.relief_amplitude,
+            r.relief_scale
+        ]
+        .iter()
+        .all(|x| x.is_finite())
+            && (8.0..=28.0).contains(&r.shoulder_width)
+            && (0.0..=20.0).contains(&r.shoulder_height)
+            && (0.5..=4.0).contains(&r.shoulder_power)
+            && (0.0..=2.0).contains(&r.relief_amplitude)
+            && (0.005..=0.1).contains(&r.relief_scale),
+        "invalid cave relief"
+    );
     let f = &file.foliage;
     ensure!(
         f.gold_period <= 64 && f.needle_history.len() <= 6,
@@ -184,6 +225,7 @@ fn compile(file: &File) -> Result<Appearance> {
         foliage,
         grass,
         fog: file.fog.clone(),
+        cave_relief: file.cave_relief,
         needle_colors,
     })
 }
@@ -199,10 +241,15 @@ impl Appearance {
             .collect::<Vec<_>>()
             .join("||");
         format!(
-            "fn catalog_is_needle(rgb:u32)->bool{{return {predicate};}}\nconst ALGAE_MIN_HEIGHT:f32={}.0;\nconst ALGAE_HEIGHT_COUNT:f32={}.0;\nconst ALGAE_WIDTH:f32={}.0;\n",
+            "fn catalog_is_needle(rgb:u32)->bool{{return {predicate};}}\nconst ALGAE_MIN_HEIGHT:f32={}.0;\nconst ALGAE_HEIGHT_COUNT:f32={}.0;\nconst ALGAE_WIDTH:f32={}.0;\nconst CAVE_RELIEF:vec4<f32>=vec4<f32>({:?},{:?},{:?},{:?});\nconst CAVE_SHOULDER_POWER:f32={:?};\n",
             self.grass.algae_height[0],
             self.grass.algae_height[1] - self.grass.algae_height[0] + 1,
-            self.grass.algae_width
+            self.grass.algae_width,
+            self.cave_relief.shoulder_width,
+            self.cave_relief.shoulder_height,
+            self.cave_relief.relief_amplitude,
+            self.cave_relief.relief_scale,
+            self.cave_relief.shoulder_power
         )
     }
 }

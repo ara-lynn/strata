@@ -4,12 +4,13 @@ struct SurfaceParams {origin:vec4<i32>,settings:vec4<f32>,heights:array<vec4<f32
 @group(0) @binding(2) var previous:texture_2d<u32>;
 @group(0) @binding(3) var output:texture_storage_2d<rg32uint,write>;
 @group(0) @binding(4) var<uniform> p:SurfaceParams;
-fn mat(q:vec2<i32>)->u32 {
-    if any(q<vec2<i32>(0))||q.x>=16384||q.y>=5120{return 0u;}
+fn cells(q:vec2<i32>)->vec2<u32> {
+    if any(q<vec2<i32>(0))||q.x>=16384||q.y>=5120{return vec2<u32>(0);}
     let c=q/128;let tag=tags[(c.y%8)*8+c.x%8];
-    if tag.z!=1||any(tag.xy!=c){return 0u;}
-    return textureLoad(materials,q%1024,0).r;
+    if tag.z!=1||any(tag.xy!=c){return vec2<u32>(0);}
+    return textureLoad(materials,q%1024,0).rg;
 }
+fn mat(q:vec2<i32>)->u32 {return cells(q).r;}
 fn rock(material:u32)->bool{let m=catalog_kind(material);return m==1u||m==2u||m==5u||m==6u||m==10u||m==12u;}
 @compute @workgroup_size(8,8)
 fn seed(@builtin(global_invocation_id) id:vec3<u32>) {
@@ -49,4 +50,31 @@ fn jump(@builtin(global_invocation_id) id:vec3<u32>) {
         if d<distance||(d==distance&&candidate.x<best.x) {distance=d;best=candidate;}
     }}
     textureStore(output,q,vec4<u32>(best,0u,0u));
+}
+
+@group(0) @binding(5) var rear_height:texture_storage_2d<r32float,write>;
+fn relief_noise(q:vec2<f32>)->f32 {
+    let a=vec2<i32>(floor(q));let f=fract(q);let t=f*f*(3.0-2.0*f);
+    var n:array<f32,4>;
+    for(var i=0;i<4;i++) {
+        let p=a+vec2<i32>(i%2,i/2);var h=u32(p.x)*374761393u^u32(p.y)*668265263u;
+        h=(h^(h>>13u))*1274126177u;n[i]=f32((h^(h>>16u))&65535u)/32767.5-1.0;
+    }
+    return mix(mix(n[0],n[1],t.x),mix(n[2],n[3],t.x),t.y);
+}
+@compute @workgroup_size(8,8)
+fn height_seed(@builtin(global_invocation_id) id:vec3<u32>) {
+    if any(id.xy>=vec2<u32>(512)){return;}
+    let q=vec2<i32>(id.xy);let world=q+p.origin.xy;let m=cells(world);
+    var h= -1e20;
+    if any(m!=vec2<u32>(0)) {
+        let seed=textureLoad(previous,q,0).x;var d=CAVE_RELIEF.x;
+        if seed!=0xffffffffu {
+            let at=vec2<i32>(i32(seed&65535u),i32(seed>>16u));d=length(vec2<f32>(at-q));
+        }
+        if m.r!=0u {d=0.0;}
+        h=CAVE_RELIEF.y*pow(1.0-smoothstep(0.0,CAVE_RELIEF.x,d),CAVE_SHOULDER_POWER)
+            +CAVE_RELIEF.z*relief_noise(vec2<f32>(world)*CAVE_RELIEF.w);
+    }
+    textureStore(rear_height,q,vec4<f32>(h));
 }

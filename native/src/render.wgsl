@@ -174,6 +174,7 @@ fn hash(pos:vec2<i32>)->f32 {
     h=(h^(h>>13u))*1274126177u;return f32(h^(h>>16u))/4294967295.0;
 }
 struct SurfaceParams {origin:vec4<i32>,settings:vec4<f32>,regions:array<vec4<u32>,128>};
+@group(0) @binding(20) var rear_height:texture_2d<f32>;
 @group(0) @binding(16) var surface_field:texture_2d<u32>;
 @group(0) @binding(17) var<uniform> surface:SurfaceParams;
 // Two-dimensional diffuse sky visibility, independent of the height of a
@@ -212,6 +213,19 @@ fn rock_face(ip:vec2<i32>)->RockFace {
     var normal=vec2<f32>(f32((packed.y>>16u)&255u),f32(packed.y>>24u))/127.5-1.0;
     if distance>0.1 {normal=delta/distance;if cell(ip).r==0u {normal= -normal;}}
     return RockFace(distance,normal,f32((packed.y>>8u)&255u)/255.0,source,packed.y&255u);
+}
+// World-aligned scalar height; never differentiate quantized albedo/noise.
+fn rear_sample(q:vec2<i32>,fallback:f32)->f32 {
+    let v=textureLoad(rear_height,clamp(q,vec2<i32>(0),vec2<i32>(511)),0).r;
+    return select(v,fallback,v< -1e10);
+}
+fn rear_normal_at(ip:vec2<i32>)->vec3<f32> {
+    let q=ip-surface.origin.xy;
+    if any(q<vec2<i32>(1))||any(q>=vec2<i32>(511)){return vec3<f32>(0,0,1);}
+    let h=rear_sample(q,0.0);
+    let dx=(rear_sample(q+vec2<i32>(1,0),h)-rear_sample(q-vec2<i32>(1,0),h))*0.5;
+    let dy=(rear_sample(q+vec2<i32>(0,1),h)-rear_sample(q-vec2<i32>(0,1),h))*0.5;
+    return normalize(vec3<f32>(-dx,-dy,1.0));
 }
 // Optical coefficients from lighting.js, integrated in world-pixel distance.
 // Using a minimum attenuation per sample made nearby light stop after one pixel.
@@ -395,21 +409,26 @@ fn backdrop(world:vec2<f32>,screen:vec2<f32>)->vec3<f32> {
     let far_depth=atmosphere_depth(world);
     var color=mix(sky_color(screen),p.fog_caves.rgb*0.09,far_depth);
     color=far_objects(screen,color,far_depth);
-    let face=rock_face(ip);
     if data.g!=0u {
         let material=select(data.g,2u,data.g==3u||data.g==4u);
-        let distant_point=floor(world-p.camera.xy*vec2<f32>(0.1,0.05));
-        let distant=rock_albedo(material,distant_point)*0.28;
         let fixed=rock_albedo(material,world)*0.52;
-        // Broad opaque rear rock follows the platforms; breakable rims expose
-        // the darker geological wall with its separate parallax.
-        let recess=(1.0-face.backing)*(1.0-smoothstep(16.0,27.0,face.distance));
-        let rear=mix(fixed,distant,recess);
-        let rear_normal=rock_normal(material,world);
-        let band=max(0.0,1.0-abs(face.distance-5.5)/2.5)*face.backing*select(1.0,0.0,liquid(ip)>0.015);
-        let rounded=normalize(vec3<f32>(face.normal*0.78,0.63));
-        let normal=normalize(mix(rear_normal,rounded,band));
-        color=rear*relief_light(world,normal,true,0.0,band*depth);
+        if p.actor.z< -1.5 {
+            color=fixed;
+        } else if p.fx.w< -0.5 {
+            // Diagnostic reference: former nearest-seed backing and noisy normals.
+            let face=rock_face(ip);
+            let distant_point=floor(world-p.camera.xy*vec2<f32>(0.1,0.05));
+            let distant=rock_albedo(material,distant_point)*0.28;
+            let recess=(1.0-face.backing)*(1.0-smoothstep(16.0,27.0,face.distance));
+            let rear=mix(fixed,distant,recess);
+            let band=max(0.0,1.0-abs(face.distance-5.5)/2.5)*face.backing*select(1.0,0.0,liquid(ip)>0.015);
+            let normal=normalize(mix(rock_normal(material,world),normalize(vec3<f32>(face.normal*0.78,0.63)),band));
+            color=rear*relief_light(world,normal,true,0.0,band*depth);
+        } else {
+            let normal=rear_normal_at(ip);
+            let shoulder=smoothstep(0.04,0.55,length(normal.xy))*select(1.0,0.0,liquid(ip)>0.015);
+            color=fixed*relief_light(world,normal,true,0.0,shoulder*depth);
+        }
     }
     for(var n=0u;n<u32(p.aim.w);n++){
         let h=houses[n];let q=ip-vec2<i32>(h.position.xy);
