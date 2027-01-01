@@ -45,7 +45,7 @@ impl RenderParticle {
 pub struct Renderer {
     materials: crate::material_gpu::GpuCatalog,
     emissive_terrain: std::collections::HashSet<strata_native::world::Key>,
-    authored_emission: bool,
+    emissive_materials: [bool; 256],
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub surface: Option<wgpu::Surface<'static>>,
@@ -107,6 +107,15 @@ pub struct Renderer {
     actor_buffer: wgpu::Buffer,
 }
 impl Renderer {
+    fn material_emission_mask() -> [bool; 256] {
+        let catalog = strata_native::catalog::get();
+        std::array::from_fn(|id| {
+            id != 0
+                && catalog.contains(id as u8)
+                && !catalog.is_water(id as u8)
+                && catalog.definition(id as u8).glow.intensity > 0.0
+        })
+    }
     pub fn reload_actor_atlas(&self, pixels: &[u32]) {
         self.queue
             .write_buffer(&self.actor_buffer, 0, bytemuck::cast_slice(pixels));
@@ -765,11 +774,7 @@ impl Renderer {
             bloom,
             disable_bloom: false,
             emissive_terrain: Default::default(),
-            authored_emission: strata_native::catalog::get().materials.iter().any(|d| {
-                d.base.is_some()
-                    && !strata_native::catalog::get().is_water(d.id)
-                    && d.glow.intensity > 0.0
-            }),
+            emissive_materials: Self::material_emission_mask(),
             last_fire_tick: None,
             particles,
             splashes,
@@ -898,10 +903,7 @@ impl Renderer {
     }
     pub fn synchronize_environment(&mut self, sim: &mut Simulation) -> Result<()> {
         if self.materials.refresh(&self.queue) {
-            self.authored_emission = strata_native::catalog::get()
-                .materials
-                .iter()
-                .any(|d| d.base.is_some() && d.glow.intensity > 0.0);
+            self.emissive_materials = Self::material_emission_mask();
         }
         self.terrain_upload_bytes = 0;
         sim.map_metadata.far_plan.ensure(&sim.world.terrain);
@@ -921,13 +923,7 @@ impl Renderer {
                     }
                     let mut emissive = false;
                     for i in 0..AREA {
-                        if self.authored_emission && chunk.cells[i] >= 96 {
-                            emissive |= strata_native::catalog::get()
-                                .definition(chunk.cells[i])
-                                .glow
-                                .intensity
-                                > 0.0;
-                        }
+                        emissive |= self.emissive_materials[chunk.cells[i] as usize];
                         self.upload[i * 4] = chunk.cells[i] as u32;
                         self.upload[i * 4 + 1] = chunk.background[i] as u32;
                         self.upload[i * 4 + 2] = sim.world.colors.get(&key).map_or(0, |c| c[i]);

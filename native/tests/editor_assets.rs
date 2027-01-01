@@ -3,7 +3,7 @@ use std::path::Path;
 use strata_native::{
     catalog,
     editor::Editor,
-    editor_assets::{MaterialVariant, ObjectAsset, read_json},
+    editor_assets::{MaterialAsset, ObjectAsset, read_json},
     kikimora::Kind,
     save::Snapshot,
 };
@@ -50,57 +50,49 @@ fn drawing_resource_round_trips_pixels_materials_and_collision() {
     assert!(asset.save(dir.path()).is_err());
 }
 #[test]
-fn material_variants_are_separate_until_explicit_apply_and_invalid_edits_are_atomic() {
+fn materials_own_their_values_and_saving_a_preset_does_not_change_a_copy() {
     let dir = project();
     let path = dir.path().join("catalog/materials.json");
     let before = std::fs::read(&path).unwrap();
-    let mut v = MaterialVariant {
-        runtime_id: None,
-        version: 1,
-        id: "blue_stone".into(),
-        flame: false,
-        definition: catalog::get().definition(2).clone(),
-    };
-    v.definition.name = "Синий камень".into();
-    v.definition.color = [50, 80, 190];
-    v.save(dir.path()).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    v.apply(dir.path()).unwrap();
-    let after = std::fs::read(&path).unwrap();
-    assert_ne!(after, before);
-    v.definition.friction = 99.0;
-    assert!(v.apply(dir.path()).is_err());
-    assert_eq!(std::fs::read(path).unwrap(), after);
+    let preset = MaterialAsset::from_definition(catalog::get().definition(2));
+    let mut copy = preset.duplicate(Some(dir.path())).unwrap();
+    copy.definition.color = [50, 80, 190];
+    copy.save(dir.path()).unwrap();
+    let copy_id = copy.definition.id;
+    let mut edited = preset.clone();
+    edited.definition.density = 162.0;
+    edited.save(dir.path()).unwrap();
+    let loaded = catalog::Catalog::load(&dir.path().join("catalog")).unwrap();
+    assert_eq!(loaded.material(2).density, 162.0);
+    assert_eq!(loaded.material(copy_id).density, preset.definition.density);
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        before,
+        "all edits use the same standalone resource path"
+    );
+    let file = dir
+        .path()
+        .join(format!("library/materials/{}.json", edited.id));
+    let saved = std::fs::read(&file).unwrap();
+    edited.definition.friction = 99.0;
+    assert!(edited.save(dir.path()).is_err());
+    assert_eq!(std::fs::read(file).unwrap(), saved);
 }
 #[test]
-fn custom_water_and_fire_can_be_saved_and_applied_as_separate_recipes() {
+fn water_and_fire_are_regular_independent_material_resources() {
     let dir = project();
-    let mut water = MaterialVariant {
-        runtime_id: None,
-        version: 1,
-        id: "purple_water".into(),
-        flame: false,
-        definition: catalog::get().definition(255).clone(),
-    };
-    water.definition.color = [100, 40, 150];
-    water.save(dir.path()).unwrap();
-    water.apply(dir.path()).unwrap();
-    let mut fire = MaterialVariant {
-        runtime_id: None,
-        version: 1,
-        id: "blue_fire".into(),
-        flame: true,
-        definition: catalog::get().definition(8).clone(),
-    };
-    fire.definition.color = [40, 120, 255];
-    fire.definition.glow = catalog::get().fire_glow;
-    fire.save(dir.path()).unwrap();
-    fire.apply(dir.path()).unwrap();
-    let materials = std::fs::read_to_string(dir.path().join("catalog/materials.json")).unwrap();
-    let objects = std::fs::read_to_string(dir.path().join("catalog/objects.json")).unwrap();
-    let c = catalog::Catalog::parse(&materials, &objects).unwrap();
-    assert_eq!(c.definition(255).color, [100, 40, 150]);
-    assert_eq!(c.fire_glow.color, [40, 120, 255]);
+    for source in [255, 22] {
+        let preset = MaterialAsset::from_definition(catalog::get().definition(source));
+        let mut material = preset.duplicate(Some(dir.path())).unwrap();
+        material.definition.color = [100, 40, 150];
+        material.save(dir.path()).unwrap();
+        let loaded = catalog::Catalog::load(&dir.path().join("catalog")).unwrap();
+        assert_eq!(
+            loaded.definition(material.definition.id).color,
+            [100, 40, 150]
+        );
+        assert_eq!(loaded.definition(source).color, preset.definition.color);
+    }
 }
 #[test]
 fn placing_custom_pixels_and_actors_uses_map_undo_and_save() {
@@ -156,60 +148,89 @@ fn placing_custom_pixels_and_actors_uses_map_undo_and_save() {
 }
 
 #[test]
-fn independent_material_ids_survive_reload_without_replacing_base_slots() {
+fn material_ids_survive_reload_and_duplicate_id_files_are_rejected() {
     let dir = project();
-    let path = dir.path().join("catalog/materials.json");
-    let original = std::fs::read(&path).unwrap();
     let mut ids = Vec::new();
-    for (name, base, flame) in [
-        ("water_z", 255, false),
-        ("stone_z", 2, false),
-        ("fire_z", 8, true),
-    ] {
-        let mut v = MaterialVariant {
-            runtime_id: None,
-            version: 1,
-            id: name.into(),
-            flame,
-            definition: catalog::get().definition(base).clone(),
-        };
-        v.definition.color = [33, 100, 220];
-        v.definition.name = name.into();
-        v.save(dir.path()).unwrap();
-        let p = dir.path().join(format!("library/materials/{name}.json"));
-        let saved: MaterialVariant = read_json(&p).unwrap();
-        let id = saved.runtime_id.unwrap();
-        assert!(id >= 96);
+    for source in [255, 2, 22] {
+        let material = MaterialAsset::from_definition(catalog::get().definition(source))
+            .duplicate(Some(dir.path()))
+            .unwrap();
+        let id = material.definition.id;
         assert!(!ids.contains(&id));
         ids.push(id);
+        material.save(dir.path()).unwrap();
+        let saved: MaterialAsset = read_json(
+            &dir.path()
+                .join(format!("library/materials/{}.json", material.id)),
+        )
+        .unwrap();
+        assert_eq!(saved.definition.id, id);
         saved.save(dir.path()).unwrap();
-        assert_eq!(
-            read_json::<MaterialVariant>(&p).unwrap().runtime_id,
-            Some(id)
-        );
     }
-    let c = catalog::Catalog::load(&dir.path().join("catalog")).unwrap();
-    assert_eq!(c.definition(ids[0]).base, Some(255));
-    assert_eq!(c.definition(ids[1]).base, Some(2));
+    let loaded = catalog::Catalog::load(&dir.path().join("catalog")).unwrap();
+    assert_eq!(loaded.definition(ids[0]).simulation_profile, Some(255));
+    assert_eq!(loaded.definition(ids[1]).simulation_profile, Some(2));
     assert_eq!(
-        c.definition(ids[2]).phase,
+        loaded.definition(ids[2]).phase,
         Some(strata_native::engine::material::Phase::Plasma)
     );
+    let mut invalid = MaterialAsset::from_definition(loaded.definition(ids[1]));
+    invalid.id = "duplicate_id".into();
+    assert!(invalid.save(dir.path()).is_err());
+}
+
+#[test]
+fn copies_of_copies_have_no_parent_and_legacy_ids_remain_stable() {
+    let dir = project();
+    let preset = MaterialAsset::from_definition(catalog::get().definition(2));
+    let first = preset.duplicate(Some(dir.path())).unwrap();
+    first.save(dir.path()).unwrap();
+    let second = first.duplicate(Some(dir.path())).unwrap();
+    second.save(dir.path()).unwrap();
+    assert_ne!(second.definition.id, first.definition.id);
     assert_eq!(
-        c.definition(255).color,
-        serde_json::from_slice::<catalog::MaterialFile>(&original)
-            .unwrap()
-            .materials
-            .into_iter()
-            .find(|d| d.id == 255)
-            .unwrap()
-            .color
+        second.definition.simulation_profile,
+        preset.definition.simulation_profile
     );
-    assert_eq!(std::fs::read(path).unwrap(), original);
-    let mut duplicate: MaterialVariant =
-        read_json(&dir.path().join("library/materials/stone_z.json")).unwrap();
-    duplicate.runtime_id = Some(ids[0]);
-    assert!(duplicate.save(dir.path()).is_err());
-    let reloaded = catalog::Catalog::load(&dir.path().join("catalog")).unwrap();
-    assert_eq!(reloaded.definition(ids[1]).name, "stone_z");
+    assert_eq!(second.definition.density, preset.definition.density);
+    let json = serde_json::to_value(&second).unwrap();
+    assert!(json.get("runtime_id").is_none());
+    assert!(json.get("flame").is_none());
+    assert!(json["definition"].get("base").is_none());
+    let path = dir.path().join("library/materials/legacy_own.json");
+    std::fs::write(&path,serde_json::to_vec(&serde_json::json!({"version":1,"id":"legacy_own","runtime_id":149,"flame":false,"definition":preset.definition})).unwrap()).unwrap();
+    let assets = strata_native::editor_assets::load_materials(dir.path()).unwrap();
+    let legacy = assets.iter().find(|v| v.id == "legacy_own").unwrap();
+    assert_eq!(legacy.definition.id, 149);
+    assert_eq!(legacy.definition.key, "library_legacy_own");
+    assert_eq!(legacy.definition.density, preset.definition.density);
+    legacy.save(dir.path()).unwrap();
+    let saved: serde_json::Value = read_json(&path).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["definition"]["id"], 149);
+}
+
+#[test]
+fn legacy_slot_95_is_not_taken_by_the_default_fire_material() {
+    let dir = project();
+    let folder = dir.path().join("library/materials");
+    std::fs::create_dir_all(&folder).unwrap();
+    let legacy = serde_json::json!({
+        "version":1, "id":"legacy95", "runtime_id":95, "flame":false,
+        "definition":catalog::get().definition(2)
+    });
+    std::fs::write(
+        folder.join("legacy95.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let c = catalog::Catalog::load(&dir.path().join("catalog")).unwrap();
+    assert_eq!(c.definition(95).key, "library_legacy95");
+    assert_eq!(c.definition(22).key, "fire");
+    assert_eq!(
+        catalog::phase(22),
+        strata_native::engine::material::Phase::Plasma
+    );
+    assert_eq!(catalog::behavior(22), 254);
+    assert_eq!(c.definition(95).simulation_profile, Some(2));
 }

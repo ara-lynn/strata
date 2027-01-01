@@ -51,15 +51,21 @@ impl GpuCatalog {
         self.revision = revision;
         true
     }
-    fn data() -> [[f32; 20]; 256] {
+    fn data() -> Vec<f32> {
         let catalog = strata_native::catalog::get();
-        std::array::from_fn(|id| {
-            if !catalog.contains(id as u8) {
+        let initial = strata_native::catalog::initial();
+        let row = |catalog: &strata_native::catalog::Catalog, id: u8| -> [f32; 20] {
+            if !catalog.contains(id) {
                 return [0.0; 20];
             }
-            let d = catalog.definition(id as u8);
+            let d = catalog.definition(id);
             let g = d.glow.radiance();
             let t = d.cut_texture;
+            let pack =
+                |c: [u8; 3]| f32::from(c[0]) * 65536.0 + f32::from(c[1]) * 256.0 + f32::from(c[2]);
+            let plasma = d
+                .plasma_palette
+                .map_or([0.0; 3], |p| [pack(p[0]), pack(p[1]), 1.0]);
             [
                 d.color[0] as f32,
                 d.color[1] as f32,
@@ -68,7 +74,7 @@ impl GpuCatalog {
                 d.shadow_opacity,
                 d.sun_opacity,
                 d.density,
-                catalog.behavior(id as u8) as f32,
+                catalog.behavior(id) as f32,
                 g[0],
                 g[1],
                 g[2],
@@ -78,10 +84,35 @@ impl GpuCatalog {
                 t.coverage,
                 t.max_size as f32,
                 t.cluster_threshold,
-                0.0,
-                0.0,
-                0.0,
+                plasma[0],
+                plasma[1],
+                plasma[2],
             ]
-        })
+        };
+        let mut mask = 0u32;
+        for id in 0..22 {
+            if row(&catalog, id) != row(initial, id) {
+                mask |= 1u32 << id;
+            }
+        }
+        let water = catalog.definition(255);
+        let tint = water
+            .water_color
+            .map(|c| c.map(|v| v as f32 / 255.0))
+            .unwrap_or([0.12, 0.42, 0.57]);
+        let mut data = Vec::with_capacity(16 + 256 * 20);
+        data.extend_from_slice(&catalog.fire_glow.gpu());
+        data.extend_from_slice(&[tint[0], tint[1], tint[2], 0.0]);
+        data.extend_from_slice(&water.glow.gpu());
+        data.extend_from_slice(&[
+            catalog.fire_glow.radius,
+            water.glow.radius,
+            water.density.max(0.001),
+            mask as f32,
+        ]);
+        for id in 0..=255 {
+            data.extend_from_slice(&row(&catalog, id));
+        }
+        data
     }
 }

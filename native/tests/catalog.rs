@@ -157,6 +157,13 @@ fn external_directory_is_validated_by_real_startup_without_a_gpu() {
 fn default_material_tables_preserve_previous_physics() {
     let c = Catalog::parse(MATERIALS_JSON, OBJECTS_JSON).unwrap();
     for id in 0..=255u8 {
+        if id == 22 {
+            assert_eq!(
+                c.material_profile(id).phase,
+                strata_native::engine::material::Phase::Plasma
+            );
+            continue;
+        }
         let old_density = match id {
             2 | 4 => 81.0,
             6 | 7 => 63.0,

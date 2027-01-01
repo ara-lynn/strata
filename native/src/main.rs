@@ -1458,6 +1458,9 @@ fn main() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("--generate-island requires a new map path"))?;
         return island_checks::run(Some(std::path::Path::new(&path)));
     }
+    if std::env::args().any(|a| a == "--existing-material-test") {
+        return library_material_checks::existing();
+    }
     if std::env::args().any(|a| a == "--hot-material-test") {
         return library_material_checks::hot();
     }

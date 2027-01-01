@@ -92,7 +92,7 @@ impl ResponseMass {
 }
 
 /// Separate dense metadata table: do not widen legacy hot-loop material parameters.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MaterialProfile {
     pub surface: SurfaceProperties,
     pub flow_response: super::flows::FlowResponse,

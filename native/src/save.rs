@@ -259,7 +259,6 @@ impl Snapshot {
             material_bindings: crate::catalog::get()
                 .materials
                 .iter()
-                .filter(|d| d.base.is_some())
                 .map(|d| (d.id, d.key.clone()))
                 .collect(),
             welds: s.physics.welds.specs(),

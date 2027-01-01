@@ -24,6 +24,7 @@ pub struct CellParams {
     pub step: [u32; 4],
 }
 pub struct GpuCellRelease {
+    policies: Buffer,
     params: Buffer,
     active: Buffer,
     events: Buffer,
@@ -93,7 +94,7 @@ impl GpuCellRelease {
         let policies = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("GPU cell policies"),
             contents: bytemuck::cast_slice(policies),
-            usage: BufferUsages::STORAGE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         });
         let entries = std::array::from_fn::<_, 7, _>(|i| BindGroupLayoutEntry {
             binding: i as u32,
@@ -151,6 +152,7 @@ impl GpuCellRelease {
             })
             .collect();
         Ok(Self {
+            policies,
             params,
             active,
             events,
@@ -166,6 +168,17 @@ impl GpuCellRelease {
             last: None,
             steps: 0,
         })
+    }
+    /// Explicit policy revision; positions and pending proposals are retained.
+    pub fn update_policies(&self, queue: &Queue, policies: &[CellPolicy; 256]) -> Result<()> {
+        ensure!(
+            policies
+                .iter()
+                .all(|p| p.enabled <= 1 && p.depth <= 16 && (p.enabled == 0 || p.period > 0)),
+            "invalid GPU cell policy"
+        );
+        queue.write_buffer(&self.policies, 0, bytemuck::cast_slice(policies));
+        Ok(())
     }
     pub fn prepare(
         &mut self,

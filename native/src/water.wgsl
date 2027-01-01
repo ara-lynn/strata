@@ -204,7 +204,7 @@ fn stamp(@builtin(global_invocation_id) id:vec3<u32>) {
 fn density_liquid(pos:vec2<i32>)->f32 {
     let amount=liquid(pos);if amount<=0.0||(p.extra.z&256u)==0u{return amount;}
     let kind=water[FIELD*6u+index(pos)]>>24u;
-    if kind>=64u&&kind<catalog_count{return amount*catalog_density_at(kind)/max(0.0001,catalog_water_density);}
+    if kind>=64u&&kind<catalog_count{return amount*catalog_density_at(kind)/max(0.0001,material_catalog.options.z);}
     return amount;
 }
 fn hull_water(pos:vec2<i32>,side:i32)->f32 {

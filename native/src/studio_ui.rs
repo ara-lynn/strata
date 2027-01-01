@@ -8,7 +8,7 @@ use egui::{Color32, Panel, Ui};
 use std::path::PathBuf;
 use strata_native::{
     editor::{Asset, BrushShape, MapTool},
-    editor_assets::{self, MaterialVariant, ObjectAsset},
+    editor_assets::{self, MaterialAsset, ObjectAsset},
     kikimora::Kind,
 };
 
@@ -68,9 +68,10 @@ pub struct Studio {
     pub(super) far: crate::studio_far::State,
     root: Option<PathBuf>,
     pub objects: Vec<ObjectAsset>,
-    materials: Vec<MaterialVariant>,
+    materials: Vec<MaterialAsset>,
     pub drawing: ObjectAsset,
-    material: MaterialVariant,
+    material: MaterialAsset,
+    material_is_new: bool,
     pen: Pen,
     color: [u8; 3],
     pixel_material: u8,
@@ -93,6 +94,7 @@ pub struct Studio {
     save_object_requested: bool,
     save_material_requested: bool,
     material_reload: bool,
+    material_before: Option<strata_native::catalog::CatalogRead>,
     place_object_requested: bool,
 }
 impl Studio {
@@ -132,13 +134,7 @@ impl Studio {
                 None,
             )
         });
-        let material = MaterialVariant {
-            runtime_id: None,
-            version: 1,
-            flame: false,
-            id: "new_material".into(),
-            definition: strata_native::catalog::get().definition(2).clone(),
-        };
+        let material = MaterialAsset::from_definition(strata_native::catalog::get().definition(2));
         let mut state = Self {
             context,
             input,
@@ -163,6 +159,7 @@ impl Studio {
             materials: Vec::new(),
             drawing: Default::default(),
             material,
+            material_is_new: false,
             pen: Pen::Pencil,
             color: [139, 99, 63],
             pixel_material: 8,
@@ -185,6 +182,7 @@ impl Studio {
             save_object_requested: false,
             save_material_requested: false,
             material_reload: false,
+            material_before: None,
             place_object_requested: false,
         };
         state.reload();
@@ -195,7 +193,6 @@ impl Studio {
     }
     fn reload(&mut self) {
         self.objects.clear();
-        self.materials.clear();
         if let Some(root) = &self.root {
             for path in editor_assets::files(root, "objects") {
                 match editor_assets::read_json::<ObjectAsset>(&path).and_then(|v| {
@@ -206,15 +203,10 @@ impl Studio {
                     Err(e) => self.message = format!("{}: {e}", path.display()),
                 }
             }
-            for path in editor_assets::files(root, "materials") {
-                match editor_assets::read_json::<MaterialVariant>(&path).and_then(|v| {
-                    v.validate(root)?;
-                    Ok(v)
-                }) {
-                    Ok(v) => self.materials.push(v),
-                    Err(e) => self.message = format!("{}: {e}", path.display()),
-                }
-            }
+        }
+        match editor_assets::material_catalog(self.root.as_deref()) {
+            Ok(v) => self.materials = v,
+            Err(e) => self.message = format!("Ошибка каталога: {e:#}"),
         }
     }
     fn save_object(&mut self) -> bool {
@@ -240,36 +232,50 @@ impl Studio {
             }
         }
     }
+    fn copy_material(&mut self) {
+        match self.material.duplicate(self.root.as_deref()) {
+            Ok(v) => {
+                self.material = v;
+                self.material_is_new = true;
+                self.material_dirty = true;
+            }
+            Err(e) => self.message = format!("Не удалось создать материал: {e:#}"),
+        }
+    }
     fn save_material(&mut self) -> bool {
+        let previous = strata_native::catalog::get();
+        if self.material_is_new {
+            self.material.definition.key = self.material.id.clone();
+        }
         let result = self
             .root
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Выберите проект"))
-            .and_then(|root| self.material.save(root));
+            .and_then(|root| self.material.save_live(root));
         match result {
             Ok(()) => {
-                if let Err(error) =
-                    strata_native::catalog::reload_library(self.root.as_ref().unwrap())
-                {
-                    self.message = format!("Материал записан, но не активирован: {error:#}");
-                    return false;
+                if self.material_before.is_none() {
+                    self.material_before = Some(previous);
                 }
                 self.material_reload = true;
                 self.material_dirty = false;
-                if let Some(root) = &self.root {
-                    if let Ok(saved) = editor_assets::read_json::<MaterialVariant>(
-                        &root
-                            .join("library/materials")
-                            .join(format!("{}.json", self.material.id)),
-                    ) {
-                        self.material = saved;
-                    }
-                }
-                if let Some(index) = self.materials.iter().position(|m| m.id == self.material.id) {
-                    self.materials[index] = self.material.clone();
+                self.material_is_new = false;
+                if let Some(i) = self
+                    .materials
+                    .iter()
+                    .position(|v| v.definition.id == self.material.definition.id)
+                {
+                    self.materials[i] = self.material.clone();
                 } else {
                     self.materials.push(self.material.clone());
                 }
+                self.materials.sort_by(|a, b| {
+                    a.definition
+                        .name
+                        .to_lowercase()
+                        .cmp(&b.definition.name.to_lowercase())
+                        .then(a.definition.id.cmp(&b.definition.id))
+                });
                 self.message = "Материал сохранён и доступен в палитре ландшафта".into();
                 true
             }
@@ -937,6 +943,9 @@ impl Studio {
             self.save_material();
         }
         if std::mem::take(&mut self.material_reload) {
+            if let Some(previous) = self.material_before.take() {
+                app.sim.physics.refresh_material_properties(&previous);
+            }
             for c in app.sim.world.chunks.values_mut() {
                 c.dirty = true;
                 for revision in &mut c.collision_revision {
@@ -1048,21 +1057,6 @@ impl Studio {
                         }
                     });
                 }
-                let pending = self
-                    .materials
-                    .iter()
-                    .filter(|v| {
-                        v.runtime_id
-                            .is_none_or(|id| !strata_native::catalog::get().contains(id))
-                    })
-                    .collect::<Vec<_>>();
-                if !pending.is_empty() {
-                    ui.separator();
-                    ui.label("Материалы с ошибкой активации");
-                    for v in pending {
-                        ui.add_enabled(false,egui::Button::new(&v.definition.name)).on_hover_text("Откройте ресурс в режиме материалов и сохраните повторно. Подробности ошибки показаны в статусе.");
-                    }
-                }
             }
             Mode::Scene | Mode::Decoration => {
                 ui.horizontal(|ui| {
@@ -1164,95 +1158,44 @@ impl Studio {
                 }
             }
             Mode::Material => {
-                ui.label("Базовый тип поведения");
-                if ui
-                    .selectable_label(self.material.flame, "Огонь / плазма")
-                    .clicked()
-                    && !self.material_dirty
-                {
-                    let mut definition = strata_native::catalog::get().definition(8).clone();
-                    definition.name = "Огонь".into();
-                    definition.glow = strata_native::catalog::get().fire_glow;
-                    definition.color = definition.glow.color;
-                    self.material = MaterialVariant {
-                        runtime_id: None,
-                        version: 1,
-                        id: "fire_variant".into(),
-                        flame: true,
-                        definition,
-                    };
-                }
-
-                for &id in &strata_native::catalog::get().palette {
-                    if id != 0 && strata_native::catalog::get().definition(id).base.is_none() {
-                        let catalog_lease = strata_native::catalog::get();
-                        let d = catalog_lease.definition(id);
-                        if ui
+                ui.label("Материалы");
+                ui.text_edit_singleline(&mut self.search);
+                for material in &self.materials {
+                    if material
+                        .definition
+                        .name
+                        .to_lowercase()
+                        .contains(&self.search.to_lowercase())
+                        && ui
                             .selectable_label(
-                                !self.material.flame && self.material.definition.id == id,
-                                &d.name,
+                                !self.material_is_new
+                                    && self.material.definition.id == material.definition.id,
+                                &material.definition.name,
                             )
                             .clicked()
-                        {
-                            if self.material_dirty {
-                                self.message = "Сохраните или сбросьте текущий вариант".into();
-                            } else {
-                                self.material = MaterialVariant {
-                                    runtime_id: None,
-                                    version: 1,
-                                    flame: false,
-                                    id: format!("{}_variant", d.key),
-                                    definition: {
-                                        let mut definition = d.clone();
-                                        if id == 255 {
-                                            definition.color =
-                                                d.water_color.unwrap_or([31, 107, 145]);
-                                        }
-                                        definition
-                                    },
-                                };
-                            }
+                    {
+                        if self.material_dirty {
+                            self.message="Сохраните, сбросьте или создайте материал на основе текущего черновика".into();
+                        } else {
+                            self.material = material.clone();
+                            self.material_is_new = false;
                         }
                     }
                 }
                 ui.separator();
-                if ui.button("Новый вариант").clicked() {
-                    if !self.material_dirty {
-                        self.material.id = format!("material_{}", self.materials.len() + 1);
-                        self.material.runtime_id = None;
-                        self.material.definition.name = "Новый материал".into();
-                        self.material_dirty = true;
-                    }
-                }
-                if ui.button("Сохранить вариант").clicked() {
+                if ui.button("Создать на основе").on_hover_text("Скопировать текущие параметры в новый самостоятельный материал. Связи с выбранным материалом не будет.").clicked() {self.copy_material();}
+                if ui.button("Сохранить материал").clicked() {
                     self.save_material_requested = true;
                 }
                 if ui.button("Сбросить черновик").clicked() {
-                    self.material.definition = strata_native::catalog::get()
-                        .definition(self.material.definition.id)
-                        .clone();
-                    if self.material.flame {
-                        self.material.definition.name = "Огонь".into();
-                        self.material.definition.glow = strata_native::catalog::get().fire_glow;
-                        self.material.definition.color = self.material.definition.glow.color;
-                    } else if self.material.definition.id == 255 {
-                        self.material.definition.color = self
-                            .material
-                            .definition
-                            .water_color
-                            .unwrap_or([31, 107, 145]);
-                    }
-                    self.material_dirty = false;
-                }
-                ui.separator();
-                ui.label("Библиотека вариантов");
-                for i in 0..self.materials.len() {
-                    if ui.button(&self.materials[i].definition.name).clicked() {
-                        if !self.material_dirty {
-                            self.material = self.materials[i].clone();
-                        } else {
-                            self.message = "Сначала сохраните текущий вариант".into();
-                        }
+                    if let Some(saved) = self
+                        .materials
+                        .iter()
+                        .find(|v| v.definition.id == self.material.definition.id)
+                    {
+                        self.material = saved.clone();
+                        self.material_is_new = false;
+                        self.material_dirty = false;
                     }
                 }
             }
@@ -1658,15 +1601,18 @@ impl Studio {
             Mode::Material => {
                 let m = &mut self.material;
                 let mut changed = false;
-                ui.label("ID варианта");
-                changed |= ui.text_edit_singleline(&mut m.id).changed();
+                ui.strong(format!("Материал: {}", m.definition.name));
+                if self.material_is_new {
+                    ui.label("Ключ материала");
+                    changed |= ui.text_edit_singleline(&mut m.id).changed();
+                }
                 ui.label("Название");
                 changed |= ui.text_edit_singleline(&mut m.definition.name).changed();
                 changed |= ui.color_edit_button_srgb(&mut m.definition.color).changed();
                 m.definition.editor_color = (u32::from(m.definition.color[0]) << 16)
                     | (u32::from(m.definition.color[1]) << 8)
                     | u32::from(m.definition.color[2]);
-                if !m.flame {
+                if !(m.definition.phase == Some(strata_native::engine::material::Phase::Plasma)) {
                     changed |= ui
                         .add(
                             egui::Slider::new(&mut m.definition.density, 0.01..=1000.0)
@@ -1716,7 +1662,7 @@ impl Studio {
                             .text("Радиус свечения"),
                     )
                     .changed();
-                if !m.flame {
+                if !(m.definition.phase == Some(strata_native::engine::material::Phase::Plasma)) {
                     ui.label("Цвет свечения");
                     changed |= ui
                         .color_edit_button_srgb(&mut m.definition.glow.color)
@@ -1724,7 +1670,14 @@ impl Studio {
                 }
                 self.material_dirty |= changed;
                 ui.separator();
-                ui.small(format!("Основа поведения: {}\nСохранение сразу обновляет самостоятельный материал в палитре ландшафта.",if m.flame {"огонь / плазма"}else{m.definition.key.as_str()}));
+                ui.small(format!(
+                    "Профиль симуляции: {}\nМатериал обновляется после сохранения без перезапуска.",
+                    if m.definition.phase == Some(strata_native::engine::material::Phase::Plasma) {
+                        "огонь / плазма"
+                    } else {
+                        m.definition.key.as_str()
+                    }
+                ));
             }
             Mode::Drawing => {
                 let mut changed = false;
@@ -2029,7 +1982,7 @@ impl Studio {
                 Color32::WHITE,
             );
         }
-        ui.label("Сохранение сразу обновляет материал в ландшафте; исходный тип не изменяется.");
+        ui.label("Сохранение обновляет этот материал. «Создать на основе» копирует параметры в отдельный материал.");
     }
 }
 pub(super) fn actor_name(kind: Kind) -> &'static str {
@@ -2064,6 +2017,25 @@ pub fn viewport_layout(size: [u32; 2], dpi: f32, area: egui::Rect, zoom: f32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copying_dirty_material_owns_values_and_has_a_distinct_identity() {
+        let mut studio = Studio::new(None, None);
+        let original = strata_native::catalog::get().definition(2).clone();
+        studio.material.definition = original.clone();
+        studio.material.definition.color = [120, 45, 67];
+        studio.material.definition.density = 90.0;
+        studio.material_dirty = true;
+        studio.copy_material();
+        assert!(studio.material_is_new);
+        assert!(studio.material_dirty);
+        assert_ne!(studio.material.definition.id, original.id);
+        assert_eq!(studio.material.definition.color, [120, 45, 67]);
+        assert_eq!(studio.material.definition.density, 90.0);
+        assert_eq!(
+            strata_native::catalog::get().definition(2).color,
+            original.color
+        );
+    }
     #[test]
     fn fill_treats_all_transparent_pixels_as_one_region() {
         let mut studio = Studio::new(None, None);

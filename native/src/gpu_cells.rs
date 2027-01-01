@@ -23,16 +23,9 @@ pub struct Cells {
     pub overflow: u64,
 }
 pub fn supported(mat: u8) -> bool {
-    static POLICIES: std::sync::OnceLock<[bool; 256]> = std::sync::OnceLock::new();
     matches!(mat, 3 | 4 | 5 | 7)
         && supported_profile(mat)
-        && POLICIES.get_or_init(|| {
-            std::array::from_fn(|i| {
-                let catalog_lease = crate::catalog::get();
-                let m = catalog_lease.material(i as u8);
-                m.loose && m.slump_depth <= 16
-            })
-        })[usize::from(mat)]
+        && crate::catalog::gpu_cell_supported(mat)
 }
 pub fn period(mat: u8) -> u32 {
     match mat {

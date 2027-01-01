@@ -324,16 +324,16 @@ impl Skeleton {
         for b in &mut self.bones {
             b.mass = 0.0;
         }
+        let catalog_lease = crate::catalog::get();
         for (i, &mat) in r.cells.iter().enumerate() {
             let mass = match mat {
-                8 | 15 => 18.0 / 256.0,
+                8 | 15 => catalog_lease.material(mat).density / 256.0,
                 14 => 0.001,
                 _ => continue,
             };
             let skin = &self.skin[(i / r.width / 4) * self.dims[0] + (i % r.width / 4)];
             self.bones[skin.ids[0]].mass += mass * skin.weight;
             self.bones[skin.ids[1]].mass += mass * (1.0 - skin.weight);
-            let catalog_lease = crate::catalog::get();
             let profile = catalog_lease.material_profile(mat);
             let drag = profile.flow_response.linear_drag;
             self.magnetic_pixels += usize::from(profile.field_response.magnetic > 0.0);

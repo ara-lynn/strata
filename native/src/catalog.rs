@@ -22,7 +22,10 @@ fn default_friction() -> f32 {
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base: Option<u8>,
+    pub plasma_palette: Option<[[u8; 3]; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(alias = "base")]
+    pub simulation_profile: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_color: Option<[u8; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,7 +186,7 @@ pub struct Catalog {
     material_library: crate::engine::material_library::MaterialLibrary,
     material_indices: [Option<crate::engine::material_library::MaterialIndex>; 256],
     definitions: [Option<usize>; 256],
-    bases: [u8; 256],
+    behaviors: [u8; 256],
     bodies: Vec<BodyDef>,
     pub fire_glow: crate::glow::Glow,
 }
@@ -206,6 +209,16 @@ impl Catalog {
             "material substance references require substance definitions"
         );
         let mut o: ObjectFile = serde_json::from_str(objects).context("objects.json")?;
+        let raw: serde_json::Value = serde_json::from_str(materials)?;
+        if let Some(fire) = m.materials.iter_mut().find(|d| d.id == 22) {
+            if raw["materials"]
+                .as_array()
+                .and_then(|a| a.iter().find(|v| v["id"] == 22))
+                .is_some_and(|v| v.get("glow").is_none())
+            {
+                fire.glow = o.fire_glow;
+            }
+        }
         let shipped: ObjectFile = serde_json::from_str(OBJECTS_JSON)?;
         for body in &mut o.bodies {
             if body.material.is_none() {
@@ -266,21 +279,68 @@ impl Catalog {
         for d in builtins
             .materials
             .iter()
-            .filter(|d| matches!(d.id, 18..=21))
+            .filter(|d| matches!(d.id, 18..=22))
         {
             if !m.materials.iter().any(|v| v.id == d.id) {
-                m.materials.push(d.clone());
+                let mut migrated = d.clone();
+                if d.id == 22 {
+                    migrated.glow = o.fire_glow;
+                    migrated.color = o.fire_glow.color;
+                    if !m.substances.is_empty() && !m.substances.iter().any(|s| s.id == "fire") {
+                        if let Some(substance) = builtins.substances.iter().find(|s| s.id == "fire")
+                        {
+                            m.substances.push(substance.clone());
+                        }
+                    }
+                }
+                m.materials.push(migrated);
             }
+        }
+        for d in &mut m.materials {
+            if d.id == 255 && d.simulation_profile.is_none() {
+                d.color = d.water_color.unwrap_or([31, 107, 145]);
+                d.water_color = Some(d.color);
+            }
+            if d.simulation_profile == Some(255) {
+                d.water_color = Some(d.color);
+            }
+            if d.simulation_profile.is_none() {
+                d.simulation_profile = Some(if d.id == 22 { 254 } else { d.id });
+            }
+            if d.phase.is_none() {
+                d.phase = Some(match d.simulation_profile.unwrap() {
+                    0 => crate::engine::material::Phase::Gas,
+                    18 | 19 | 255 => crate::engine::material::Phase::Liquid,
+                    254 => crate::engine::material::Phase::Plasma,
+                    _ => crate::engine::material::Phase::Solid,
+                });
+            }
+            d.particle_motion = Some(
+                d.particle_motion
+                    .unwrap_or(crate::particle_motion_data::legacy()[d.id as usize]),
+            );
+            d.particle_flutter = Some(
+                d.particle_flutter
+                    .unwrap_or_else(|| crate::particle_flutter_data::legacy(d.id)),
+            );
+            d.particle_blast_response = Some(
+                d.particle_blast_response
+                    .unwrap_or(crate::particle_blast_data::legacy()[d.id as usize]),
+            );
+            d.spark_contact = Some(
+                d.spark_contact
+                    .unwrap_or_else(|| crate::spark_physics::SparkContact::for_material(d.id)),
+            );
         }
         let ids: HashSet<_> = m.materials.iter().map(|v| v.id).collect();
         let keys: HashSet<_> = m.materials.iter().map(|v| &v.key).collect();
         ensure!(
-            m.materials.len() <= 214
+            m.materials.len() <= 215
                 && ids.len() == m.materials.len()
                 && keys.len() == m.materials.len()
                 && ids
                     .iter()
-                    .all(|id| *id < 22 || (64..=254).contains(id) || *id == 255)
+                    .all(|id| *id <= 22 || (64..=254).contains(id) || *id == 255)
                 && (0..22).all(|id| ids.contains(&id))
                 && ids.contains(&255),
             "material IDs 0..21 and water tool 255 must remain stable and unique"
@@ -310,7 +370,7 @@ impl Catalog {
         let original: MaterialFile = serde_json::from_str(MATERIALS_JSON)?;
         for d in &m.materials {
             ensure!(
-                d.water_color.is_none() || d.id == 255 || d.base == Some(255),
+                d.water_color.is_none() || d.id == 255 || d.simulation_profile == Some(255),
                 "water color belongs to water profile"
             );
             particle_flutter[d.id as usize] = d
@@ -344,14 +404,15 @@ impl Catalog {
                 "invalid field response for {}",
                 d.key
             );
-            let fallback = original
-                .materials
-                .iter()
-                .find(|v| v.id == d.base.unwrap_or(d.id));
+            // The profile is a solver-family tag, not a reference to another material.
             let phase = d
                 .phase
-                .or_else(|| fallback.and_then(|v| v.phase))
-                .unwrap_or_default();
+                .unwrap_or_else(|| match d.simulation_profile.unwrap_or(d.id) {
+                    0 => crate::engine::material::Phase::Gas,
+                    18 | 19 | 255 => crate::engine::material::Phase::Liquid,
+                    254 => crate::engine::material::Phase::Plasma,
+                    _ => crate::engine::material::Phase::Solid,
+                });
             ensure!(d.cut_texture.valid(), "invalid cut texture for {}", d.key);
             ensure!(
                 d.blast_residue.valid(),
@@ -359,16 +420,17 @@ impl Catalog {
                 d.key
             );
             ensure!(
-                if let Some(base) = d.base {
-                    (64..=254).contains(&d.id)
-                        && (original.materials.iter().any(|v| v.id == base && base != 0)
-                            || base == 254 && phase == crate::engine::material::Phase::Plasma)
-                } else {
-                    original
-                        .materials
-                        .iter()
-                        .any(|v| v.id == d.id && v.key == d.key)
-                },
+                original
+                    .materials
+                    .iter()
+                    .any(|v| v.id == d.id && v.key == d.key)
+                    || ((64..=254).contains(&d.id)
+                        && (original
+                            .materials
+                            .iter()
+                            .any(|v| Some(v.id) == d.simulation_profile && v.id != 0)
+                            || d.simulation_profile == Some(254)
+                                && phase == crate::engine::material::Phase::Plasma)),
                 "material ID/key remapping: {}",
                 d.key
             );
@@ -379,7 +441,7 @@ impl Catalog {
             ensure!(
                 d.editor_color <= 0xffffff
                     && ids.contains(&d.debris)
-                    && (d.debris != 255 || d.id == 255 || d.base == Some(255)),
+                    && (d.debris != 255 || d.id == 255 || d.simulation_profile == Some(255)),
                 "invalid debris or editor color for {}",
                 d.key
             );
@@ -416,7 +478,8 @@ impl Catalog {
             ensure!(d.glow.valid(), "invalid material glow for {}", d.key);
             ensure!(
                 d.liquid.is_none_or(|l| l.valid())
-                    && (matches!(d.base.unwrap_or(d.id), 18 | 19) == d.liquid.is_some()),
+                    && (matches!(d.simulation_profile.unwrap_or(d.id), 18 | 19)
+                        == d.liquid.is_some()),
                 "invalid liquid parameters for {}",
                 d.key
             );
@@ -583,10 +646,14 @@ impl Catalog {
             library_defs,
         )?;
         let mut definitions = [None; 256];
-        let mut bases = [0u8; 256];
+        let mut behaviors = [0u8; 256];
         for (index, d) in m.materials.iter().enumerate() {
             definitions[d.id as usize] = Some(index);
-            bases[d.id as usize] = d.base.unwrap_or(d.id);
+            behaviors[d.id as usize] = d.simulation_profile.unwrap_or(d.id);
+        }
+        if let Some(fire) = m.materials.iter().find(|d| d.key == "fire") {
+            o.fire_glow = fire.glow;
+            o.fire_glow.color = fire.color;
         }
         let mut material_indices = [None; 256];
         for d in &m.materials {
@@ -606,7 +673,7 @@ impl Catalog {
             material_library,
             material_indices,
             definitions,
-            bases,
+            behaviors,
             bodies: o.bodies,
             fire_glow: o.fire_glow,
             tree_passage: o.tree_passage,
@@ -636,18 +703,19 @@ impl Catalog {
     }
     #[inline]
     pub fn plasma_material(&self, id: u8) -> bool {
-        id >= 96 && self.profiles[id as usize].phase == crate::engine::material::Phase::Plasma
+        (id == 22 || id >= 64)
+            && self.profiles[id as usize].phase == crate::engine::material::Phase::Plasma
     }
     pub fn contains(&self, id: u8) -> bool {
         self.definitions[id as usize].is_some()
     }
     #[inline]
     pub fn behavior(&self, id: u8) -> u8 {
-        self.bases[id as usize]
+        self.behaviors[id as usize]
     }
     #[inline]
     pub fn is_water(&self, id: u8) -> bool {
-        id == 255 || self.bases[id as usize] == 255
+        id == 255 || self.behaviors[id as usize] == 255
     }
     pub fn material_library(&self) -> &crate::engine::material_library::MaterialLibrary {
         &self.material_library
@@ -700,14 +768,15 @@ impl Catalog {
     /// Base constants stay compiled; authored IDs address the live GPU uniform table.
     pub fn shader_constants(&self) -> String {
         let count = 22;
+        let compiled = initial();
         let def = |id: u8| {
-            if self.contains(id) {
-                self.definition(id)
+            if compiled.contains(id) {
+                compiled.definition(id)
             } else {
-                self.definition(0)
+                compiled.definition(0)
             }
         };
-        let water_tint = self
+        let water_tint = compiled
             .definition(255)
             .water_color
             .map(|c| c.map(|v| v as f32 / 255.0))
@@ -763,7 +832,7 @@ impl Catalog {
             out.push_str(&format!("{:?},", def(id).cut_texture.cluster_threshold));
         }
         out.push_str(");\n");
-        let g = self.fire_glow;
+        let g = compiled.fire_glow;
         let c = g.gpu();
         out.push_str(&format!(
             "const fire_glow=vec4<f32>({:?},{:?},{:?},{:?});\nconst fire_glow_radius:f32={:?};\n",
@@ -774,15 +843,15 @@ impl Catalog {
             "const catalog_water_tint=vec3<f32>({:?},{:?},{:?});\n",
             water_tint[0], water_tint[1], water_tint[2]
         ));
-        let water_glow = self.definition(255).glow;
+        let water_glow = compiled.definition(255).glow;
         let g = water_glow.gpu();
         out.push_str(&format!("const catalog_water_glow=vec4<f32>({:?},{:?},{:?},{:?});\nconst catalog_water_glow_radius:f32={:?};\n",g[0],g[1],g[2],g[3],water_glow.radius));
         out = out.replace(",22>", &format!(",{count}>"));
         out.push_str(&format!("const catalog_count:u32=256u;\nconst catalog_base:array<u32,{count}> = array<u32,{count}>("));
         for id in 0..count {
-            out.push_str(&format!("{}u,", self.bases[id]));
+            out.push_str(&format!("{}u,", self.behaviors[id]));
         }
-        out.push_str(");\nfn catalog_kind(m:u32)->u32 {if m<22u {return catalog_base[m];}if m<255u {return u32(material_catalog.entries[m].properties.w);}return m;}\nfn catalog_known(m:u32)->bool {return m<22u||(m>=64u&&m<255u&&catalog_kind(m)!=0u); }\n");
+        out.push_str(");\nfn catalog_kind(m:u32)->u32 {if m<22u {return catalog_base[m];}if m<255u {return u32(material_catalog.entries[m].properties.w);}return m;}\nfn catalog_known(m:u32)->bool {return m<=22u||(m>=64u&&m<255u&&catalog_kind(m)!=0u); }\n");
         out.push_str(&format!(
             "const catalog_density:array<f32,{count}> = array<f32,{count}>("
         ));
@@ -792,9 +861,9 @@ impl Catalog {
         out.push_str(");\n");
         out.push_str(&format!(
             "const catalog_water_density:f32={:?};\n",
-            self.definition(255).density.max(0.001)
+            compiled.definition(255).density.max(0.001)
         ));
-        out.push_str("struct LiveMaterial {visual:vec4<f32>,properties:vec4<f32>,glow:vec4<f32>,cut:vec4<f32>,cluster:vec4<f32>};\nstruct LiveCatalog {entries:array<LiveMaterial,256>};\n@group(1) @binding(0) var<uniform> material_catalog:LiveCatalog;\n");
+        out.push_str("struct LiveMaterial {visual:vec4<f32>,properties:vec4<f32>,glow:vec4<f32>,cut:vec4<f32>,cluster:vec4<f32>};\nstruct LiveCatalog {fire:vec4<f32>,water_tint:vec4<f32>,water_glow:vec4<f32>,options:vec4<f32>,entries:array<LiveMaterial,256>};\n@group(1) @binding(0) var<uniform> material_catalog:LiveCatalog;\n");
         for (name, ty, field) in [
             ("visual", "vec4<f32>", "visual"),
             ("shadow", "f32", "properties.x"),
@@ -804,7 +873,7 @@ impl Catalog {
             ("cut_cluster", "f32", "cluster.x"),
             ("density", "f32", "properties.z"),
         ] {
-            out.push_str(&format!("fn catalog_{name}_at(m:u32)->{ty} {{if m<22u {{return catalog_{name}[m];}}return material_catalog.entries[min(m,255u)].{field};}}\n"));
+            out.push_str(&format!("fn catalog_{name}_at(m:u32)->{ty} {{if m<22u && ((u32(material_catalog.options.w)>>m)&1u)==0u {{return catalog_{name}[m];}}return material_catalog.entries[min(m,255u)].{field};}}\n"));
         }
         out
     }
@@ -858,6 +927,11 @@ pub fn get() -> CatalogRead {
 }
 pub fn reload_library(root: &Path) -> Result<()> {
     let next = Catalog::load(&root.join("catalog"))?;
+    validate_update(&next)?;
+    install(next);
+    Ok(())
+}
+pub fn validate_update(next: &Catalog) -> Result<()> {
     let old = get();
     for d in &old.materials {
         ensure!(
@@ -867,30 +941,39 @@ pub fn reload_library(root: &Path) -> Result<()> {
                 && next.behavior(d.id) == old.behavior(d.id),
             "cannot remove or remap a live material"
         );
-        if d.base.is_none() {
-            ensure!(
-                serde_json::to_value(d)? == serde_json::to_value(next.definition(d.id))?,
-                "saving a variant cannot replace its base material"
-            );
-        }
     }
-    install(next);
     Ok(())
 }
 // Small stable classifications are read per terrain pixel. Keep these lookups
 // independent of snapshot leases/refcounts; named properties still use a lease.
 static CLASSIFICATIONS: OnceLock<[AtomicU16; 256]> = OnceLock::new();
+fn classification(c: &Catalog, i: usize) -> u16 {
+    let m = &c.params[i];
+    let supported = c.particle_flutter[i].is_none()
+        && m.acceleration[1] == 0.0
+        && m.terminal_speed[1] == 0.0
+        && c.contains(i as u8)
+        && c.definition(i as u8).glow.intensity == 0.0;
+    u16::from(c.behaviors[i])
+        | ((c.profiles[i].phase as u16) << 8)
+        | (u16::from(supported) << 10)
+        | (u16::from(m.loose && m.slump_depth <= 16) << 11)
+}
 fn classifications() -> &'static [AtomicU16; 256] {
     CLASSIFICATIONS.get_or_init(|| {
         let c = initial();
-        std::array::from_fn(|i| {
-            AtomicU16::new(u16::from(c.bases[i]) | ((c.profiles[i].phase as u16) << 8))
-        })
+        std::array::from_fn(|i| AtomicU16::new(classification(c, i)))
     })
+}
+pub(crate) fn gpu_profile_supported(id: u8) -> bool {
+    classifications()[id as usize].load(Ordering::Relaxed) & 1024 != 0
+}
+pub(crate) fn gpu_cell_supported(id: u8) -> bool {
+    classifications()[id as usize].load(Ordering::Relaxed) & 3072 == 3072
 }
 #[inline]
 pub fn behavior(id: u8) -> u8 {
-    if id < 64 {
+    if id < 22 {
         id
     } else {
         classifications()[id as usize].load(Ordering::Relaxed) as u8
@@ -899,14 +982,14 @@ pub fn behavior(id: u8) -> u8 {
 #[inline]
 pub fn phase(id: u8) -> crate::engine::material::Phase {
     use crate::engine::material::Phase;
-    if id < 64 {
+    if id < 22 {
         return match id {
             0 => Phase::Gas,
             18 | 19 => Phase::Liquid,
             _ => Phase::Solid,
         };
     }
-    match classifications()[id as usize].load(Ordering::Relaxed) >> 8 {
+    match (classifications()[id as usize].load(Ordering::Relaxed) >> 8) & 3 {
         1 => Phase::Liquid,
         2 => Phase::Gas,
         3 => Phase::Plasma,
@@ -915,14 +998,11 @@ pub fn phase(id: u8) -> crate::engine::material::Phase {
 }
 #[inline]
 pub fn plasma_material(id: u8) -> bool {
-    id >= 96 && phase(id) == crate::engine::material::Phase::Plasma
+    (id == 22 || id >= 64) && phase(id) == crate::engine::material::Phase::Plasma
 }
 pub fn install(updated: Catalog) {
     for (i, value) in classifications().iter().enumerate() {
-        value.store(
-            u16::from(updated.bases[i]) | ((updated.profiles[i].phase as u16) << 8),
-            Ordering::Relaxed,
-        );
+        value.store(classification(&updated, i), Ordering::Relaxed);
     }
     *UPDATED.get_or_init(|| RwLock::new(None)).write().unwrap() = Some(Arc::new(updated));
     REVISION.fetch_add(1, Ordering::Release);

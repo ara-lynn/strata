@@ -25,6 +25,8 @@ struct Commands {
     wake_drag: [[f32; 4]; 64],
 }
 pub struct GpuGrains {
+    material_revision: u64,
+    settling_materials: Buffer,
     pub backend: GpuParticles,
     pub cells: GpuCellRelease,
     queue: Queue,
@@ -212,7 +214,7 @@ impl GpuGrains {
         let policies = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("GPU static granular policies"),
             contents: bytemuck::cast_slice(&policies),
-            usage: BufferUsages::STORAGE,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         });
         let claims = device.create_buffer(&BufferDescriptor {
             label: Some("GPU deterministic deposition reservations"),
@@ -429,6 +431,8 @@ impl GpuGrains {
             mapped_at_creation: false,
         });
         Ok(Self {
+            material_revision: strata_native::catalog::revision(),
+            settling_materials: policies,
             backend,
             cells,
             queue: queue.clone(),
@@ -485,6 +489,58 @@ impl GpuGrains {
         sim: &mut Simulation,
         bodies: &[strata_native::physics::BodyInstance],
     ) -> Result<()> {
+        if self.material_revision != strata_native::catalog::revision() {
+            let c = strata_native::catalog::get();
+            self.blast_responses = *c.particle_blast_responses();
+            let motion: [MotionMaterial; 256] = std::array::from_fn(|i| {
+                let m = c.material(i as u8);
+                MotionMaterial {
+                    dynamics: [
+                        0.0,
+                        m.acceleration[0] + m.acceleration[1] * 0.5,
+                        10000.0,
+                        m.terminal_speed[0] + m.terminal_speed[1],
+                    ],
+                    contact: [
+                        c.particle_motion_table()[i].air_drag,
+                        0.0,
+                        m.friction,
+                        self.blast_responses[i],
+                    ],
+                }
+            });
+            self.queue.write_buffer(
+                self.backend.material_buffer(),
+                0,
+                bytemuck::cast_slice(&motion),
+            );
+            let rates = strata_native::particle_rates::ParticleRates::new(1.0 / 60.0);
+            let settling: [SettlingMaterial; 256] = std::array::from_fn(|i| {
+                let m = c.material(i as u8);
+                SettlingMaterial {
+                    retention: rates.floor(i as u8),
+                    depth: u32::from(m.slump_depth),
+                    enabled: u32::from(m.loose && m.slump_depth <= 16),
+                    mass: m.density,
+                }
+            });
+            self.queue
+                .write_buffer(&self.settling_materials, 0, bytemuck::cast_slice(&settling));
+            let cells = std::array::from_fn(|i| {
+                let m = c.material(i as u8);
+                CellPolicy {
+                    enabled: u32::from(
+                        strata_native::gpu_cells::supported(i as u8) && m.slump_depth <= 16,
+                    ),
+                    depth: u32::from(m.slump_depth).min(16),
+                    period: strata_native::gpu_cells::period(i as u8),
+                    diagonal: u32::from(i != 7),
+                }
+            });
+            self.cells.update_policies(&self.queue, &cells)?;
+            self.material_revision = strata_native::catalog::revision();
+        }
+
         sim.gpu_grains.region = Some([
             sim.camera[0],
             sim.camera[1],

@@ -13,7 +13,7 @@ pub fn run() -> Result<()> {
     let id = catalog::get()
         .materials
         .iter()
-        .find(|d| d.base == Some(255))
+        .find(|d| d.simulation_profile == Some(255) && d.id != 255)
         .map(|d| d.id)
         .context("a library water material is required")?;
     let gpu = pollster::block_on(crate::renderer::Renderer::new(None))?;
@@ -167,7 +167,7 @@ fn exercise(id: u8, mut gpu: crate::renderer::Renderer) -> Result<()> {
 
 /// Introduce materials only after the GPU pipelines already exist.
 pub fn hot() -> Result<()> {
-    use strata_native::editor_assets::{MaterialVariant, read_json};
+    use strata_native::editor_assets::MaterialAsset;
     let temp = tempfile::tempdir()?;
     std::fs::create_dir_all(temp.path().join("catalog"))?;
     let game = strata_native::game_data::initial();
@@ -184,27 +184,27 @@ pub fn hot() -> Result<()> {
     let source = before.shader_constants();
     let base = serde_json::to_value(before.definition(255))?;
     let gpu = pollster::block_on(crate::renderer::Renderer::new(None))?;
-    for (name, id, flame, color) in [
-        ("live_water", 255, false, [180, 30, 210]),
-        ("live_fire_blue", 8, true, [30, 100, 255]),
-        ("live_fire_green", 8, true, [30, 240, 60]),
+    let mut created_water = 0;
+    for (name, source, color) in [
+        ("live_water", 255, [180, 30, 210]),
+        ("live_fire_blue", 22, [30, 100, 255]),
+        ("live_fire_green", 22, [30, 240, 60]),
     ] {
-        let mut definition = before.definition(id).clone();
-        definition.name = name.into();
-        definition.color = color;
-        definition.glow.intensity = 1.5;
-        definition.glow.color = color;
-        MaterialVariant {
-            version: 1,
-            id: name.into(),
-            runtime_id: None,
-            flame,
-            definition,
+        let mut material = MaterialAsset::from_definition(before.definition(source))
+            .duplicate(Some(temp.path()))?;
+        material.id = name.into();
+        material.definition.key = name.into();
+        material.definition.name = name.into();
+        material.definition.color = color;
+        material.definition.glow.intensity = 1.5;
+        material.definition.glow.color = color;
+        if source == 255 {
+            material.definition.water_color = Some(color);
+            created_water = material.definition.id;
         }
-        .save(temp.path())?;
+        material.save(temp.path())?;
     }
-    let water: MaterialVariant = read_json(&temp.path().join("library/materials/live_water.json"))?;
-    let id = water.runtime_id.unwrap();
+    let id = created_water;
     ensure!(!before.contains(id), "material existed before its save");
     catalog::reload_library(temp.path())?;
     ensure!(
@@ -218,6 +218,132 @@ pub fn hot() -> Result<()> {
     exercise(id, gpu)?;
     println!(
         "HOT MATERIAL GPU PASS: new water/fire IDs introduced after pipeline creation · no renderer restart · original water unchanged"
+    );
+    Ok(())
+}
+
+/// Edit original slots after pipeline creation; the user's GamePack stays untouched.
+pub fn existing() -> Result<()> {
+    use strata_native::editor_assets::MaterialAsset;
+    let temp = tempfile::tempdir()?;
+    std::fs::create_dir_all(temp.path().join("catalog"))?;
+    let game = strata_native::game_data::initial();
+    std::fs::write(temp.path().join("catalog/materials.json"), &game.materials)?;
+    std::fs::write(temp.path().join("catalog/objects.json"), &game.objects)?;
+    if let Some(root) = &game.root {
+        for path in strata_native::editor_assets::files(root, "materials") {
+            let target = temp.path().join("library/materials");
+            std::fs::create_dir_all(&target)?;
+            std::fs::copy(&path, target.join(path.file_name().unwrap()))?;
+        }
+    }
+    let original = catalog::get();
+    let source = original.shader_constants();
+    let mut sim = Simulation::new(137);
+    sim.world.chunks.clear();
+    sim.world.water_thermal.clear();
+    sim.world.water_momentum.clear();
+    sim.physics = Physics::new(185.0, 100.0);
+    sim.teleport(185.0, 100.0);
+    sim.camera = [0.0; 2];
+    sim.free_camera = true;
+    sim.night = true;
+    sim.weather.enabled = false;
+    for cy in 0..3 {
+        for cx in 0..4 {
+            let mut c = sim.world.terrain.generate(cx, cy);
+            c.cells.fill(0);
+            c.water.fill(0.0);
+            c.background.fill(6);
+            c.anchors.fill(0);
+            sim.world.chunks.insert((cx, cy), c);
+        }
+    }
+    for x in 40..=140 {
+        sim.world.set(x, 220, 2);
+    }
+    for y in 170..220 {
+        sim.world.set(40, y, 2);
+        sim.world.set(140, y, 2);
+    }
+    for y in 170..210 {
+        for x in 230..300 {
+            sim.world.set(x, y, 2);
+        }
+    }
+    let mut editor = Editor::default();
+    editor.tool = MapTool::Rectangle;
+    editor.material = 255;
+    editor.begin(&mut sim, [41.0, 180.0]);
+    editor.drag(&mut sim, [139.0, 219.0]);
+    editor.end(&mut sim);
+    let mut gpu = pollster::block_on(crate::renderer::Renderer::new(None))?;
+    let before = crate::capture::read_frame(&mut gpu, &mut sim, [185.0, 150.0])?;
+    let mut water = MaterialAsset::from_definition(original.definition(255));
+    water.definition.color = [180, 30, 210];
+    water.definition.density = 80.0;
+    water.definition.glow.intensity = 1.8;
+    water.definition.glow.color = [180, 30, 210];
+    water.save_live(temp.path())?;
+    let mut stone = MaterialAsset::from_definition(original.definition(2));
+    stone.definition.color = [30, 100, 230];
+    stone.definition.glow.intensity = 1.4;
+    stone.definition.glow.color = [30, 100, 230];
+    stone.save_live(temp.path())?;
+    for c in sim.world.chunks.values_mut() {
+        c.dirty = true;
+    }
+    let after = crate::capture::read_frame(&mut gpu, &mut sim, [185.0, 150.0])?;
+    let rgb = |frame: &[u8], x: usize, y: usize| {
+        let i = ((y * 2) * 800 + x * 2) * 3;
+        [frame[i], frame[i + 1], frame[i + 2]]
+    };
+    ensure!(
+        rgb(&after, 90, 200)[0] > rgb(&before, 90, 200)[0],
+        "ordinary water edit did not update GPU tint/glow"
+    );
+    ensure!(
+        rgb(&after, 260, 190)[2] > rgb(&before, 260, 190)[2],
+        "existing stone edit did not update GPU tint/glow"
+    );
+    ensure!(
+        catalog::get().shader_constants() == source,
+        "editing original slots changed compiled shader source"
+    );
+    water.definition = original.definition(255).clone();
+    stone.definition = original.definition(2).clone();
+    water.save_live(temp.path())?;
+    stone.save_live(temp.path())?;
+    for c in sim.world.chunks.values_mut() {
+        c.dirty = true;
+    }
+    let restored = crate::capture::read_frame(&mut gpu, &mut sim, [185.0, 150.0])?;
+    ensure!(
+        rgb(&restored, 90, 200) == rgb(&before, 90, 200),
+        "water did not revert to its original appearance"
+    );
+    ensure!(
+        rgb(&restored, 260, 190) == rgb(&before, 260, 190),
+        "stone did not revert to its static appearance"
+    );
+    let mut fire = MaterialAsset::from_definition(original.definition(22));
+    fire.definition.color = [20, 240, 40];
+    fire.definition.glow = original.fire_glow;
+    fire.definition.glow.intensity = 1.8;
+    fire.save_live(temp.path())?;
+    sim.tick += 1;
+    sim.fire.sources.push(strata_native::fire::FireSource {
+        position: [320.5, 110.5, 12.0, 1.4],
+        flow: [0.0, -30.0, 0.0, 0.0],
+    });
+    let flame = crate::capture::read_frame(&mut gpu, &mut sim, [185.0, 150.0])?;
+    let color = rgb(&flame, 320, 110);
+    ensure!(
+        color[1] > color[0],
+        "editing original fire did not update GPU colour"
+    );
+    println!(
+        "EXISTING MATERIAL GPU PASS: original water/stone/fire update and revert without renderer restart · stable IDs · original shader source retained"
     );
     Ok(())
 }

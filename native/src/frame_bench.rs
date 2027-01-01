@@ -43,6 +43,24 @@ pub fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("an external game pack is required"))?;
         strata_native::catalog::reload_library(root)?;
     }
+    if std::env::args().any(|a| a == "--edit-catalogue") {
+        let root = strata_native::game_data::initial()
+            .root
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("external game pack required"))?;
+        let mut file: strata_native::catalog::MaterialFile =
+            strata_native::editor_assets::read_json(&root.join("catalog/materials.json"))?;
+        if let Some(stone) = file.materials.iter_mut().find(|d| d.id == 2) {
+            stone.color[0] = stone.color[0].saturating_add(1);
+        }
+        strata_native::editor_assets::merge_material_library(root, &mut file)?;
+        let next = strata_native::catalog::Catalog::parse(
+            &serde_json::to_string(&file)?,
+            &strata_native::game_data::initial().objects,
+        )?;
+        strata_native::catalog::validate_update(&next)?;
+        strata_native::catalog::install(next);
+    }
     let _content_watcher = strata_native::content_reload::Watcher::start();
     let profile = std::env::args().any(|a| a == "--profile-frames");
     let mut gpu = pollster::block_on(Renderer::new(None))?;

@@ -58,7 +58,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 0
     },
     {
       "id": 1,
@@ -126,7 +127,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 1
     },
     {
       "id": 2,
@@ -194,7 +196,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 2
     },
     {
       "id": 3,
@@ -257,7 +260,8 @@
       "particle_blast_response": 1.0,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 3
     },
     {
       "id": 4,
@@ -320,7 +324,8 @@
       "particle_blast_response": 0.4,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 4
     },
     {
       "id": 5,
@@ -383,7 +388,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 5
     },
     {
       "id": 6,
@@ -453,7 +459,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 6
     },
     {
       "id": 7,
@@ -516,7 +523,8 @@
       "particle_blast_response": 0.5,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 7
     },
     {
       "id": 8,
@@ -579,7 +587,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 8
     },
     {
       "id": 9,
@@ -642,7 +651,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 9
     },
     {
       "id": 10,
@@ -705,7 +715,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 10
     },
     {
       "id": 11,
@@ -768,7 +779,8 @@
       "particle_blast_response": 1.6666666,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 11
     },
     {
       "id": 12,
@@ -831,7 +843,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 12
     },
     {
       "id": 13,
@@ -895,7 +908,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 13
     },
     {
       "id": 14,
@@ -973,7 +987,8 @@
           },
           "vertical_acceleration": 24.0
         }
-      }
+      },
+      "simulation_profile": 14
     },
     {
       "id": 15,
@@ -1036,7 +1051,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 15
     },
     {
       "id": 16,
@@ -1095,7 +1111,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 16
     },
     {
       "id": 17,
@@ -1158,7 +1175,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 17
     },
     {
       "id": 18,
@@ -1230,7 +1248,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 18
     },
     {
       "id": 19,
@@ -1296,7 +1315,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 19
     },
     {
       "id": 20,
@@ -1359,7 +1379,8 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 20
     },
     {
       "id": 21,
@@ -1422,16 +1443,17 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 21
     },
     {
       "id": 255,
       "key": "water",
       "name": "Вода",
       "color": [
-        133,
-        106,
-        68
+        31,
+        107,
+        145
       ],
       "editor_color": 5152715,
       "density": 45,
@@ -1481,7 +1503,89 @@
       "particle_blast_response": 0.6666667,
       "particle_flutter": {
         "model": "disabled"
-      }
+      },
+      "simulation_profile": 255,
+      "water_color": [
+        31,
+        107,
+        145
+      ]
+    },
+    {
+      "id": 22,
+      "key": "fire",
+      "name": "Огонь",
+      "color": [
+        255,
+        255,
+        255
+      ],
+      "editor_color": 9463109,
+      "density": 0.05,
+      "cohesive": false,
+      "debris": 0,
+      "loose": false,
+      "slump_depth": 2,
+      "blast_resistance": 0.02,
+      "foot_scatter": 0.55,
+      "acceleration": [
+        0.0,
+        0.0
+      ],
+      "terminal_speed": [
+        240.0,
+        0.0
+      ],
+      "absorption": 0.0,
+      "shadow_opacity": 0.0,
+      "burn_seconds": 4.0,
+      "sun_opacity": 0.0,
+      "glow": {
+        "intensity": 1.6,
+        "color": [
+          255,
+          255,
+          255
+        ],
+        "radius": 12
+      },
+      "spark_contact": {
+        "restitution": 0.32,
+        "tangent_retention": 0.72
+      },
+      "blast_residue": {
+        "numerator": 2,
+        "denominator": 3
+      },
+      "phase": "plasma",
+      "field_response": {
+        "magnetic": 0.0
+      },
+      "flow_response": {
+        "linear_drag": 12
+      },
+      "substance": "fire",
+      "particle_motion": {
+        "air_drag": 0.6,
+        "floor_drag": 12.0
+      },
+      "particle_blast_response": 0.6666667,
+      "particle_flutter": {
+        "model": "disabled"
+      },
+      "simulation_profile": 254,
+      "plasma_palette": [
+        [
+          255,
+          41,
+          4
+        ],
+        [
+          255,
+          235,
+          140
+        ]
+      ]
     }
   ],
   "editor_palette": [
@@ -1502,7 +1606,8 @@
     19,
     20,
     21,
-    0
+    0,
+    22
   ],
   "substances": [
     {
@@ -1648,6 +1753,15 @@
         {
           "phase": "solid",
           "material": "reserved"
+        }
+      ]
+    },
+    {
+      "id": "fire",
+      "phases": [
+        {
+          "phase": "plasma",
+          "material": "fire"
         }
       ]
     }

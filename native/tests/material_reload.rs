@@ -1,6 +1,6 @@
 use strata_native::{
     catalog,
-    editor_assets::{MaterialVariant, read_json},
+    editor_assets::{MaterialAsset, read_json},
 };
 #[test]
 fn saved_variant_activates_without_restart_and_keeps_old_leases_and_base_water() {
@@ -20,20 +20,18 @@ fn saved_variant_activates_without_restart_and_keeps_old_leases_and_base_water()
     let before = catalog::get();
     let shader = before.shader_constants();
     let water = serde_json::to_value(before.definition(255)).unwrap();
-    let mut variant = MaterialVariant {
-        version: 1,
-        id: "hot_water".into(),
-        runtime_id: None,
-        flame: false,
-        definition: before.definition(255).clone(),
-    };
+    let mut variant = MaterialAsset::from_definition(before.definition(255))
+        .duplicate(Some(temp.path()))
+        .unwrap();
+    variant.id = "hot_water".into();
+    variant.definition.key = "hot_water".into();
     variant.definition.name = "Новая вода".into();
     variant.definition.color = [100, 30, 210];
     variant.definition.density = 72.0;
     variant.save(temp.path()).unwrap();
     let path = temp.path().join("library/materials/hot_water.json");
     variant = read_json(&path).unwrap();
-    let id = variant.runtime_id.unwrap();
+    let id = variant.definition.id;
     assert!(!before.contains(id));
     catalog::reload_library(temp.path()).unwrap();
     let after = catalog::get();

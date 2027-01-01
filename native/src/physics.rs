@@ -280,6 +280,90 @@ struct FragmentMotion {
     old_com: Vector,
 }
 impl Physics {
+    /// Explicit catalogue revision: retain geometry/poses and refresh affected
+    /// active bodies only. Unchanged material/colour edits do no physical work.
+    pub fn refresh_material_properties(&mut self, previous: &crate::catalog::Catalog) {
+        let catalog = crate::catalog::get();
+        let changed: [bool; 256] = std::array::from_fn(|i| {
+            let a = previous.material(i as u8);
+            let b = catalog.material(i as u8);
+            a.density != b.density
+                || a.friction != b.friction
+                || previous.material_profile(i as u8) != catalog.material_profile(i as u8)
+        });
+        if !changed.iter().any(|v| *v) {
+            return;
+        }
+        for p in &mut self.props {
+            let fallback = catalog.body(p.kind).material.unwrap_or(2);
+            let affected = p.raster.as_ref().map_or(changed[fallback as usize], |r| {
+                r.cells.iter().any(|m| changed[*m as usize])
+            });
+            if !affected {
+                continue;
+            }
+            p.field_composition = Default::default();
+            if let Some(r) = &p.raster {
+                for &m in &r.cells {
+                    if m != 0 {
+                        p.field_composition.add_profile(
+                            f64::from(catalog.material(m).density),
+                            catalog.material_profile(m),
+                        );
+                    }
+                }
+                if let Some(rig) = &mut p.skeleton {
+                    rig.bind(r);
+                }
+            } else {
+                p.field_composition.add_profile(
+                    f64::from(p.size[0] * p.size[1] * catalog.material(fallback).density),
+                    catalog.material_profile(fallback),
+                );
+            }
+            p.last_field_revision = u64::MAX;
+            for &handle in self.scene.bodies[p.handle].colliders() {
+                let collider = &mut self.scene.colliders[handle];
+                let mat = p.raster.as_ref().map_or(fallback, |r| {
+                    let at = collider
+                        .position_wrt_parent()
+                        .map(|p| p.translation)
+                        .unwrap_or_default();
+                    let x = (at.x * PX + r.width as f32 * 0.5)
+                        .floor()
+                        .clamp(0.0, r.width as f32 - 1.0) as usize;
+                    let y = (at.y * PX + r.height as f32 * 0.5)
+                        .floor()
+                        .clamp(0.0, r.height as f32 - 1.0) as usize;
+                    let m = r.cells[y * r.width + x];
+                    if m != 0 {
+                        m
+                    } else {
+                        r.cells
+                            .iter()
+                            .copied()
+                            .find(|m| *m != 0)
+                            .unwrap_or(fallback)
+                    }
+                });
+                if changed[mat as usize] {
+                    let old = previous.material(mat).density;
+                    let new = catalog.material(mat);
+                    let density = if old > 0.0 {
+                        collider.density() * new.density / old
+                    } else {
+                        new.density
+                    };
+                    collider.set_density(density);
+                    collider.set_friction(new.friction);
+                }
+            }
+            let body = &mut self.scene.bodies[p.handle];
+            body.recompute_mass_properties_from_colliders(&self.scene.colliders);
+            body.wake_up(true);
+        }
+    }
+
     fn surface_friction(&self, world: &World, feet: [f32; 2]) -> f32 {
         let mut result = 0.85f32;
         for dx in [-3.0, 0.0, 3.0] {
@@ -3260,6 +3344,10 @@ impl Physics {
                 }
             }
         }
+        // Preserve the legacy force calibration (rho30 for catalogue density45)
+        // while allowing the current water definition to change its density.
+        let fluid_density =
+            WATER_DENSITY * crate::catalog::get().material(255).density.max(0.001) / 45.0;
         for p in &mut self.props {
             let b = &mut self.scene.bodies[p.handle];
             let t = b.translation() * PX;
@@ -3313,7 +3401,7 @@ impl Physics {
                 }
                 let fraction = (area / total.max(0.0001)).clamp(0.0, 1.0);
                 p.fluid_fraction = fraction;
-                let stiffness = WATER_DENSITY * GRAVITY * waterline;
+                let stiffness = fluid_density * GRAVITY * waterline;
                 let rate = if partial {
                     (2.8 * (stiffness / mass.max(0.001)).sqrt()).clamp(8.0, 40.0)
                 } else {
@@ -3337,13 +3425,13 @@ impl Physics {
                 }
                 b.set_angvel(b.angvel() * (-24.0 * fraction.sqrt() * dt).exp(), false);
                 let moment = sample.moment - sample.area * (b.center_of_mass().x * PX - t.x);
-                let torque = -moment / (PX * PX * PX) * WATER_DENSITY * GRAVITY;
+                let torque = -moment / (PX * PX * PX) * fluid_density * GRAVITY;
                 let load_changed = p.fluid_load.observe(
-                    [area * WATER_DENSITY, torque],
+                    [area * fluid_density, torque],
                     [mass * 0.08, mass * GRAVITY * (hx / PX) * 0.02],
                 );
                 let wake = b.is_sleeping() && load_changed;
-                b.add_force(Vector::new(0.0, -area * WATER_DENSITY * GRAVITY), wake);
+                b.add_force(Vector::new(0.0, -area * fluid_density * GRAVITY), wake);
                 b.add_torque(torque, wake);
             } else {
                 let removed = p.fluid_load.observe(

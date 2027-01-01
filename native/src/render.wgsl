@@ -570,7 +570,7 @@ fn cut_stone_albedo(mat:u32,ip:vec2<i32>,profile:vec4<f32>)->vec3<f32> {
         }
         color*=illumination;
         if data.r==21u {color=snow_color(world,illumination);}
-        if catalog_known(data.r)&&data.r>=96u {let g=catalog_glow_at(data.r);emission+=g.rgb;emit_radius=max(emit_radius,g.w);}
+        if catalog_known(data.r) {let g=catalog_glow_at(data.r);emission+=g.rgb;emit_radius=max(emit_radius,g.w);}
     }
     for(var n=0u;n<u32(p.aim.w);n++){let h=houses[n];let q=ip-vec2<i32>(h.position.xy);if all(q>=vec2<i32>(0))&&all(q<vec2<i32>(h.position.zw)){let data=textureLoad(buildings,q,i32(n),0);if data.r!=0u{color=construction_color(data.r,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}if data.a!=0u{color=construction_color(8u,ip,false)*lamp(world,false);emission=vec3<f32>(0);blocked=true;}}}
     if data.r==0u&&depth>0.5&&p.actor.z>= -1.5 {
@@ -622,7 +622,7 @@ if !tile_reference{break;}}}
         let illumination=lamp(world,false);
         let chunk=ip/128;let slot=(chunk.y%8)*8+chunk.x%8;let local=ip%128;
         let kind=water[6291456u+u32(slot*16384+local.y*128+local.x)]>>24u;
-        var tint=catalog_water_tint;var radiance=display_to_linear(catalog_water_glow.rgb)*catalog_water_glow.w;var radius=catalog_water_glow_radius;
+        var tint=material_catalog.water_tint.rgb;var radiance=display_to_linear(material_catalog.water_glow.rgb)*material_catalog.water_glow.w;var radius=material_catalog.options.y;
         if kind>=64u&&kind<catalog_count {tint=catalog_visual_at(kind).rgb/255.0;let g=catalog_glow_at(kind);radiance=g.rgb;radius=g.w;}
         color=mix(color,tint*illumination,smoothstep(0.025,0.75,amount)*0.72);
         if any(radiance>vec3<f32>(0)){emission+=radiance*clamp(amount,0.0,1.0);emit_radius=max(emit_radius,radius);}
@@ -717,11 +717,19 @@ if !tile_reference{break;}}}
         let heat=max(0.0,gas.y);let flame=smoothstep(0.045,0.5,heat);let grey=select(vec3<f32>(0.13,0.14,0.15),vec3<f32>(0.68,0.73,0.76),gas.y< -0.01);
         color=mix(color,grey*clamp(lamp(world,true),vec3<f32>(0.22),vec3<f32>(1.8)),clamp(gas.x*(1.0-flame)*0.62,0.0,0.8));
         let fire_gradient=smoothstep(0.25,1.0,heat);
-        var firecolor=select(mix(vec3<f32>(1.0,0.16,0.015),vec3<f32>(1.0,0.92,0.55),fire_gradient),mix(fire_glow.rgb*0.35,mix(fire_glow.rgb,vec3<f32>(1),0.5),fire_gradient),any(abs(fire_glow.rgb-vec3<f32>(1))>vec3<f32>(0.001)));
-        let kind=gas_kind(ip);var radiance=display_to_linear(firecolor*fire_glow.rgb)*fire_glow.w;var radius=fire_glow_radius;
+        var firecolor=select(mix(vec3<f32>(1.0,0.16,0.015),vec3<f32>(1.0,0.92,0.55),fire_gradient),mix(material_catalog.fire.rgb*0.35,mix(material_catalog.fire.rgb,vec3<f32>(1),0.5),fire_gradient),any(abs(material_catalog.fire.rgb-vec3<f32>(1))>vec3<f32>(0.001)));
+        let raw_kind=gas_kind(ip);let kind=select(raw_kind,22u,raw_kind==0u);var radiance=display_to_linear(firecolor*material_catalog.fire.rgb)*material_catalog.fire.w;var radius=material_catalog.options.x;
         if catalog_known(kind)&&catalog_kind(kind)==254u {
             let tint=palette(kind);firecolor=mix(tint*0.35,mix(tint,vec3<f32>(1),0.4),fire_gradient);
             let g=catalog_glow_at(kind);radiance=g.rgb*mix(0.35,1.0,fire_gradient);radius=g.w;
+            let plasma=material_catalog.entries[kind].cluster;
+            if plasma.w>0.5 {
+                let lo=u32(plasma.y);let hi=u32(plasma.z);
+                let a=vec3<f32>(f32((lo>>16u)&255u),f32((lo>>8u)&255u),f32(lo&255u))/255.0;
+                let b=vec3<f32>(f32((hi>>16u)&255u),f32((hi>>8u)&255u),f32(hi&255u))/255.0;
+                firecolor=mix(a,b,fire_gradient)*tint;
+                radiance=display_to_linear(firecolor)*g.rgb;
+            }
         }
         let visible_flame=flame*min(1.0,gas.x*1.8);
         color=mix(color,firecolor,visible_flame);
@@ -816,7 +824,7 @@ struct ParticleOut { @builtin(position) pos:vec4<f32>, @location(0) color:vec3<f
     if material==64u {leaf=20u;color=vec3<f32>(1,0.86,0.58)*max(vec3<f32>(0.35),lamp(world,false));}
     var glow=vec4<f32>(0,0,0,-1);
     if catalog_known(material)&&catalog_kind(material)!=255u {let g=catalog_glow_at(material);let heat=select(1.0,pow(clamp(grains[ii].data.w,0.0,1.0),2.0),material==17u);glow=vec4<f32>(g.rgb*heat,g.w);if !any(glow.rgb>vec3<f32>(0)){glow.a=-1.0;}}
-    if material==49u {glow=vec4<f32>(display_to_linear(color*fire_glow.rgb)*fire_glow.w*clamp(grains[ii].data.w*3.0,0.0,1.0),fire_glow_radius);}
+    if material==49u {glow=vec4<f32>(display_to_linear(color*material_catalog.fire.rgb)*material_catalog.fire.w*clamp(grains[ii].data.w*3.0,0.0,1.0),material_catalog.options.x);}
     if material==54u && grains[ii].motion.w>0.0 && any(catalog_glow_at(18u).rgb>vec3<f32>(0)) {glow=vec4<f32>(catalog_glow_at(18u).rgb*4.0*grains[ii].motion.w*smoothstep(0.0,0.2,grains[ii].data.w),min(6.0,catalog_glow_at(18u).w));}
     if is_insect&&grains[ii].motion.z>0.0 {
         let rgb=u32(grains[ii].data.w);let tint=vec3<f32>(f32(rgb>>16u),f32((rgb>>8u)&255u),f32(rgb&255u))/255.0;
