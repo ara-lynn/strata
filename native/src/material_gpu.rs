@@ -54,9 +54,9 @@ impl GpuCatalog {
     fn data() -> Vec<f32> {
         let catalog = strata_native::catalog::get();
         let initial = strata_native::catalog::initial();
-        let row = |catalog: &strata_native::catalog::Catalog, id: u8| -> [f32; 20] {
+        let row = |catalog: &strata_native::catalog::Catalog, id: u8| -> [f32; 28] {
             if !catalog.contains(id) {
-                return [0.0; 20];
+                return [0.0; 28];
             }
             let d = catalog.definition(id);
             let g = d.glow.radiance();
@@ -66,9 +66,19 @@ impl GpuCatalog {
             let mut plasma = d
                 .plasma_palette
                 .map_or([0.0; 3], |p| [pack(p[0]), pack(p[1]), 1.0]);
-            if let Some(s) = d.stone_structure {
-                plasma = [s.scale as f32, s.edge_width as f32, s.joint_width];
+            if let Some(s) = d.stone_structure.filter(|s| s.enabled) {
+                plasma = [s.size(), s.edge_width as f32, s.joint_width];
             }
+            let pattern = d.stone_structure.filter(|s| s.enabled).map(|s| s.compile());
+            let matrix = pattern.map_or([0; 4], |s| s.transform.matrix);
+            let shape = pattern.map_or([0.0; 4], |s| {
+                [
+                    s.profile.rounding,
+                    s.contrast as f32,
+                    s.profile.vein_depth,
+                    s.profile.seed as f32,
+                ]
+            });
             [
                 d.color[0] as f32,
                 d.color[1] as f32,
@@ -90,6 +100,14 @@ impl GpuCatalog {
                 plasma[0],
                 plasma[1],
                 plasma[2],
+                matrix[0] as f32,
+                matrix[1] as f32,
+                matrix[2] as f32,
+                matrix[3] as f32,
+                shape[0],
+                shape[1],
+                shape[2],
+                shape[3],
             ]
         };
         let mut mask = 0u32;
@@ -103,7 +121,7 @@ impl GpuCatalog {
             .water_color
             .map(|c| c.map(|v| v as f32 / 255.0))
             .unwrap_or([0.12, 0.42, 0.57]);
-        let mut data = Vec::with_capacity(16 + 256 * 20);
+        let mut data = Vec::with_capacity(16 + 256 * 28);
         data.extend_from_slice(&catalog.fire_glow.gpu());
         data.extend_from_slice(&[tint[0], tint[1], tint[2], 0.0]);
         data.extend_from_slice(&water.glow.gpu());

@@ -79,7 +79,8 @@ pub struct Studio {
     pub material_dirty: bool,
     texture: Option<egui::TextureHandle>,
     texture_dirty: bool,
-    material_texture: Option<([u8; 3], egui::TextureHandle)>,
+    material_texture: Option<(crate::material_pattern_preview::Key, egui::TextureHandle)>,
+    material_preview_worker: Option<crate::material_pattern_preview::Preview>,
     undo: Vec<ObjectAsset>,
     redo: Vec<ObjectAsset>,
     stroke: bool,
@@ -168,6 +169,7 @@ impl Studio {
             texture: None,
             texture_dirty: true,
             material_texture: None,
+            material_preview_worker: None,
             undo: Vec::new(),
             redo: Vec::new(),
             stroke: false,
@@ -1612,6 +1614,36 @@ impl Studio {
                 m.definition.editor_color = (u32::from(m.definition.color[0]) << 16)
                     | (u32::from(m.definition.color[1]) << 8)
                     | u32::from(m.definition.color[2]);
+                if m.definition.phase == Some(strata_native::engine::material::Phase::Solid) {
+                    ui.separator();
+                    egui::CollapsingHeader::new("Каменный паттерн · Cellular / Voronoi").default_open(true).show(ui, |ui| {
+                        let mut enabled=m.definition.stone_structure.is_some_and(|p|p.enabled);
+                        if ui.checkbox(&mut enabled,"Использовать паттерн").changed() {
+                            m.definition.stone_structure.get_or_insert_with(Default::default).enabled=enabled;
+                            changed=true;
+                        }
+                        if let Some(p)=&mut m.definition.stone_structure {
+                            ui.add_enabled_ui(p.enabled,|ui| {
+                                let mut size=p.size();
+                                let max_size=(2.0/p.width.max(p.height)).min(2.0);
+                                if ui.add(egui::Slider::new(&mut size,0.1..=max_size).text("Размер камней")).changed(){p.size=Some(size);changed=true;}
+                                let max_axis=(2.0/size).min(4.0);
+                                changed|=ui.add(egui::Slider::new(&mut p.width,0.1..=max_axis).text("Ширина рисунка ×")).changed();
+                                changed|=ui.add(egui::Slider::new(&mut p.height,0.1..=max_axis).text("Высота рисунка ×")).changed();
+                                changed|=ui.add(egui::Slider::new(&mut p.rotation,-180.0..=180.0).text("Вращение °")).changed();
+                                changed|=ui.add(egui::Slider::new(&mut p.rounding,0.0..=1.0).text("Скругление кромок")).changed();
+                                changed|=ui.add(egui::Slider::new(&mut p.joint_width,0.25..=4.0).text("Ширина прожилок")).changed();
+                                changed|=ui.add(egui::Slider::new(&mut p.vein_contrast,0.0..=1.0).text("Контраст прожилок")).changed();
+                                changed|=ui.add(egui::Slider::new(&mut p.vein_depth,0.0..=2.0).text("Глубина прожилок")).changed();
+                                changed|=ui.add(egui::Slider::new(&mut p.edge_width,8..=48).text("Зона паттерна")).changed();
+                                changed|=ui.add(egui::Slider::new(&mut p.joint_strength,0.1..=1.0).text("Прочность швов")).changed();
+                                ui.horizontal(|ui|{ui.label("Вариант / seed");changed|=ui.add(egui::DragValue::new(&mut p.seed).range(0..=65535)).changed();});
+                                if ui.button("Сбросить настройки паттерна").clicked(){*p=Default::default();changed=true;}
+                            });
+                        }
+                        ui.small("Прожилки — швы между камнями. Вращение и размер также меняют линии откалывания. Скругление меняет вид кромок.");
+                    });
+                }
                 if !(m.definition.phase == Some(strata_native::engine::material::Phase::Plasma)) {
                     changed |= ui
                         .add(
@@ -1938,31 +1970,35 @@ impl Studio {
         }
         self.touch();
     }
+    pub(super) fn material_preview_ready(&self) -> bool {
+        let key = crate::material_pattern_preview::Key {
+            color: self.material.definition.color,
+            pattern: self.material.definition.stone_structure,
+        };
+        self.material_texture
+            .as_ref()
+            .is_some_and(|(ready, _)| *ready == key)
+    }
     fn material_preview(&mut self, ui: &mut Ui) {
         ui.heading("Предпросмотр материала");
+        ui.small("Образец с контрольным освещением");
         ui.label(&self.material.definition.name);
-        let color = self.material.definition.color;
-        if self
-            .material_texture
-            .as_ref()
-            .is_none_or(|(c, _)| *c != color)
+        let key = crate::material_pattern_preview::Key {
+            color: self.material.definition.color,
+            pattern: self.material.definition.stone_structure,
+        };
+        if let Some(colors) = self
+            .material_preview_worker
+            .get_or_insert_with(Default::default)
+            .poll(key)
         {
-            let colors = (0..80)
-                .flat_map(|y| {
-                    (0..120).map(move |x| {
-                        let noise = ((x * 37 + y * 53 + x * y * 11) % 17) as i16 - 8;
-                        let c = color.map(|b| (i16::from(b) + noise).clamp(0, 255) as u8);
-                        Color32::from_rgb(c[0], c[1], c[2])
-                    })
-                })
-                .collect();
             let image = egui::ColorImage::new([120, 80], colors);
-            if let Some((key, t)) = &mut self.material_texture {
+            if let Some((stored, t)) = &mut self.material_texture {
                 t.set(image, egui::TextureOptions::NEAREST);
-                *key = color;
+                *stored = key;
             } else {
                 self.material_texture = Some((
-                    color,
+                    key,
                     self.context.load_texture(
                         "material_preview",
                         image,
@@ -1970,6 +2006,15 @@ impl Studio {
                     ),
                 ));
             }
+        }
+        if self
+            .material_texture
+            .as_ref()
+            .is_none_or(|(stored, _)| *stored != key)
+        {
+            self.context
+                .request_repaint_after(std::time::Duration::from_millis(16));
+            ui.small("Обновление образца…");
         }
         let width = ui.available_width().min(480.0);
         let (rect, _) =

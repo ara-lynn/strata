@@ -63,6 +63,7 @@ mod light_pass_checks;
 mod macos_quit;
 mod material_gpu;
 mod material_model_checks;
+mod material_pattern_preview;
 mod motion_checks;
 mod outcrop_checks;
 mod reactive_checks;

@@ -226,7 +226,7 @@ impl GpuSurface {
             has_stone_materials: strata_native::catalog::get()
                 .materials
                 .iter()
-                .any(|m| m.stone_structure.is_some()),
+                .any(|m| m.stone_structure.is_some_and(|p| p.enabled)),
             skin_builds: 0,
             rear,
             rear_pending: true,
@@ -279,7 +279,7 @@ impl GpuSurface {
             self.has_stone_materials = strata_native::catalog::get()
                 .materials
                 .iter()
-                .any(|m| m.stone_structure.is_some());
+                .any(|m| m.stone_structure.is_some_and(|p| p.enabled));
             self.key = None;
         }
         let environment_changed = self.environment.prepare(sim, editing);

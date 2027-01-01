@@ -2440,8 +2440,7 @@ impl Physics {
                     && p.fracture_cooldown <= 0.0
                     && p.raster.as_ref().is_some_and(|r| {
                         r.cells.iter().any(|m| {
-                            matches!(m, 1 | 2 | 6 | 10)
-                                || materials[*m as usize].stone_structure.is_some()
+                            matches!(m, 1 | 2 | 6 | 10) || materials[*m as usize].structured_stone
                         })
                     })
             })
@@ -2463,7 +2462,7 @@ impl Physics {
                     .cells
                     .iter()
                     .filter(|m| **m != 0)
-                    .all(|m| materials[*m as usize].stone_structure.is_some());
+                    .all(|m| materials[*m as usize].structured_stone);
             let pieces = if raster.count() > 32 && !patterned {
                 raster.split()
             } else {

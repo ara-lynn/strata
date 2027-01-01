@@ -459,7 +459,7 @@ impl Simulation {
             && self
                 .world
                 .get(hit[0].floor() as i32, hit[1].floor() as i32)
-                .is_some_and(|m| crate::catalog::get().material(m).stone_structure.is_some())
+                .is_some_and(|m| crate::catalog::get().material(m).structured_stone)
         {
             self.chip_stones(hit, 5.0, true);
             self.release_detached();
@@ -478,10 +478,7 @@ impl Simulation {
                 let Some(mat) = self.world.get(x, y) else {
                     continue;
                 };
-                if crate::catalog::get()
-                    .material(mat)
-                    .stone_structure
-                    .is_some()
+                if crate::catalog::get().material(mat).structured_stone
                     || !crate::reactive_liquids::solid_material(mat)
                     || (!pick && matches!(mat, 1 | 2 | 6 | 8 | 9 | 20))
                 {
@@ -906,7 +903,7 @@ impl Simulation {
                 if let Some(mat) = self.world.get(xx, yy)
                     && crate::reactive_liquids::solid_material(mat)
                 {
-                    if material_table[mat as usize].stone_structure.is_some() {
+                    if material_table[mat as usize].structured_stone {
                         continue;
                     }
                     let resistance = material_table[mat as usize].blast_resistance;

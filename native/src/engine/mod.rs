@@ -89,3 +89,5 @@ pub mod brush_noise;
 pub mod gpu_relief;
 
 pub mod block_partition;
+
+pub mod grid_ring;

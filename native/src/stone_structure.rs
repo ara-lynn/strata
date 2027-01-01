@@ -11,55 +11,171 @@ pub struct Profile {
     pub scale: u8,
     pub edge_width: u8,
     pub joint_strength: f32,
-    #[serde(default = "joint_width_default")]
+    #[serde(default = "one")]
     pub joint_width: f32,
+    #[serde(default = "enabled_default")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    #[serde(default)]
+    pub rotation: f32,
+    #[serde(default = "one")]
+    pub width: f32,
+    #[serde(default = "one")]
+    pub height: f32,
+    #[serde(default)]
+    pub rounding: f32,
+    #[serde(default = "one")]
+    pub vein_contrast: f32,
+    #[serde(default = "one")]
+    pub vein_depth: f32,
+    #[serde(default)]
+    pub seed: u32,
 }
-fn joint_width_default() -> f32 {
+fn one() -> f32 {
     1.0
 }
+fn enabled_default() -> bool {
+    true
+}
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            scale: 1,
+            edge_width: 28,
+            joint_strength: 0.7,
+            joint_width: 1.0,
+            enabled: true,
+            size: None,
+            rotation: 0.0,
+            width: 1.0,
+            height: 1.0,
+            rounding: 0.0,
+            vein_contrast: 1.0,
+            vein_depth: 1.0,
+            seed: 0,
+        }
+    }
+}
 impl Profile {
+    pub fn size(self) -> f32 {
+        self.size.unwrap_or(f32::from(self.scale))
+    }
     pub fn valid(self) -> bool {
         (1..=2).contains(&self.scale)
             && (8..=48).contains(&self.edge_width)
+            && self.size().is_finite()
+            && (0.1..=2.0).contains(&self.size())
+            && self.width.is_finite()
+            && (0.1..=4.0).contains(&self.width)
+            && self.height.is_finite()
+            && (0.1..=4.0).contains(&self.height)
+            && self.size() * self.width <= 2.001
+            && self.size() * self.height <= 2.001
+            && self.rotation.is_finite()
+            && (-180.0..=180.0).contains(&self.rotation)
+            && self.rounding.is_finite()
+            && (0.0..=1.0).contains(&self.rounding)
+            && self.vein_contrast.is_finite()
+            && (0.0..=1.0).contains(&self.vein_contrast)
+            && self.vein_depth.is_finite()
+            && (0.0..=2.0).contains(&self.vein_depth)
+            && self.seed <= 65535
             && self.joint_width.is_finite()
-            && (0.5..=2.5).contains(&self.joint_width)
+            && (0.25..=4.0).contains(&self.joint_width)
             && self.joint_strength.is_finite()
             && (0.1..=1.0).contains(&self.joint_strength)
+    }
+    pub fn compile(self) -> Compiled {
+        let transform = blocks::Transform::stretched(
+            self.size() * self.width,
+            self.size() * self.height,
+            self.rotation,
+        );
+        Compiled {
+            profile: self,
+            transform,
+            unit: transform.unit(),
+            contrast: (self.vein_contrast * 256.0).round() as u32,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Compiled {
+    pub profile: Profile,
+    pub transform: blocks::Transform,
+    pub unit: f32,
+    pub contrast: u32,
+}
+impl Compiled {
+    pub fn sample(self, p: [i32; 2], seed: u32, edge: bool) -> blocks::Cell {
+        blocks::transformed(p, seed ^ self.profile.seed, self.transform, edge)
+    }
+    pub fn color(self, p: [i32; 2], seed: u32, base: [u8; 3]) -> u32 {
+        let c = blocks::transformed_surface(p, seed ^ self.profile.seed, self.transform);
+        self.color_from_cell(p, seed, base, c)
+    }
+    pub fn surface(self, p: [i32; 2], seed: u32, base: [u8; 3]) -> (u32, f32) {
+        let c = blocks::transformed_surface(p, seed ^ self.profile.seed, self.transform);
+        let edge = blocks::rounded_edge(c.edge, c.corner, self.profile.rounding * 8.0 * self.unit);
+        let slope = [
+            ((c.hash >> 10) & 7) as f32 - 3.0,
+            ((c.hash >> 16) & 7) as f32 - 3.0,
+        ];
+        let [x, y] = c.local;
+        let face = (0.94 - (x * x + y * y) * 0.0008 + (x * slope[0] + y * slope[1]) * 0.003)
+            .clamp(0.65, 1.0);
+        let t = ((edge - 0.2 * self.profile.joint_width * self.unit)
+            / (2.0 * self.profile.joint_width * self.unit))
+            .clamp(0.0, 1.0);
+        let bevel = t * t * (3.0 - 2.0 * t) * face;
+        (
+            self.color_from_cell(p, seed, base, c),
+            (1.0 + (bevel - 1.0) * self.profile.vein_depth).clamp(0.0, 1.0),
+        )
+    }
+    fn color_from_cell(self, p: [i32; 2], seed: u32, base: [u8; 3], c: blocks::Cell) -> u32 {
+        let edge = blocks::rounded_edge(c.edge, c.corner, self.profile.rounding * 8.0 * self.unit)
+            / (self.unit * 18.0 * self.profile.joint_width);
+        let local_y = c.local[1] / 14.0;
+        let seed = seed ^ self.profile.seed;
+        let mut tone = if blocks::hash(p, seed ^ c.hash) & 1023 > 880 {
+            2
+        } else {
+            3
+        };
+        if edge < 0.14 && local_y > -0.05 {
+            tone = 2;
+        }
+        if edge < 0.09 && local_y > 0.05 {
+            tone = 1;
+        }
+        if (0.04..0.095).contains(&edge) && local_y < -0.12 {
+            tone = 4;
+        }
+        if edge < 0.045 {
+            tone = 0;
+        }
+        let gains = crate::game_data::initial().appearance.stone_tones[tone];
+        let rgb = std::array::from_fn::<_, 3, _>(|i| {
+            let shaded = (u32::from(base[i]) * u32::from(gains[i]) / 256).clamp(1, 255);
+            ((shaded * self.contrast + u32::from(base[i]) * (256 - self.contrast) + 128) / 256)
+                .clamp(1, 255)
+        });
+        (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]
     }
 }
 pub fn color(p: [i32; 2], seed: u32, scale: u8, base: [u8; 3]) -> u32 {
     color_with_width(p, seed, scale, 1.0, base)
 }
 pub fn color_with_width(p: [i32; 2], seed: u32, scale: u8, width: f32, base: [u8; 3]) -> u32 {
-    let c = blocks::sample(p, seed, scale);
-    let scale = i32::from(scale);
-    let jitter = blocks::hash(p, seed ^ 317);
-    let q_y = (p[1] * 256 + 128 + ((jitter >> 8) & 127) as i32 - 64).div_euclid(scale);
-    let center_y = c.bounds[1] / scale + 21;
-    let local_y = (q_y as f32 / 256.0 - center_y as f32) / 14.0;
-    let edge = c.edge / (scale as f32 * 18.0 * width);
-    let mut tone = if blocks::hash(p, seed ^ c.hash) & 1023 > 880 {
-        2
-    } else {
-        3
-    };
-    if edge < 0.14 && local_y > -0.05 {
-        tone = 2;
+    Profile {
+        scale,
+        joint_width: width,
+        ..Default::default()
     }
-    if edge < 0.09 && local_y > 0.05 {
-        tone = 1;
-    }
-    if (0.04..0.095).contains(&edge) && local_y < -0.12 {
-        tone = 4;
-    }
-    if edge < 0.045 {
-        tone = 0;
-    }
-    let gains = crate::game_data::initial().appearance.stone_tones[tone];
-    let rgb = std::array::from_fn::<_, 3, _>(|i| {
-        (u32::from(base[i]) * u32::from(gains[i]) / 256).clamp(1, 255)
-    });
-    (rgb[0] << 16) | (rgb[1] << 8) | rgb[2]
+    .compile()
+    .color(p, seed, base)
 }
 /// Each output is one connected part of a stable cell, clipped to actual matter.
 /// No world mutation, body allocation or unbounded connected-component search.
@@ -78,22 +194,30 @@ pub fn impact(
     let mut candidates = std::collections::BTreeMap::new();
     let seed = world.terrain.seed;
     let r = radius.max(1.0);
-    for y in (point[1] - r).floor() as i32..=(point[1] + r).ceil() as i32 {
-        for x in (point[0] - r).floor() as i32..=(point[0] + r).ceil() as i32 {
+    // Fine textures can have one cell per world pixel. Keep both allocation
+    // and selection work bounded, without preferring the top edge of a blast.
+    'search: for ring in 0..=r.ceil() as i32 + 1 {
+        for offset in crate::engine::grid_ring::offsets(ring) {
+            let x = point[0].floor() as i32 + offset[0];
+            let y = point[1].floor() as i32 + offset[1];
             let Some(mat) = world.get(x, y) else { continue };
             let m = catalog.material(mat);
-            let Some(profile) = m.stone_structure else {
+            let Some(pattern) = catalog.stone_pattern(mat) else {
                 continue;
             };
+            let profile = pattern.profile;
             let d = (x as f32 + 0.5 - point[0]).hypot(y as f32 + 0.5 - point[1]);
             if 1.0 - d / r < m.blast_resistance * profile.joint_strength {
                 continue;
             }
-            let cell = blocks::owner([x, y], seed, profile.scale);
+            let key = blocks::transformed_key([x, y], seed ^ profile.seed, pattern.transform);
             candidates
-                .entry((mat, cell.key))
+                .entry((mat, key))
                 .and_modify(|value: &mut (blocks::Cell, Profile, f32)| value.2 = value.2.min(d))
-                .or_insert((cell, profile, d));
+                .or_insert_with(|| (pattern.sample([x, y], seed, false), profile, d));
+            if candidates.len() >= 256 {
+                break 'search;
+            }
         }
     }
     let mut candidates: Vec<_> = candidates.into_iter().collect();
@@ -105,6 +229,7 @@ pub fn impact(
         if out.len() >= limit {
             break;
         }
+        let pattern = catalog.stone_pattern(mat).expect("candidate pattern");
         let b = cell.bounds;
         let area = ((b[2] - b[0]) * (b[3] - b[1])) as usize;
         if area > budget {
@@ -115,7 +240,7 @@ pub fn impact(
         let mut unknown = false;
         for y in b[1]..b[3] {
             for x in b[0]..b[2] {
-                if blocks::owner([x, y], seed, profile.scale).key != key {
+                if blocks::transformed_key([x, y], seed ^ profile.seed, pattern.transform) != key {
                     continue;
                 }
                 match world.get(x, y) {
@@ -153,8 +278,7 @@ pub fn impact(
                         .get(&World::location(p[0], p[1]).0)
                         .map_or(0, |c| c[World::location(p[0], p[1]).1]);
                     if raster.colors[i] == 0 {
-                        raster.colors[i] =
-                            color_with_width(p, seed, profile.scale, profile.joint_width, base);
+                        raster.colors[i] = pattern.color(p, seed, base);
                     }
                 }
             }

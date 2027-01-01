@@ -79,7 +79,7 @@ pub struct MaterialDef {
 pub struct MaterialParams {
     pub friction: f32,
     pub collision_class: u8,
-    pub stone_structure: Option<crate::stone_structure::Profile>,
+    pub structured_stone: bool,
     pub liquid: Option<crate::reactive_liquids::LiquidParams>,
     pub spark_contact: crate::spark_physics::SparkContact,
     pub density: f32,
@@ -183,6 +183,7 @@ pub struct Catalog {
     pub presets: Vec<ObjectPreset>,
     params: [MaterialParams; 256],
     particle_motion: [crate::engine::particle_motion::DampingProfile; 256],
+    stone_patterns: [Option<crate::stone_structure::Compiled>; 256],
     particle_blast_responses: [f32; 256],
     particle_flutter: [Option<crate::engine::flutter::FlutterProfile>; 256],
     profiles: [crate::engine::material::MaterialProfile; 256],
@@ -351,7 +352,7 @@ impl Catalog {
         let mut params = std::array::from_fn(|i| MaterialParams {
             friction: default_friction(),
             collision_class: 1,
-            stone_structure: None,
+            structured_stone: false,
             liquid: None,
             spark_contact: crate::spark_physics::SparkContact::for_material(i as u8),
             density: 45.0,
@@ -502,7 +503,7 @@ impl Catalog {
                 field_response: d.field_response,
             };
             params[d.id as usize] = MaterialParams {
-                stone_structure: d.stone_structure,
+                structured_stone: d.stone_structure.is_some_and(|p| p.enabled),
                 friction: d.friction,
                 collision_class: 1,
                 liquid: d.liquid,
@@ -670,7 +671,16 @@ impl Catalog {
         for d in &m.materials {
             material_indices[d.id as usize] = material_library.find_material(&d.key);
         }
+        let stone_patterns = std::array::from_fn(|i| {
+            definitions[i].and_then(|index| {
+                m.materials[index]
+                    .stone_structure
+                    .filter(|p| p.enabled)
+                    .map(|p| p.compile())
+            })
+        });
         Ok(Self {
+            stone_patterns,
             object_impact: o.object_impact,
             leaf_water,
             materials: m.materials,
@@ -755,6 +765,9 @@ impl Catalog {
     }
     pub fn particle_motion_table(&self) -> &[crate::engine::particle_motion::DampingProfile; 256] {
         &self.particle_motion
+    }
+    pub fn stone_pattern(&self, id: u8) -> Option<crate::stone_structure::Compiled> {
+        self.stone_patterns[id as usize]
     }
     pub fn material_table(&self) -> &[MaterialParams; 256] {
         &self.params
@@ -874,7 +887,7 @@ impl Catalog {
             "const catalog_water_density:f32={:?};\n",
             compiled.definition(255).density.max(0.001)
         ));
-        out.push_str("struct LiveMaterial {visual:vec4<f32>,properties:vec4<f32>,glow:vec4<f32>,cut:vec4<f32>,cluster:vec4<f32>};\nstruct LiveCatalog {fire:vec4<f32>,water_tint:vec4<f32>,water_glow:vec4<f32>,options:vec4<f32>,entries:array<LiveMaterial,256>};\n@group(1) @binding(0) var<uniform> material_catalog:LiveCatalog;\n");
+        out.push_str("struct LiveMaterial {visual:vec4<f32>,properties:vec4<f32>,glow:vec4<f32>,cut:vec4<f32>,cluster:vec4<f32>,pattern_transform:vec4<f32>,pattern_shape:vec4<f32>};\nstruct LiveCatalog {fire:vec4<f32>,water_tint:vec4<f32>,water_glow:vec4<f32>,options:vec4<f32>,entries:array<LiveMaterial,256>};\n@group(1) @binding(0) var<uniform> material_catalog:LiveCatalog;\n");
         for (name, ty, field) in [
             ("visual", "vec4<f32>", "visual"),
             ("shadow", "f32", "properties.x"),

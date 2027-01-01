@@ -11,7 +11,7 @@ fn cells(q:vec2<i32>)->vec2<u32> {
     return textureLoad(materials,q%1024,0).rg;
 }
 fn mat(q:vec2<i32>)->u32 {return cells(q).r;}
-fn rock(material:u32)->bool{let m=catalog_kind(material);return m==1u||m==2u||m==5u||m==6u||m==10u||m==12u;}
+fn rock(material:u32)->bool{let m=catalog_kind(material);return m==1u||m==2u||m==5u||m==6u||m==10u||m==12u||(m!=254u&&material_catalog.entries[material].cluster.y>0.0);}
 @compute @workgroup_size(8,8)
 fn seed(@builtin(global_invocation_id) id:vec3<u32>) {
     if any(id.xy>=vec2<u32>(512)){return;}
@@ -90,26 +90,29 @@ fn stone_skin(@builtin(global_invocation_id) id:vec3<u32>) {
   let seed=textureLoad(previous,q,0).x;var distance=64.0;
   if seed!=0xffffffffu {distance=length(vec2<f32>(vec2<i32>(i32(seed&65535u),i32(seed>>16u))-q));}
   if distance<profile.y+2.0 {
-   let c=block_sample(world,u32(p.origin.z),i32(profile.x));
-   let jitter=block_hash(world,u32(p.origin.z)^317u);
-   let raw_y=world.y*256+128+i32((jitter>>8u)&127u)-64;
-   let q_y=block_div(raw_y,i32(profile.x));
-   let center_y=f32(c.bounds.y)/profile.x+21.0;
-   let local_y=(f32(q_y)/256.0-center_y)/14.0;
-   let edge=c.edge/(profile.x*18.0*profile.z);
-   var tone=select(3u,2u,(block_hash(world,u32(p.origin.z)^c.hash)&1023u)>880u);
+   let settings=material_catalog.entries[m].pattern_shape;
+   let matrix=vec4<i32>(material_catalog.entries[m].pattern_transform);
+   let pattern_seed=bitcast<u32>(p.origin.z)^u32(settings.w);
+   let unit=256.0/sqrt(f32(matrix.x*matrix.w-matrix.y*matrix.z));
+   let c=block_query(world,pattern_seed,matrix,false);
+   let rounded=block_rounded_edge(c.edge,c.corner,settings.x*8.0*unit);
+   let local_y=c.local.y/14.0;
+   let edge=rounded/(unit*18.0*profile.z);
+   var tone=select(3u,2u,(block_hash(world,pattern_seed^c.hash)&1023u)>880u);
    if edge<0.14&&local_y> -0.05 {tone=2u;}
    if edge<0.09&&local_y>0.05 {tone=1u;}
    if edge>=0.04&&edge<0.095&&local_y< -0.12 {tone=4u;}
    if edge<0.045 {tone=0u;}
    let base=vec3<u32>(catalog_visual_at(m).rgb);
-   let rgb=vec3<f32>(clamp(base*STONE_TONES[tone]/256u,vec3<u32>(1u),vec3<u32>(255u)))/255.0;
+   let shaded=clamp(base*STONE_TONES[tone]/256u,vec3<u32>(1u),vec3<u32>(255u));
+   let contrast=u32(settings.y);
+   let rgb=vec3<f32>(clamp((shaded*contrast+base*(256u-contrast)+vec3<u32>(128u))/256u,vec3<u32>(1u),vec3<u32>(255u)))/255.0;
    let fade=1.0-smoothstep(profile.y*0.6,profile.y,distance);
-   let center=vec2<f32>(c.bounds.xy)/profile.x+vec2<f32>(21);
-   let local=vec2<f32>(world)/profile.x-center;
+   let local=c.local;
    let slope=vec2<f32>(f32((c.hash>>10u)&7u)-3.0,f32((c.hash>>16u)&7u)-3.0);
    let face=clamp(0.94-dot(local,local)*0.0008+dot(local,slope)*0.003,0.65,1.0);
-   value=vec4<f32>(rgb,mix(1.0,smoothstep(0.2*profile.z,2.2*profile.z,c.edge)*face,fade));
+   let bevel=smoothstep(0.2*profile.z*unit,2.2*profile.z*unit,rounded)*face;
+   value=vec4<f32>(rgb,clamp(1.0+(bevel-1.0)*settings.z*fade,0.0,1.0));
   }
  }
  textureStore(stone_surface,q,value);

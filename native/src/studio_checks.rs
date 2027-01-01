@@ -208,6 +208,19 @@ pub fn run() -> Result<()> {
         app.studio = Some(studio);
         app.studio_present();
         app.studio_present();
+        if mode == Mode::Material {
+            for _ in 0..80 {
+                if app.studio.as_ref().unwrap().material_preview_ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                app.studio_present();
+            }
+            ensure!(
+                app.studio.as_ref().unwrap().material_preview_ready(),
+                "material preview worker did not finish"
+            );
+        }
         let pixels = capture::read_frame(
             app.renderer.as_mut().unwrap(),
             &mut app.sim,
