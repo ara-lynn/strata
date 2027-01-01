@@ -249,7 +249,7 @@ fn reference_deposit(
             }
             // A deposited cell must satisfy the same repose rule as the next
             // cellular tick; otherwise it turns into a grain and deposits forever.
-            if mat != 7 && downhill(world, physics, xx, yy, mat, false, 1).is_some() {
+            if downhill(world, physics, xx, yy, mat, false, 1).is_some() {
                 continue;
             }
             let steps = ((dx.abs() + dy.abs()) * 2).max(1);
@@ -346,7 +346,7 @@ fn previous_ranked_deposit(
             }
             // A deposited cell must satisfy the same repose rule as the next
             // cellular tick; otherwise it turns into a grain and deposits forever.
-            if mat != 7 && downhill(world, physics, xx, yy, mat, false, 1).is_some() {
+            if downhill(world, physics, xx, yy, mat, false, 1).is_some() {
                 continue;
             }
             let steps = ((dx.abs() + dy.abs()) * 2).max(1);

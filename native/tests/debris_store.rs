@@ -163,7 +163,10 @@ fn offscreen_grains_are_saved_and_restored_to_the_viewport_with_their_velocity()
     restored.grains[0].y = 200.5;
     restored.grains[0].vx = 0.0;
     restored.grains[0].vy = 0.0;
-    restored.world.set(200, 201, 2);
+    // A resting gravel pixel needs a stable ledge, not a one-pixel pedestal.
+    for x in 199..=201 {
+        restored.world.set(x, 201, 2);
+    }
     restored
         .physics
         .compact_grains(&mut restored.world, &mut restored.grains);

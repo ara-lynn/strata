@@ -367,8 +367,11 @@ impl Physics {
                 let x = g.x.floor() as i32;
                 let y = g.y.floor() as i32;
                 if world.get(x, y) == Some(0)
-                    && world.get(x, y + 1).is_some_and(|m| m != 0)
+                    && world
+                        .get(x, y + 1)
+                        .is_some_and(crate::reactive_liquids::solid_material)
                     && !self.point_solid(g.x, g.y)
+                    && crate::granular::downhill(world, self, x, y, g.mat, false, 1).is_none()
                 {
                     world.set(x, y, g.mat);
                     grains.swap_remove(i);
